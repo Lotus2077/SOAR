@@ -13,6 +13,8 @@ Changes: Amend the E5 card and handoff. Reserve weekly admission for an explicit
 
 Evidence: The prepared receipt has digest `3b7925621d3771df83b0b01f34919a0d2106f70fcd6b4e7bab2d784c61d268a4`. The previous five executive tasks earned four confirmed reviewed acceptances and one native blind acceptance. All five fell below the Heavy floor.
 
+The case's prospective comparison is `1fd00a5a1b562f56da3294b0560fdd64f50d2e17bd004202590e7f5595f52060`. When the native reviewer is unavailable, compare the actual local memo with one separately metered prepaid review using the native instructions and edit rules. Seal each blind grade before revealing the next. Record a held or missing reviewed delivery in its slot.
+
 Failures or blockers: At registration the normal desktop consultant profile was absent from the launch environment. The established supplementary prepaid transport is a distinct route.
 
 Limitations and non-claims: Approval covers implementation and qualification. A 50-minute manual baseline is an estimate of usual work. Saved time requires a separate participant estimate. The prepared case is outside the weekly denominator.

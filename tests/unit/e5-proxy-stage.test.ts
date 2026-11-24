@@ -29,6 +29,15 @@ function stage(source: string, out: string, stdin = JSON.stringify({ ...policy, 
   return result;
 }
 
+function reviewPacket(document: string, brief = "Review the schedule.") {
+  return [
+    ["brief.txt", brief],
+    ["source.json", JSON.stringify([{ id: "S001", text: "Check the schedule." }])],
+    ["document.json", document],
+    ["rendered.txt", "Schedule."],
+  ].map(([name, body]) => `=== BEGIN INPUT: ${name} ===\n${body}\n=== END INPUT: ${name} ===`).join("\n\n");
+}
+
 function expectRefusal(result: ReturnType<typeof stage>, forbidden: string[]) {
   expect(result.status).not.toBeNull();
   expect(result.status).not.toBe(0);
@@ -262,6 +271,44 @@ describe("E5 proxy material staging", () => {
     writeFileSync(page, "<p>Public request</p>");
     writeFileSync(join(source, "source.json"), '{"contact":"sample.reader\\u0040example.invalid"}');
     expectRefusal(stage(source, out), [root, "source.json", "sample.reader@example.invalid"]);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it("stages JSON layout escapes and the complete review packet with identical bytes", () => {
+    const { source, out } = fixture();
+    const document = JSON.stringify([{ id: "T001", text: "Decision .\nNext .\rNext .\tNext", context: "p", editable: true }]);
+    const files = { "document.json": document, "user.txt": reviewPacket(document) };
+    for (const [name, body] of Object.entries(files)) writeFileSync(join(source, name), body);
+    expect(stage(source, out).status).toBe(0);
+    for (const [name, body] of Object.entries(files)) expect(readFileSync(join(out, name), "utf8")).toBe(body);
+  });
+
+  it.each([
+    JSON.stringify({ text: ".\\notes" }), JSON.stringify({ text: "..\\reports" }),
+    JSON.stringify({ text: "./notes" }), '{"text":"\\u002e\\u005cnotes"}',
+    '{"text":"\\u002e\\u005cnotes","text":"Safe .\\nNext"}',
+    '{"text":"Safe .\\nNext", "contact":"sample.reader\\u0040example.invalid"}',
+  ])("refuses paths and sensitive data in both a JSON field and its review packet (%#)", document => {
+    for (const [name, body] of [["document.json", document], ["user.txt", reviewPacket(document)]]) {
+      const { root, source, out } = fixture();
+      writeFileSync(join(source, name), body);
+      const result = stage(source, out);
+      expectRefusal(result, [root, name, document]);
+      expect(result.stderr.trim()).toBe("sensitive_content");
+      expect(existsSync(out)).toBe(false);
+    }
+  });
+
+  it.each([
+    ["notes.txt", ".\\notes"],
+    ["user.txt", reviewPacket("[]", "Check .\\notes")],
+    ["user.txt", reviewPacket("[]").replace("BEGIN INPUT: source.json", "BEGIN INPUT: unexpected.json")],
+    ["user.txt", reviewPacket('["unfinished .\\n"')],
+    ["user.txt", reviewPacket("[]") + "\nunframed trailing text"],
+  ])("keeps ordinary text, unexpected fields and malformed packets closed (%#)", (name, body) => {
+    const { root, source, out } = fixture();
+    writeFileSync(join(source, name), body);
+    expectRefusal(stage(source, out), [root, name, body]);
     expect(existsSync(out)).toBe(false);
   });
 

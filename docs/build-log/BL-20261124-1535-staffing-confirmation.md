@@ -12,7 +12,7 @@ Decisions:
 
 Changes: Verified all eleven preregistered case, rubric and native operator files against manifest `ecdf7ab1f41af138afac0aee71c80d46127466afcd334e4a29c7cbb51fe2e522`, including the decision protocol `4115fc5ab2b2d772cb1f851851b92f5cba3ffc991f51dd1bd89c31cb7706dce9` and opposite blind assignment `ff9f25d1906a44faf4293c2ba38b02901228c4cfb53c9b2204fadb9e3b5a0131`.
 
-Evidence: The previous validation delivered two unanimously accepted revisions; its staffing cloud call stopped before sending when a period and serialized line feed resembled a local path.
+Evidence: A local replay of the previous staffing export reproduced both the field and assembled message refusals. Scanner `2b7fb3600b3e362a460ca39c441a69ebb2bafcba351229b4d2bdc3bca1ef5309` admitted both byte-for-byte with zero network requests or provider calls (receipt `b94c3dbe0d9c8ee54c2ab4ffd54a3217d78826e1e70f5ebdc8f110933c349732`). It parses the JSON before distinguishing a layout escape from a real path. All 81 focused tests passed. Ten further checks covered a line break, three genuine path forms and a synthetic email address at both delivery surfaces.
 
 Failures or blockers: A scanner refusal, an incomplete review and an unusable delivered export are distinct outcomes. Preserve each attempt and its actual cost.
 

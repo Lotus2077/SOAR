@@ -37,12 +37,13 @@ BLOCKED = [re.compile(rule) for _, rule in RULES] + [
     re.compile(r"[\w.%+!#$&'*=/^{}|~-]{1,64}@[\w-]+(?:\.[\w-]+)+", re.I),
     re.compile(r"(?:\blocalhost|\.(?:local|internal|localhost|lan|intranet|home\.arpa))\b", re.I),
     re.compile(r'''https?://(?:[a-z0-9-]+(?=[:/?#\s<>"']|$)|[^\s/<>"']{1,253}:\d{1,5}(?=[/?#\s<>"']|$))''', re.I),
-    re.compile(r"(?<!\w)(?:file:/|~[/\\]|[a-z]:[/\\]|\\\\|\.{1,2}[/\\])", re.I),
+    re.compile(r"(?<!\w)(?:file:/|~[/\\]|[a-z]:[/\\]|\\\\)", re.I),
     re.compile(r"(?<![\w/])/(?:Users|home|private|tmp|var|etc|opt|mnt|Volumes|Applications|Library|usr|root)(?:/|\b)", re.I),
     re.compile(r'''\b(?:authorization["']?\s*:\s*["']?(?:bearer|basic)\s+|(?:api[_-]?key|access[_-]?token|client[_-]?secret|private[_-]?key|password)["']?\s*[:=]\s*["']?)[^\s"'<>]{4,}''', re.I),
     re.compile(r"\b(?:xox[baprs]-[a-z0-9-]{10,}|glpat-[\w-]{16,})\b|-----BEGIN PGP PRIVATE KEY BLOCK-----", re.I),
 ]
 ABSOLUTE_PATH = re.compile(r"(?:^|[\s=\"'(\[])/(?![/\s>])", re.M)
+RELATIVE_PATH = re.compile(r"(?<!\w)\.{1,2}[/\\]")
 # Encoded blobs and embedded files have no inspected text representation.
 OPAQUE = re.compile(r"(?:\bdata\s*:[^\s,]{0,160},|\bbase64(?:binary\b|\s*[:,])|[A-Za-z0-9+/_-]{128,}={0,2})", re.I)
 IPV6 = re.compile(r"(?<![\w:])[0-9a-f:]{2,45}(?![\w:])", re.I)
@@ -174,8 +175,11 @@ def plausible_joined_ipv4(value):
     return True
 
 
-def scan_text(text, terms, css_openers=False, *, joined_table=False):
+def scan_text(text, terms, css_openers=False, *, joined_table=False, relative_path_view=None):
     # Inspect both the bytes' literal text and representations used by browsers, URLs and Office.
+    if relative_path_view is not None:
+        for literal, folded in decoded_views(relative_path_view):
+            require(not (RELATIVE_PATH.search(literal) or RELATIVE_PATH.search(folded)), "sensitive_content")
     for text, folded in decoded_views(text):
         require(not any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\r\n\t" for ch in text), "opaque_content")
         compact = name_key(folded)
@@ -183,6 +187,8 @@ def scan_text(text, terms, css_openers=False, *, joined_table=False):
         require(not any(term in folded for term in terms["sensitive_content"]), "sensitive_content")
         require(not OPAQUE.search(text), "opaque_content")
         require(not any(rule.search(text) or rule.search(folded) for rule in BLOCKED), "sensitive_content")
+        if relative_path_view is None:
+            require(not (RELATIVE_PATH.search(text) or RELATIVE_PATH.search(folded)), "sensitive_content")
         for view in (text, folded):
             for match in IPV4_SHAPE.finditer(view):
                 if not joined_table or plausible_joined_ipv4(match[0]):
@@ -326,17 +332,49 @@ def scan_json(value, terms):
         scan_text(value, terms)
 
 
-def scan_plain(raw, ext, terms):
+def json_relative_path_view(text, terms):
+    # Inspect all keys/values, including overwritten duplicate keys, with ordinary path rules.
+    scan_json(json.loads(text, object_pairs_hook=list), terms)
+    # An escape directly after a literal period in well-formed JSON is inside a
+    # string. Only n/r/t encode layout. A real backslash starts with two encoded
+    # backslashes and cannot match. Leave the actual bytes intact for every other rule.
+    return re.sub(r"(?<=\.)\\([nrt])", lambda m: {"n": "\n", "r": "\r", "t": "\t"}[m[1]], text)
+
+
+def review_packet_path_view(text, terms):
+    # The reviewer's user message embeds the two JSON fields byte-for-byte.
+    # Bound the exemption to that exact frame; prose sections are ordinary text.
+    pos = 0
+    parts = []
+    for name in ("brief.txt", "source.json", "document.json", "rendered.txt"):
+        start = ("\n\n" if pos else "") + f"=== BEGIN INPUT: {name} ===\n"
+        end = f"\n=== END INPUT: {name} ==="
+        require(text.startswith(start, pos), "invalid_handoff")
+        body_start = pos + len(start)
+        stop = text.find(end, body_start)
+        require(stop > body_start, "invalid_handoff")
+        body = text[body_start:stop]
+        require("=== BEGIN INPUT:" not in body and "=== END INPUT:" not in body, "invalid_handoff")
+        parts.extend((start, json_relative_path_view(body, terms) if name.endswith(".json") else body, end))
+        pos = stop + len(end)
+    require(pos == len(text), "invalid_handoff")
+    return "".join(parts)
+
+
+def scan_plain(raw, ext, terms, name=None):
     require(not raw.startswith((b"%PDF-", b"{\\rtf")), "unsupported_format")
     text = raw.decode("utf-8-sig", "strict")
-    scan_text(text, terms, css_openers=ext in (".css", ".htm", ".html", ".md"))
+    path_view = None
+    if ext == ".json":
+        path_view = json_relative_path_view(text, terms)
+    elif name == "user.txt" and text.startswith("=== BEGIN INPUT: brief.txt ===\n"):
+        path_view = review_packet_path_view(text, terms)
+    scan_text(text, terms, css_openers=ext in (".css", ".htm", ".html", ".md"),
+              relative_path_view=path_view if path_view != text else None)
     if ext == ".css":
         scan_text(scan_css(text), terms)
         return
-    if ext == ".json":
-        # object_pairs_hook also inspects overwritten duplicate keys and their values.
-        scan_json(json.loads(text, object_pairs_hook=list), terms)
-    elif ext in (".htm", ".html", ".md"):
+    if ext in (".htm", ".html", ".md"):
         if ext == ".md":
             require("![" not in text, "opaque_content")
             # Markdown autolinks are manually activated. Raw HTML still gets the HTML gate.
@@ -523,7 +561,7 @@ def source_files(directory, prefix, terms, budget):
                     scan_office(raw, ext, terms, budget)
                 else:
                     require(ext in TEXT, "unsupported_format")
-                    scan_plain(raw, ext, terms)
+                    scan_plain(raw, ext, terms, relative.as_posix())
                 yield relative, raw
         finally:
             os.close(desc)

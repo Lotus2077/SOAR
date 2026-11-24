@@ -1,6 +1,6 @@
 ### BL-20261124-1535-staffing-confirmation -- 2026-11-24 -- Confirm whole-document review on fresh executive staffing work
 
-Status: `Approved`
+Status: `Verified`
 
 Scope or hypothesis: Can a stock local draft followed by one source-grounded cloud review deliver an actionable staffing handoff with correct line-item arithmetic and only supportable claims about deadlines and the shortfall?
 
@@ -14,12 +14,14 @@ Changes: Verified all eleven preregistered case, rubric and native operator file
 
 Evidence: A local replay of the previous staffing export reproduced both the field and assembled message refusals. Scanner `2b7fb3600b3e362a460ca39c441a69ebb2bafcba351229b4d2bdc3bca1ef5309` admitted both byte-for-byte with zero network requests or provider calls (receipt `b94c3dbe0d9c8ee54c2ab4ffd54a3217d78826e1e70f5ebdc8f110933c349732`). It parses the JSON before distinguishing a layout escape from a real path. All 81 focused tests passed. Ten further checks covered a line break, three genuine path forms and a synthetic email address at both delivery surfaces.
 
-Failures or blockers: A scanner refusal, an incomplete review and an unusable delivered export are distinct outcomes. Preserve each attempt and its actual cost.
+Failures or blockers: Other local model activity delayed admission. One stock Heavy task delivered its original after eight local model calls and eight tool calls. The corrected scanner admitted the original, four outgoing fields and both rendered documents. Five edits applied and one numerical edit was held. The byte comparison verified 27 untouched text nodes. The full repository check passed 4,281 tests, with 89 skipped, and built the desktop app.
+
+Both blind readers rejected both versions. Material errors fell from three and two to zero for each. Both readers accepted the revised arithmetic and its treatment of uncertain timing and allocation. Both required an explicit 164-minute net shortage and a decision at the opening. The actual six proposed edits omitted the shortage. The refused numerical edit concerned a different passage. Result `923b786a3282e5a4ebe13c8b3b72267651303b2e153c9d261c86861eba293bbb`; the coordinator independently verified all 89 files in manifest `469a639cea6c045d116a1eaf91dc0b015a239c2f4dcb1edd86d315a1665e52f5`.
 
 Limitations and non-claims: One synthetic staffing decision can inform a pilot decision. This is supplementary engineering evidence and earns zero weekly E5 starts, owner verdicts and MVP credit.
 
-Paid exposure: Cap the cloud turn and this study at USD 1.50 within USD 8 per task and USD 300 for the program, at the owner's USD 0.04 per prepaid credit. Reconcile the shared ledger before reserving and after settlement.
+Paid exposure: One tool-free Standard GPT-6.2 Sol review settled at USD 0.013134, or 0.32835 prepaid credits at the owner's USD 0.04 per credit. The bound was USD 1.323966 against the USD 1.50 study cap. The shared program ledger retained USD 272.4575704 headroom, with zero reserved.
 
-Next gate: Verify scanner behavior, register the fresh case and grade the delivered pair before deciding whether to propose an opt-in desktop pilot.
+Next gate: Use the source to compute the capacity balance locally and move the reviewed staffing decision to the opening of the handoff. Grade the repaired export independently and test transfer to unseen work before proposing an opt-in desktop pilot.
 
 References: BL-20261124-1511-fresh-executive-cloud-review, BL-20261124-1448-whole-document-cloud-review and PLAN.md §4.

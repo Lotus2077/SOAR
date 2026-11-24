@@ -19,8 +19,11 @@ import type { BrokerDestination } from "../../src/main/private-agent/broker";
 import { flashNextAdmissionFixture } from "../helpers/flash-next-admission-fixture";
 import { workspaceListing } from "../helpers/workspace-listing";
 import { retainPublicSource } from "../../src/main/private-agent/public-sources";
+import { resolveConsultantProfile } from "../../src/main/general-tasks/consultant-config";
+import { applyVendorReview } from "../../src/main/general-tasks/vendor-memo";
+import { generalTaskConsultantFixture, consultationDesktopEnvironment } from "../helpers/general-task-consultation-fixture";
 import { PrivateAgentStore } from "../../src/main/private-agent/store";
-import type { GeneralTaskCreateInput } from "../../src/shared/general-task-contracts";
+import { generalTaskConsultationFilesFit, type GeneralTaskCreateInput } from "../../src/shared/general-task-contracts";
 import { readDesktopResearchCard, type DesktopResearchWriteBound } from "../../src/main/general-tasks/research-route";
 import type { ServingCardV1 } from "../../src/main/private-agent/serving-card";
 import { adopt, proposedServingCard, writeCard } from "../helpers/serving-card-fixture";
@@ -2190,3 +2193,163 @@ describe("desktop document review in the view (backlog item 13b, part 3)", () =>
   });
 });
 
+
+
+describe("vendor memo final review", () => {
+  it.each([
+    ["eight sources", Array(8).fill(1) as number[]],
+    ["a source above 32 KiB", [32 * 1024 + 1]],
+    ["no space for a memo", [32 * 1024, 32 * 1024]],
+  ] as const)("refuses %s before creating a reviewed task and keeps local intake available", (_reason, sizes) => {
+    const f = fixture();
+    const paths = sizes.map((bytes, i) => {
+      const file = join(f.root, `quote-${i}.txt`);
+      writeFileSync(file, "A".repeat(bytes));
+      return file;
+    });
+    const input = { goal: "Compare these quotes.", outputName: "vendor-memo.txt", profile: "heavy" as const,
+      publicOrSynthetic: true as const, inputSelectionId: f.controller.selectInputs(paths).id };
+    expect(() => f.controller.create({ ...input, vendorMemo: "reviewed" })).toThrow("general_task_vendor_review_source_limit");
+    expect(f.controller.list()).toEqual([]);
+    expect(f.controller.create({ ...input, vendorMemo: "local" }).status).toBe("queued");
+    expect(f.executions).toHaveLength(0);
+  });
+
+  it("admits seven sources leaving a byte for the memo and rechecks its actual size at proposal", () => {
+    const sources = [32768, 32762, 1, 1, 1, 1, 1].map(bytes => ({ bytes }));
+    expect(generalTaskConsultationFilesFit(sources, true)).toBe(true);
+    expect(generalTaskConsultationFilesFit([...sources, { bytes: 1 }])).toBe(true);
+    expect(generalTaskConsultationFilesFit([...sources, { bytes: 2 }])).toBe(false);
+  });
+
+  it("withholds reviewed production starts even with a configured consultant and privacy policy", async () => {
+    const f = fixture();
+    const policy = join(f.root, "policy.json");
+    writeFileSync(policy, JSON.stringify({ ownerNames: ["Reserved Test Owner"], endpointHosts: ["synthetic-box.invalid"], materialRoots: [f.root] }), { mode: 0o600 });
+    vi.stubEnv("SOAR_E5_SCAN_POLICY_FILE", policy);
+    cleanup.push(() => { vi.unstubAllEnvs(); });
+    const env = consultationDesktopEnvironment(f.root, "http://127.0.0.1:9999", "https://api.openai.com", "unused");
+    delete env.SOAR_GENERAL_CONSULTANT_LOOPBACK_FIXTURE;
+    env.SOAR_GENERAL_CONSULTANT_MODEL = "gpt-6.2-sol";
+    f.options.consultantProfile = () => resolveConsultantProfile(env);
+    expect(await f.controller.availability()).toMatchObject({ consultation: { available: true }, vendorMemo: { reviewAvailable: false } });
+    const input = { goal: "Consider the public quote.", outputName: "vendor-memo.txt", profile: "heavy" as const, publicOrSynthetic: true as const,
+      inputSelectionId: f.controller.selectInputs([f.input]).id };
+    expect(() => f.controller.create({ ...input, vendorMemo: "reviewed" })).toThrow("general_task_vendor_reviewer_unavailable");
+    expect(f.controller.create({ ...input, vendorMemo: "local" }).vendorMemo).toBe("local");
+  });
+
+  it.each([
+    ["The buyer orders.", "The director must sign.", "The buyer orders.", "Place the order now.", "The director must sign."],
+    ["The buyer orders.", "Only if the budget is approved, the director may order.", "The buyer orders.", "the director may order.", "the director may order."],
+    ["The buyer orders.", "Never\nplace the order.", "The buyer orders.", "place the order.", "place the order."],
+    ["Do not place the order.", "The director can sign.", "place the order.", "The director can sign.", "The director can sign."],
+    ["The quote is 12 units.", "The quote is 28 units.", "The quote is 12 units.", "The quote is 28 units.", "The quote is 28 units."],
+  ])("holds an unsupported or partial replacement in %s citing %s", (original, source, before, after, sourceQuote) => {
+    const response = JSON.stringify({ edits: [{ before, after, sourceId: "source-1", sourceQuote }], flags: [] });
+    expect(() => applyVendorReview("Compare the quotes.", [source], original, response)).toThrow("vendor_memo_review_held");
+  });
+
+  async function vendorFixture(advice: string) {
+    const f = fixture(), original = "The quote is 12 units. The director has signed.";
+    f.report = original;
+    writeFileSync(f.input, "Quoted quantity is 12 units. The director must sign.");
+    const policy = join(f.root, "scan-policy.json");
+    writeFileSync(policy, JSON.stringify({ ownerNames: ["Reserved Test Owner"], endpointHosts: ["synthetic-box.invalid"], materialRoots: [f.root] }), { mode: 0o600 });
+    vi.stubEnv("SOAR_E5_SCAN_POLICY_FILE", policy);
+    cleanup.push(() => { vi.unstubAllEnvs(); });
+    const consultant = await generalTaskConsultantFixture(false, advice);
+    cleanup.push(() => consultant.close());
+    const env = consultationDesktopEnvironment(f.root, "http://127.0.0.1:9999", consultant.origin, "unused");
+    f.options.consultantProfile = () => resolveConsultantProfile(env);
+    const task = f.controller.create({ goal: "Compare the quote and identify purchasing authority.", outputName: "vendor-memo.txt",
+      inputSelectionId: f.controller.selectInputs([f.input]).id, profile: "heavy", publicOrSynthetic: true, vendorMemo: "reviewed" });
+    expect(f.controller.start(task.id).canPause).toBe(true);
+    await f.controller.wait(task.id);
+    const run = f.executions[0]!, ownerId = randomUUID();
+    run.store.acquireRun(run.contextId, ownerId, "unix:///synthetic-fixture.sock");
+    run.store.releaseRun(run.contextId, ownerId, true);
+    const pending = f.controller.get(task.id);
+    expect(pending).toMatchObject({ status: "paused", artifacts: [], canResume: false, consultation: { state: "pending" } });
+    expect(f.executions).toHaveLength(1);
+    expect(f.executions[0]!.consultation).toBeUndefined();
+    const ref = { id: task.id, proposalId: pending.consultation!.proposalId, proposalSha256: pending.consultation!.proposalSha256 };
+    return { f, consultant, task, ref, original };
+  }
+
+  it("delivers exactly the host-applied review, with one send and no later writer turn, and refuses a changed checkpoint", async () => {
+    const { f, consultant, task, ref, original } = await vendorFixture(JSON.stringify({
+      edits: [{ before: "The director has signed.", after: "The director must sign.", sourceId: "source-1", sourceQuote: "The director must sign." }], flags: [],
+    }));
+    expect(() => f.controller.decideConsultation({ ...ref, decision: "approve" })).toThrow("preview_required");
+    const preview = f.controller.previewConsultation(ref);
+    const body = JSON.parse(preview.packet).body;
+    const material = JSON.parse(JSON.parse(body).messages[1].content);
+    expect(material).toEqual({ brief: task.goal, sources: [{ id: "source-1", text: "Quoted quantity is 12 units. The director must sign." }], memo: original });
+    expect(consultant.requests).toHaveLength(0);
+    expect(f.controller.decideConsultation({ ...ref, decision: "approve" })).toMatchObject({ status: "running", canPause: false });
+    expect(() => f.controller.pause(task.id)).toThrow("general_task_pause_denied");
+    await f.controller.wait(task.id);
+    const end = f.controller.get(task.id);
+    expect(end).toMatchObject({ status: "submitted", consultation: { state: "settled" } });
+    expect(end.artifacts).toHaveLength(1); expect(end.bundle).toBeUndefined();
+    expect(consultant.requests.map(req => req.body)).toEqual([body]); expect(f.executions).toHaveLength(1);
+    const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
+    const artifact = { id: task.id, path: end.artifacts[0]!.path, sha256: end.artifacts[0]!.sha256 };
+    expect(reopened.artifact(artifact).bytes.toString()).toBe("The quote is 12 units. The director must sign.");
+    expect(() => reopened.artifact({ ...artifact, sha256: digest(original) })).toThrow();
+    const run = f.executions[0]!;
+    const altered = run.checkpoints.save([...run.files, { path: artifact.path, bytes: Buffer.from("The quote is 28 units.") }]);
+    run.store.append(task.id, { type: "checkpoint", contextId: run.contextId, snapshot: altered, sha256: run.checkpoints.fingerprint(altered) });
+    expect(() => reopened.artifact(artifact)).toThrow("general_task_vendor_original_changed");
+  });
+
+  it("finishes a settled review after a crash without a second send, even after the original approval expires", async () => {
+    const { f, consultant, task, ref } = await vendorFixture(JSON.stringify({ edits: [], flags: [] }));
+    const preview = f.controller.previewConsultation(ref);
+    const before = JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(task.id) as {value: string}).value);
+    f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "submitted" });
+    // Simulate process loss immediately after the broker recorded its bound response, before the host published the final bytes.
+    f.db.prepare("UPDATE general_tasks SET value=? WHERE id=?").run(canonical({ ...before, status: "running", reason: "running" }), task.id);
+    const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
+    vi.spyOn(Date, "now").mockReturnValue(preview.expiresAt + 1);
+    expect(reopened.get(task.id).canResume).toBe(true);
+    reopened.resume(task.id); await reopened.wait(task.id);
+    expect(reopened.get(task.id)).toMatchObject({ status: "submitted", consultation: { state: "settled" } });
+    expect(consultant.requests).toHaveLength(1); expect(f.executions).toHaveLength(1);
+  });
+
+  it.each(["cancel", "revoke"] as const)("preserves %s after approval while Pause is unavailable", async control => {
+    const { f, task, ref, consultant } = await vendorFixture('{"edits":[],"flags":[]}');
+    f.controller.previewConsultation(ref);
+    f.controller.decideConsultation({ ...ref, decision: "approve" });
+    expect(() => f.controller.pause(task.id)).toThrow("general_task_pause_denied");
+    if (control === "cancel") f.controller.cancel(task.id);
+    else f.controller.decideConsultation({ ...ref, decision: "revoke" });
+    await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: control === "cancel" ? "cancelled" : "incomplete", artifacts: [], canResume: false });
+    expect(consultant.requests).toHaveLength(0);
+  });
+
+  it("refuses stale and expired approval and keeps a declined review out of local results", async () => {
+    const { f, consultant, task, ref } = await vendorFixture('{"edits":[],"flags":[]}');
+    const preview = f.controller.previewConsultation(ref);
+    expect(() => f.controller.decideConsultation({ ...ref, proposalSha256: digest("changed"), decision: "approve" })).toThrow();
+    vi.spyOn(Date, "now").mockReturnValue(preview.expiresAt + 1);
+    expect(() => f.controller.decideConsultation({ ...ref, decision: "approve" })).toThrow();
+    const final = f.controller.decideConsultation({ ...ref, decision: "decline" });
+    expect(final).toMatchObject({ status: "incomplete", vendorMemo: "reviewed", artifacts: [], canResume: false });
+    expect(consultant.requests).toHaveLength(0);
+  });
+
+  it("withholds an unresolved number correction after a single settled dispatch", async () => {
+    const { f, consultant, task, ref } = await vendorFixture(JSON.stringify({
+      edits: [{ before: "12 units", after: "28 units", sourceId: "source-1", sourceQuote: "12 units" }], flags: [],
+    }));
+    f.controller.previewConsultation(ref); f.controller.decideConsultation({ ...ref, decision: "approve" });
+    await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [], canResume: false, consultation: { state: "settled" } });
+    expect(consultant.requests).toHaveLength(1); expect(f.executions).toHaveLength(1);
+  });
+});

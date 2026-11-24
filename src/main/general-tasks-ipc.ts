@@ -97,6 +97,7 @@ export function registerGeneralTaskIpc({ controller, authority }: {
     if (result.canceled || !result.filePath) return { exported: false };
     const artifact = await controller.artifact(ref);
     await saveArtifactBytes(result.filePath, artifact.bytes, assertCurrent);
+    controller.recordArtifactExport(ref, artifact.bytes);
     return { exported: true, filePath: result.filePath };
   });
   handle(channels.exportBundle, async (value, assertCurrent) => {

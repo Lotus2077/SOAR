@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import type { SoarConfig } from "../config";
 import { GeneralTaskCreateInputSchema, GeneralTaskArtifactRefSchema, GeneralTaskIdSchema, GeneralTaskPublicSourcesSchema,
   GeneralTaskConsultationRefSchema, GeneralTaskConsultationDecisionSchema, GeneralTaskBundleRefSchema,
-  GeneralTaskVerdictInputSchema, GeneralTaskVerdictSchema,
+  GeneralTaskVerdictInputSchema, GeneralTaskVerdictSchema, generalTaskConsultationFilesFit,
   type GeneralTaskCreateInput, type GeneralTaskSnapshot, type GeneralTaskInputSelection, type GeneralTaskInputFile,
   type GeneralTaskAvailability, type GeneralTaskArtifactRef, type GeneralTaskPublicSources, type GeneralTaskBundleRef,
   type GeneralTaskConsultationRef, type GeneralTaskConsultationDecision, type GeneralTaskConsultationPreview, type GeneralTaskEntailment,
@@ -35,6 +35,8 @@ import { EXECUTION_PROGRESS_STOP, readExecutionProgressStop, hasUnresolvedExecut
 import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, GENERAL_TASK_BUDGETS, type CoordinatorProfileName } from "../private-agent/profiles";
 import { CLAIMS_LEDGER_CHECK_ID, CLAIMS_LEDGER_PATH, claimsInstructions, claimsLedgerCheck, isEntailmentDispatch } from "../private-agent/claims";
 import { INDEXED_SUBMISSION_REVIEW, reviewableHtml, SUBMISSION_REVIEW, WRITER_REVIEW_INSTRUCTIONS } from "../private-agent/submission-review";
+import { VENDOR_MEMO_NAME, VENDOR_MEMO_PATH, VENDOR_REVIEW_QUESTION, VENDOR_REVIEW_FEE_LIMIT, applyVendorReview, vendorReviewMessages, vendorReviewerAvailable, vendorSourceManifest, vendorText } from "./vendor-memo";
+import { scanVendorMaterial } from "./vendor-privacy";
 import { capacityReportFile, capacityReportGuidance } from "./capacity-report";
 import { isBlockingDispatch, isResolvedDispatch } from "../private-agent/store";
 import { isAssistDispatch } from "../private-agent/dispatch-purposes";
@@ -57,6 +59,8 @@ function consultationState(view: ConsultationView, active: boolean): NonNullable
   return view.status === "failed" ? "uncertain" : view.status;
 }
 const fixedReasons: Record<string, string> = {
+  vendor_review_held: "The vendor memo was withheld. The source packet, complete review or final text could not be verified.",
+  vendor_review_declined: "The review was declined or revoked. This reviewed job ended without a delivery.",
   queued: "Ready to start.", running: "Working in the isolated task workspace.", paused: "Paused with progress saved.",
   submitted: "Artifact submitted. Independent acceptance has not been evaluated.", cancelled: "Task cancelled.",
   interrupted: "The app stopped. Resume is available only when no uncertain action would be replayed.",
@@ -303,7 +307,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
   startedAt: number | null; checks: { id: string; passed: boolean }[];
@@ -312,6 +316,9 @@ interface TaskRecord {
   publicSources?: GeneralTaskPublicSources;
   routing?: "ask_before_consulting";
   consultantIdentity?: string;
+  vendorMemo?: "local" | "reviewed";
+  vendorBuildSha256?: string;
+  vendorDelivery?: WorkspaceSnapshot[number];
   /** Version 4 only (backlog item 13a): the local research route and the serving card the task was created on. */
   research?: DesktopResearchRecord;
   /** Version 4 only (backlog item 13a): the summed wall time of the task's runs (stage, writer and evidence pass), which the stage's events do not record. */
@@ -327,7 +334,7 @@ export const VERDICT_RECEIPT_KEYS = Object.freeze(["version", "taskId", "taskJob
   "unknownDispatches", "retriedDispatches", "failedDispatches", "entailment", "arm", "verdict", "cloudModel", "cloudApi"] as const);
 /** Backlog item 13b: a document review's receipt is version 2, the same keys and `transport`, the owner's waiver its registry row keeps. */
 export const VERDICT_RECEIPT_REVIEW_KEYS = Object.freeze([...VERDICT_RECEIPT_KEYS, "transport"] as const);
-export type VerdictReceipt = Record<typeof VERDICT_RECEIPT_KEYS[number], unknown> & { transport?: DesktopReviewRecord["transport"] };
+export type VerdictReceipt = Record<typeof VERDICT_RECEIPT_KEYS[number], unknown> & { transport?: DesktopReviewRecord["transport"]; vendorMemo?: Record<string, unknown> };
 interface Active { promise: Promise<void>; session?: GeneralAgentSession; consultation?: GeneralConsultation; abort: AbortController; pauseRequested: boolean; cancelRequested: boolean;
   /** When the current session run began; a research task adds each run's wall time to its record (wallMs). */
   runStartedAt?: number }
@@ -416,10 +423,15 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
-        record.version >= 6 && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+        (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
         record.version === 3 && (record.routing !== "ask_before_consulting" || !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "")) ||
-        record.version !== 3 && (record.routing !== undefined || record.consultantIdentity !== undefined) ||
+        record.version !== 3 && (record.routing !== undefined || record.vendorMemo !== "reviewed" && record.consultantIdentity !== undefined) ||
+        (record.version === 8 ? !["local", "reviewed"].includes(record.vendorMemo ?? "") || record.profile !== "heavy" || record.publicSources !== undefined ||
+          record.outputName !== VENDOR_MEMO_NAME || !/^[a-f0-9]{64}$/u.test(record.vendorBuildSha256 ?? "") ||
+          record.vendorMemo === "reviewed" && !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "") ||
+          record.vendorDelivery !== undefined && (record.vendorMemo !== "reviewed" || record.status !== "submitted" || record.vendorDelivery.path !== VENDOR_MEMO_PATH)
+          : record.vendorMemo !== undefined || record.vendorBuildSha256 !== undefined || record.vendorDelivery !== undefined) ||
         // A document review (version 5) runs the heavy profile on one .docx and the local model alone: no consultation, typed URLs or research.
         (record.version === 5 ? !isDesktopReviewRecord(record.review) || record.profile !== "heavy" || record.publicSources !== undefined : record.review !== undefined) ||
         // A research task (version 4) runs the heavy profile on its input files alone, with no consultation and no typed URLs yet.
@@ -472,7 +484,7 @@ export class GeneralTaskController {
   }
   private consultant(record?: TaskRecord): ConsultantProfile {
     const profile = this.options.consultantProfile?.();
-    if (!profile || record && (record.version !== 3 || record.consultantIdentity !== profile.identity)) throw new Error("general_task_configuration_changed");
+    if (!profile || record && ((record.version !== 3 && record.vendorMemo !== "reviewed") || record.consultantIdentity !== profile.identity)) throw new Error("general_task_configuration_changed");
     return profile;
   }
   /** The beta flag and the very card a research task was created on: a later card, or the flag turned off, ends any start or resume of the task. */
@@ -483,10 +495,19 @@ export class GeneralTaskController {
   }
   /** Backlog item 13b: a document review starts or resumes only while its beta flag is on. */
   private reviewBeta(): void { if (this.options.config().documentReviewBeta !== true) throw new Error("general_task_configuration_changed"); }
-  private configurationIdentity(record: Pick<TaskRecord, "version" | "consultantIdentity" | "profile" | "research" | "review">): string {
+  private configurationIdentity(record: Pick<TaskRecord, "version" | "consultantIdentity" | "profile" | "research" | "review" | "vendorMemo" | "vendorBuildSha256">): string {
     const local = this.profile(record).identity;
     if (record.version === 4) { this.researchCard(record); return digest(canonical({ version: 4, local, research: record.research })); }
     if (record.version === 5) { this.reviewBeta(); return digest(canonical({ version: 5, local, review: record.review })); }
+    if (record.version === 8) {
+      const build = this.vendorBuildSha256();
+      if (record.vendorBuildSha256 !== build) throw new Error("general_task_configuration_changed");
+      if (record.vendorMemo === "reviewed") {
+        const reviewer = this.consultant();
+        if (record.consultantIdentity !== reviewer.identity || !vendorReviewerAvailable(reviewer)) throw new Error("general_task_configuration_changed");
+      }
+      return digest(canonical({ version: 8, local, build, mode: record.vendorMemo, consultant: record.consultantIdentity ?? null }));
+    }
     if (record.version !== 3) return local;
     const consultant = this.consultant();
     if (record.consultantIdentity !== consultant.identity) throw new Error("general_task_configuration_changed");
@@ -510,8 +531,10 @@ export class GeneralTaskController {
   }
   async availability(): Promise<GeneralTaskAvailability> {
     let consultation: NonNullable<GeneralTaskAvailability["consultation"]>;
+    let vendorReviewer = false;
     try {
       const profile = this.options.consultantProfile?.();
+      vendorReviewer = vendorReviewerAvailable(profile) && Boolean(process.env.SOAR_E5_SCAN_POLICY_FILE);
       consultation = profile ? { available: true, reason: "One exact packet requires your approval before any consultation.", model: profile.model.model } :
         { available: false, reason: "No consultant is configured for this session. Local tasks remain available." };
     } catch { consultation = { available: false, reason: "The session consultant profile is incomplete or invalid." }; }
@@ -527,7 +550,8 @@ export class GeneralTaskController {
       const profile = this.profile(); await this.readiness(profile.imageId);
       const scripted = Boolean(this.options.testing?.runnerFactory);
       return { available: !this.closing, reason: this.closing ? "The app is closing." : scripted ? "Scripted host fixture; mechanics only." : publicOrSyntheticOnly ? "Local execution is ready for declared public or synthetic inputs." :
-        "Local execution is ready. A plain task takes declared public or synthetic inputs; a document review (beta) takes your own document, by your waiver.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: scripted ? "scripted" : "local", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}) };
+        "Local execution is ready. A plain task takes declared public or synthetic inputs; a document review (beta) takes your own document, by your waiver.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: scripted ? "scripted" : "local", consultation,
+        vendorMemo: { reviewAvailable: vendorReviewer, reason: vendorReviewer ? "Inputs are screened before drafting and before the test review." : "Choose Finish locally. Live vendor review requires a desktop connection to the approved prepaid account and shared spending ledger." }, ...(research ? { research } : {}), ...(review ? { review } : {}) };
     } catch { return { available: false, reason: "Configure the owned local model and a pinned, already installed Linux Docker image. No image is downloaded automatically.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: "unavailable", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}) }; }
   }
 
@@ -592,12 +616,13 @@ export class GeneralTaskController {
     // instructions, the six required outputs with the host flags file, and the fidelity check, all unchanged.
     return record.review ? withDocumentReview(phase) : phase;
   }
-  private attestation(record: Pick<TaskRecord, "version" | "goal" | "phaseIdentity" | "inputSnapshot" | "publicSources" | "routing" | "consultantIdentity" | "research" | "review">): string {
+  private attestation(record: Pick<TaskRecord, "version" | "goal" | "phaseIdentity" | "inputSnapshot" | "publicSources" | "routing" | "consultantIdentity" | "research" | "review" | "vendorMemo" | "vendorBuildSha256">): string {
     return digest(canonical({ publicOrSynthetic: record.version !== 5, goal: record.goal, phaseIdentity: record.phaseIdentity, inputSnapshot: record.inputSnapshot,
       ...(record.version >= 2 ? { version: record.version, publicSources: record.publicSources ?? null, webLimits: GENERAL_TASK_WEB_LIMITS } : {}),
       ...(record.version === 3 ? { routing: record.routing, consultantIdentity: record.consultantIdentity } : {}),
       ...(record.version === 4 ? { research: record.research } : {}),
-      ...(record.version === 5 ? { review: record.review } : {}) }));
+      ...(record.version === 5 ? { review: record.review } : {}),
+      ...(record.version === 8 ? { vendorMemo: record.vendorMemo, vendorBuildSha256: record.vendorBuildSha256, consultantIdentity: record.consultantIdentity ?? null } : {}) }));
   }
   private webDestinations(record: Pick<TaskRecord, "publicSources">): BrokerDestination[] {
     return (record.publicSources?.urls ?? []).map((url, i) => ({ id: `desktop_web_${i + 1}`, kind: "public_web", endpoint: url, exactUrl: url,
@@ -641,6 +666,15 @@ export class GeneralTaskController {
     }
     const selection = input.inputSelectionId ? this.selections.get(input.inputSelectionId) : { files: [], metadata: [], expiresAt: Infinity };
     if (!selection || selection.expiresAt < Date.now()) throw new Error("general_task_selection_expired");
+    if (input.vendorMemo) {
+      if (input.routing === "ask_before_consulting" || input.review || input.research || input.publicSources || input.profile === "standard" ||
+          !input.publicOrSynthetic || input.outputName !== VENDOR_MEMO_NAME || !selection.files.length)
+        throw new Error("general_task_vendor_intake_invalid");
+      if (input.vendorMemo === "reviewed" && !generalTaskConsultationFilesFit(selection.metadata, true))
+        throw new Error("general_task_vendor_review_source_limit");
+      const sources = selection.files.map(file => vendorText(file.bytes));
+      if (input.vendorMemo === "reviewed") scanVendorMaterial([input.goal, ...sources]);
+    }
     if (input.review && reviewInputsCheck(selection.files) !== "fit") throw new Error("general_task_review_input_invalid");
     // The stage's refusals that are knowable before start, and the card the task is created on (the pinned read, at this moment).
     let research: DesktopResearchRecord | undefined;
@@ -653,11 +687,12 @@ export class GeneralTaskController {
     }
     const review: DesktopReviewRecord | undefined = input.review ? { route: DESKTOP_REVIEW_ROUTE, transport: DESKTOP_REVIEW_TRANSPORT } : undefined;
     const { research: _route, review: _review, ...plain } = input;
-    const task = research ? { ...plain, profile: "heavy" as const, research } : review ? { ...plain, profile: "heavy" as const, review } : plain;
-    const profile = this.profile(task), consultant = input.routing === "ask_before_consulting" ? this.consultant() : undefined;
+    const task = input.vendorMemo ? { ...plain, profile: "heavy" as const } : research ? { ...plain, profile: "heavy" as const, research } : review ? { ...plain, profile: "heavy" as const, review } : plain;
+    const profile = this.profile(task), consultant = input.routing === "ask_before_consulting" || input.vendorMemo === "reviewed" ? this.consultant() : undefined;
+    if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.vendorMemo ? 8 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
@@ -665,11 +700,12 @@ export class GeneralTaskController {
       inputs: selection.metadata, inputSnapshot, snapshot: inputSnapshot, phaseIdentity, configurationIdentity: profile.identity,
       ...(task.profile ? { profile: task.profile } : {}),
       ...(input.publicSources ? { publicSources: structuredClone(input.publicSources) } : {}),
-      ...(consultant ? { routing: "ask_before_consulting", consultantIdentity: consultant.identity } : {}),
+      ...(consultant ? { ...(input.vendorMemo ? {} : { routing: "ask_before_consulting" as const }), consultantIdentity: consultant.identity } : {}),
+      ...(input.vendorMemo ? { vendorMemo: input.vendorMemo, vendorBuildSha256: this.vendorBuildSha256() } : {}),
       ...(research ? { research } : {}),
       ...(review ? { review } : {}),
       attestationIdentity: "", startedAt: null, checks: [] };
-    if (consultant || research || review) record.configurationIdentity = this.configurationIdentity(record);
+    if (consultant || research || review || input.vendorMemo) record.configurationIdentity = this.configurationIdentity(record);
     record.attestationIdentity = this.attestation(record);
     this.options.database.prepare("INSERT INTO general_tasks VALUES (?, ?)").run(id, canonical(record));
     if (input.inputSelectionId) this.selections.delete(input.inputSelectionId); this.publish(id); return this.get(id);
@@ -783,7 +819,7 @@ export class GeneralTaskController {
     // Backlog item 6 (finding A6): the run-reasons table decides for an incomplete record; every guard after it still applies.
     const canResume = !this.closing && !active && (record.status === "paused" || record.status === "incomplete" && isResumableRunReason(record.reason)) && !consultationFailed &&
       (finalising || models < this.writeLimits(record).modelCalls && tools < this.writeLimits(record).toolCalls && !expired) && !uncertain && !sizeStopped && !feeStopped && !tokenStopped && !progressStopped && !sourcesDamaged && !stageUnfinished && consultation?.status !== "pending" &&
-      !(consultation?.status === "approved" && models > this.budget(record).modelCalls - 2);
+      !(consultation?.status === "approved" && models > this.budget(record).modelCalls - (record.vendorMemo ? 1 : 2));
     const reason = record.status === "cancelled" && cleanupConfirmed ? "cancelled" : !active && ["paused", "incomplete"].includes(record.status) ? uncertain ? consultation?.uncertain ? "consultation_uncertain" : "interrupted_unknown" : consultationFailed ? "consultation_failed" : sizeStopped ? MODEL_REQUEST_SIZE_STOP : feeStopped ? MODEL_FEE_CAP_STOP : tokenStopped ? LOCAL_TOKEN_ADMISSION_STOP : progressStopped ? EXECUTION_PROGRESS_STOP : sourcesDamaged ? "task_integrity_failed" :
       // Backlog item 6 (finding A7): an unfinished research stage is a permanent stop, named before the time limit, both for a record that
       // would otherwise read as resumable and for the session's own stored refusal; any other terminal stored reason keeps its own text.
@@ -793,16 +829,18 @@ export class GeneralTaskController {
       consultation?.status === "pending" ? "consultation_pending" : record.reason : record.reason;
     // Backlog item 13b: a document review's artifacts are exactly its six deliverables; every other task's are its files under output/.
     const deliverables = record.review ? DESKTOP_REVIEW_DELIVERABLES : undefined;
-    const artifacts = snapshot.filter(file => (deliverables ? deliverables.includes(file.path) : file.path.startsWith("output/")) &&
+    const visible = !record.vendorMemo ? snapshot : record.status !== "submitted" ? [] : record.vendorMemo === "reviewed" ?
+      (record.vendorDelivery ? [record.vendorDelivery] : []) : record.snapshot.filter(file => file.path === VENDOR_MEMO_PATH);
+    const artifacts = visible.filter(file => (deliverables ? deliverables.includes(file.path) : file.path.startsWith("output/")) &&
       GeneralTaskArtifactRefSchema.safeParse({ id, path: file.path, sha256: file.sha256 }).success)
       .map(file => ({ ...file })).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
     const writerEvents = events.filter(event => contextId !== undefined && event.contextId === contextId);
-    const reviewedSha = record.version >= 6 && record.status === "submitted" ? record.snapshot.find(file => file.path === `output/${record.outputName}`)?.sha256 : undefined;
+    const reviewedSha = (record.version === 6 || record.version === 7) && record.status === "submitted" ? record.snapshot.find(file => file.path === `output/${record.outputName}`)?.sha256 : undefined;
     const submission = submissionActivity(writerEvents, reviewedSha);
     let bundle: GeneralTaskSnapshot["bundle"], bundleUnavailableReason: string | undefined;
     if (deliverables && artifacts.length && artifacts.length !== deliverables.length) {
       bundleUnavailableReason = "The bundle holds the review's six deliverables, and not all of them are saved. Export the files individually.";
-    } else if (artifacts.length) {
+    } else if (artifacts.length && !record.vendorMemo) {
       try {
         // A review's host flags file is left out by name, above; any other task's bundle takes every file under output/ or none.
         if (!deliverables && snapshot.filter(file => file.path.startsWith("output/")).length !== artifacts.length) throw new Error("invalid_output_path");
@@ -816,13 +854,14 @@ export class GeneralTaskController {
         // Backlog item 13a: any other research stop names its fixed code, which is a host identifier, never model or source text.
         (/^research_[a-z0-9_]{1,80}$/u.test(reason) ? `The research stage stopped (${reason}), so this task cannot resume.` : undefined) ?? fixedReasons.incomplete!,
       createdAt: record.createdAt, updatedAt: record.updatedAt,
-      revision: record.revision + events.length + (record.version === 3 ? dispatches.reduce((sum, row) => sum + (row.status === "committed" ? 1 : 2), 0) : 0),
+      revision: record.revision + events.length + (record.version === 3 || record.vendorMemo === "reviewed" ? dispatches.reduce((sum, row) => sum + (row.status === "committed" ? 1 : 2), 0) : 0),
       inputs: structuredClone(record.inputs),
       routing: record.routing ?? "local_only",
+      ...(record.vendorMemo ? { vendorMemo: record.vendorMemo } : {}),
       ...(consultation ? { consultation: { proposalId: consultation.proposalId, proposalSha256: consultation.proposalSha256,
         state: consultationState(consultation, active), model: consultation.model, maxFeeMicrousd: consultation.maxFeeMicrousd,
         ...(consultation.feeMicrousd !== undefined ? { feeMicrousd: consultation.feeMicrousd } : {}) } } : {}),
-      ...(record.version === 3 ? { fees: { reservedMicrousd: dispatches.filter(row => !isResolvedDispatch(row)).reduce((sum, row) => sum + row.reservedFeeMicrousd, 0),
+      ...(record.version === 3 || record.vendorMemo === "reviewed" ? { fees: { reservedMicrousd: dispatches.filter(row => !isResolvedDispatch(row)).reduce((sum, row) => sum + row.reservedFeeMicrousd, 0),
         settledMicrousd: dispatches.filter(row => row.status === "settled").reduce((sum, row) => sum + (row.feeMicrousd ?? 0), 0) } } : {}),
       ...(record.publicSources ? { network: { urls: [...record.publicSources.urls], dnsResolver: record.publicSources.dnsResolver, ...GENERAL_TASK_WEB_LIMITS },
         sources,
@@ -830,13 +869,14 @@ export class GeneralTaskController {
       artifacts, ...(bundle ? { bundle } : {}), ...(bundleUnavailableReason ? { bundleUnavailableReason } : {}), modelCalls: models, toolCalls: tools,
       elapsedMs: Math.min(this.budget(record).elapsedMs, record.startedAt === null ? 0 : record.version === 4 ?
         // Backlog item 13a: the runs' wall time, the stage's included, and the current run's so far.
-        (record.wallMs ?? 0) + (this.active.get(id)?.runStartedAt !== undefined ? Date.now() - this.active.get(id)!.runStartedAt! : 0) : record.version === 3 ?
+        (record.wallMs ?? 0) + (this.active.get(id)?.runStartedAt !== undefined ? Date.now() - this.active.get(id)!.runStartedAt! : 0) : record.version === 3 || record.vendorMemo === "reviewed" ?
         (["queued", "running", "paused"].includes(record.status) || record.status === "incomplete" && isResumableRunReason(record.reason) ? Date.now() : record.updatedAt) - record.startedAt :
         active ? Date.now() - record.startedAt : ended.reduce((sum, event) => sum + Number(event.elapsedMs ?? 0), 0)),
       checks: structuredClone(record.checks), ...(record.entailment ? { entailment: structuredClone(record.entailment) } : {}), cleanupConfirmed,
       canRetryCleanup: !this.closing && record.status === "cancelled" && !active && claim !== undefined && claim.state !== "released",
       cleanupInProgress: record.status === "cancelled" && active,
       independentAcceptance: "not_evaluated", canResume,
+      canPause: active && record.status === "running" && !(record.vendorMemo === "reviewed" && consultation),
       ...(record.verdict ? { verdict: structuredClone(record.verdict) } : {}),
       ...(record.profile ? { profile: record.profile } : {}), ...(submission.plan ? { plan: submission.plan } : {}),
       ...(submission.finishSummary ? { finishSummary: submission.finishSummary } : {}),
@@ -868,7 +908,7 @@ export class GeneralTaskController {
       maxResponseBytes: LOCAL_MAX_RESPONSE_BYTES, timeoutMs: profile.timeoutMs, maxRequestBytes: profile.model.maxRequestBytes,
       ...(profile.config.streamingEnabled ? { stream: localStreamSettings(profile.timeoutMs, LOCAL_MAX_RESPONSE_BYTES, profile.model.maxOutputTokens) } : {}),
       ...(profile.config.recoverableDispatch ? { recoverable: true } : {}) }, ...this.webDestinations(record),
-      ...(record.version === 3 ? [this.consultant(record).destination] : [])], new RulePacketScanner(),
+      ...(record.version === 3 || record.vendorMemo === "reviewed" ? [this.consultant(record).destination] : [])], new RulePacketScanner(),
       localTokenAdmission ? { localTokenAdmissions: [localTokenAdmission] } : {});
   }
   private consultationManager(record: TaskRecord, contextId: string, broker = this.broker(record)): GeneralConsultation {
@@ -876,13 +916,99 @@ export class GeneralTaskController {
     if (record.startedAt === null) throw new Error("general_task_not_started");
     return new GeneralConsultation({ store: this.runtime, broker, checkpoints: this.checkpoints(record.id), jobId: record.id, contextId,
       config: profile.model, destination: { id, endpoint, accountId, credentialVersion }, profileSha256: profile.identity,
-      maxFeeMicrousd: profile.maxFeeMicrousd, deadlineAt: record.startedAt + this.budget(record).elapsedMs,
+      maxFeeMicrousd: record.vendorMemo ? Math.min(profile.maxFeeMicrousd, VENDOR_REVIEW_FEE_LIMIT) : profile.maxFeeMicrousd, deadlineAt: record.startedAt + this.budget(record).elapsedMs,
       validateCurrent: () => this.validateCurrent(record) });
   }
+  private vendorOriginal(record: TaskRecord) {
+    const store = this.checkpoints(record.id);
+    const events = this.runtime.events(record.id);
+    const submitted = events.find(event => event.type === "session_submitted");
+    const contextId = this.contextId(record.id);
+    const finalCheckpoint = events.filter(event => event.type === "checkpoint" && event.contextId === contextId).at(-1);
+    if (record.version !== 8 || record.vendorBuildSha256 !== this.vendorBuildSha256() ||
+        this.attestation(record) !== record.attestationIdentity || submitted?.snapshotSha256 !== store.fingerprint(record.snapshot) || finalCheckpoint?.sha256 !== submitted.snapshotSha256)
+      throw new Error("general_task_vendor_original_changed");
+    const original = record.snapshot.find(item => item.path === VENDOR_MEMO_PATH);
+    if (!original || !record.inputSnapshot.every(input => record.snapshot.some(file => file.path === input.path && file.sha256 === input.sha256 && file.bytes === input.bytes)))
+      throw new Error("general_task_vendor_original_changed");
+    const originalText = vendorText(store.load([original])[0]!.bytes);
+    const sources = store.load(record.inputSnapshot).map(file => vendorText(file.bytes));
+    return { original, originalText, sources, messages: vendorReviewMessages(record.goal, sources, originalText) };
+  }
+
+  /** Reconstruct the reviewed bytes from the exact approved material and the broker-bound response, independently of export metadata. */
+  private vendorReviewResult(record: TaskRecord) {
+    const source = this.vendorOriginal(record), view = readConsultation(this.runtime, record.id);
+    if (view?.status !== "settled" || !view.settledResponse || view.uncertain ||
+        canonical(JSON.parse(JSON.parse(view.packetText).body).messages) !== canonical(source.messages) ||
+        view.checkpointSha256 !== this.checkpoints(record.id).fingerprint(record.snapshot))
+      throw new Error("general_task_vendor_review_unverified");
+    const stored = view.settledResponse;
+    const response = this.checkpoints(record.id).load(stored.files)[0]!.bytes;
+    if (!stored.usage || digest(response) !== stored.contentSha256) throw new Error("general_task_vendor_review_unverified");
+    const bytes = applyVendorReview(record.goal, source.sources, source.originalText, vendorText(response));
+    const evidence = { sourceManifestSha256: vendorSourceManifest(record.goal, record.inputSnapshot), originalSha256: source.original.sha256,
+      approvedPacketSha256: view.packetSha256, reviewResponseSha256: stored.responseSha256, reviewedSha256: digest(bytes),
+      reviewUsage: { inputTokens: stored.usage.promptTokens, cachedInputTokens: stored.usage.cachedInputTokens, outputTokens: stored.usage.completionTokens,
+        disclosedBytes: [...new Set([record.goal, ...source.sources, source.originalText])].reduce((total, text) => total + Buffer.byteLength(text), 0) },
+      cloudModel: view.model, cloudApi: "chat_completions" as const,
+      reviewTransport: view.destination.endpoint === "https://api.openai.com/v1/chat/completions" ? "openai" as const : "loopback_fixture" as const };
+    return { bytes, evidence };
+  }
+
+  private vendorRelease(record: TaskRecord) {
+    const { evidence } = this.vendorReviewResult(record);
+    if (record.vendorDelivery?.sha256 !== evidence.reviewedSha256) throw new Error("general_task_vendor_review_unverified");
+    return evidence;
+  }
+
+  private prepareVendorReview(record: TaskRecord, contextId: string) {
+    const source = this.vendorOriginal(record);
+    scanVendorMaterial([record.goal, ...source.sources, source.originalText]);
+    const manager = this.consultationManager(record, contextId);
+    manager.propose({ question: VENDOR_REVIEW_QUESTION, artifactPaths: [...record.inputSnapshot.map(file => file.path), VENDOR_MEMO_PATH] },
+      record.snapshot, source.messages);
+    record.status = "paused";
+    record.reason = "consultation_pending";
+  }
+
+  private async finishVendorReview(record: TaskRecord, contextId: string, active: Active) {
+    try {
+      const source = this.vendorOriginal(record), manager = this.consultationManager(record, contextId);
+      const view = manager.view();
+      if (!view || canonical(JSON.parse(JSON.parse(view.packetText).body).messages) !== canonical(source.messages))
+        throw new Error("general_task_vendor_review_unverified");
+      scanVendorMaterial([record.goal, ...source.sources, source.originalText]);
+      active.consultation = manager;
+      // A settled, response-bound grant can finish locally after a crash, even after the send authority expires.
+      if (view.status !== "settled") await manager.resume(active.abort.signal);
+      const final = this.vendorReviewResult(record);
+      scanVendorMaterial([vendorText(final.bytes)]);
+      const output = this.checkpoints(record.id).save([{ path: VENDOR_MEMO_PATH, bytes: final.bytes }])[0]!;
+      this.runtime.atomic(() => {
+        const latest = this.record(record.id);
+        if (active.cancelRequested || active.abort.signal.aborted || latest.status !== "running" ||
+            this.configurationIdentity(latest) !== record.configurationIdentity || readConsultation(this.runtime, record.id)?.status !== "settled")
+          throw new Error("general_task_vendor_review_unverified");
+        latest.vendorDelivery = output;
+        latest.status = "submitted"; latest.reason = "submitted"; this.save(latest);
+      });
+    } catch {
+      const latest = this.record(record.id);
+      latest.status = active.cancelRequested ? "cancelled" : "incomplete";
+      latest.reason = active.cancelRequested ? "cancelled" : "vendor_review_held";
+      this.save(latest);
+    }
+  }
+
   previewConsultation(raw: GeneralTaskConsultationRef): GeneralTaskConsultationPreview {
     const input = GeneralTaskConsultationRefSchema.parse(raw), record = this.record(input.id);
     const view = readConsultation(this.runtime, input.id);
-    if (record.version !== 3 || !view || view.proposalId !== input.proposalId || view.proposalSha256 !== input.proposalSha256) throw new Error("general_task_consultation_stale");
+    if ((record.version !== 3 && record.vendorMemo !== "reviewed") || !view || view.proposalId !== input.proposalId || view.proposalSha256 !== input.proposalSha256) throw new Error("general_task_consultation_stale");
+    if (record.vendorMemo) {
+      const material = this.vendorOriginal(record);
+      scanVendorMaterial([record.goal, ...material.sources, material.originalText]);
+    }
     this.consultationPreviews.set(input.id, view.proposalSha256);
     return { proposalId: view.proposalId, proposalSha256: view.proposalSha256, state: consultationState(view, this.active.has(input.id)), model: view.model,
       maxFeeMicrousd: view.maxFeeMicrousd, ...(view.feeMicrousd !== undefined ? { feeMicrousd: view.feeMicrousd } : {}),
@@ -892,25 +1018,31 @@ export class GeneralTaskController {
   }
   decideConsultation(raw: GeneralTaskConsultationDecision): GeneralTaskSnapshot {
     const input = GeneralTaskConsultationDecisionSchema.parse(raw);
+    let sendVendorReview = false;
     this.runtime.atomic(() => {
       const record = this.record(input.id), snapshot = this.get(input.id), active = this.active.get(input.id);
-      if (record.version !== 3 || record.status === "cancelled" || record.status === "submitted") throw new Error("general_task_consultation_decision_denied");
+      if ((record.version !== 3 && record.vendorMemo !== "reviewed") || record.status === "cancelled" || record.status === "submitted") throw new Error("general_task_consultation_decision_denied");
       const decision = { proposalId: input.proposalId, proposalSha256: input.proposalSha256, decision: input.decision };
       if (input.decision !== "revoke" && (active || !snapshot.cleanupConfirmed || !["paused", "incomplete"].includes(record.status))) throw new Error("general_task_consultation_busy");
       if (input.decision === "approve") {
+        if (record.vendorMemo && this.active.size) throw new Error("general_task_busy");
         if (this.consultationPreviews.get(input.id) !== input.proposalSha256) throw new Error("general_task_consultation_preview_required");
         this.validateCurrent(record);
-        if (snapshot.modelCalls > this.budget(this.record(input.id)).modelCalls - 2 || snapshot.toolCalls >= this.budget(this.record(input.id)).toolCalls || this.uncertain(this.runtime.events(input.id), input.id)) throw new Error("general_task_consultation_allowance");
+        if (snapshot.modelCalls > this.budget(record).modelCalls - (record.vendorMemo ? 1 : 2) || (!record.vendorMemo && snapshot.toolCalls >= this.budget(record).toolCalls) || this.uncertain(this.runtime.events(input.id), input.id)) throw new Error("general_task_consultation_allowance");
         const contextId = this.contextId(input.id); if (!contextId) throw new Error("general_task_not_started");
         this.consultationManager(record, contextId).decide(decision);
+        sendVendorReview = record.vendorMemo === "reviewed";
       } else if (active?.consultation) active.consultation.decide(decision);
       else decideWithoutDispatch(this.runtime, input.id, { ...decision, decision: input.decision });
       // Backlog item 6 (6.3): a decision is recorded either way, but it never re-opens a record a terminal stop ended (a damaged storage, say).
       // The one exception (6.4, #100): a Revoke cures a stop because the approved consultation no longer fit the allowance.
       const cured = input.decision === "revoke" && record.reason === "consultation_budget_unavailable";
-      if (!active && (record.status === "paused" || isResumableRunReason(record.reason) || cured)) { record.status = "paused"; record.reason = "consultation_ready"; this.save(record); }
+      if (record.vendorMemo && input.decision !== "approve" && !active) {
+        record.status = "incomplete"; record.reason = "vendor_review_declined"; this.save(record);
+      } else if (!active && (record.status === "paused" || isResumableRunReason(record.reason) || cured)) { record.status = "paused"; record.reason = "consultation_ready"; this.save(record); }
     });
     this.consultationPreviews.delete(input.id);
+    if (sendVendorReview) return this.launch(input.id);
     this.publish(input.id); return this.get(input.id);
   }
 
@@ -933,12 +1065,17 @@ export class GeneralTaskController {
       if (active.cancelRequested || active.abort.signal.aborted) return;
       if (active.pauseRequested) { record.status = "paused"; record.reason = "paused"; this.save(record); return; }
       const remaining = this.budget(record).elapsedMs - (Date.now() - record.startedAt!);
-      const priorContext = this.contextId(id), finalising = priorContext !== undefined && this.runtime.events(id).some(event => event.type === "completed" && event.contextId === priorContext);
+      const priorContext = this.contextId(id);
+      if (record.vendorMemo === "reviewed" && priorContext && readConsultation(this.runtime, id)) {
+        await this.finishVendorReview(record, priorContext, active);
+        return;
+      }
+      const finalising = priorContext !== undefined && this.runtime.events(id).some(event => event.type === "completed" && event.contextId === priorContext);
       if (remaining <= 0 && !finalising) { record.status = "incomplete"; record.reason = "deadline"; this.save(record); return; }
       if (remaining > 0) deadline = setTimeout(() => active.abort.abort(), remaining);
       const checkpoints = this.checkpoints(id), phase = this.phase(record, checkpoints.load(record.inputSnapshot));
       if (sessionPhaseIdentity(phase) !== record.phaseIdentity || this.attestation(record) !== record.attestationIdentity) throw new Error("general_task_input_changed");
-      const consultant = record.version === 3 ? this.consultant(record) : undefined;
+      const consultant = record.version === 3 || record.vendorMemo === "reviewed" ? this.consultant(record) : undefined;
       const broker = this.broker(record, profile);
       // Backlog item 13a: a research task's session runs the reading stage first, on the card the task was created on, with the
       // three roles on the task's own local model; the identity check above has just read the same card.
@@ -952,7 +1089,8 @@ export class GeneralTaskController {
           record.review ? {} : { syntheticInputApproval: { privatePhaseSha256: record.phaseIdentity, authoritySha256: record.attestationIdentity } }),
         trustedHostModelFactory: contextId => new PrivateAgentModel(broker, profile.model, id, contextId),
         ...(consultant ? { consultation: { identity: digest(canonical({ version: 1, profile: consultant.identity, deadlineAt: record.startedAt! + this.budget(record).elapsedMs })),
-          destinationId: consultant.destination.id, maxFeeMicrousd: consultant.maxFeeMicrousd,
+          destinationId: consultant.destination.id, maxFeeMicrousd: record.vendorMemo ? Math.min(consultant.maxFeeMicrousd, VENDOR_REVIEW_FEE_LIMIT) : consultant.maxFeeMicrousd,
+          ...(record.vendorMemo ? { afterSubmissionOnly: true as const } : {}),
           factory: (contextId: string) => { const manager = this.consultationManager(record, contextId, broker); active.consultation = manager; return manager; } } } : {}),
         ...(this.options.testing?.runnerFactory ? { trustedHostRunnerFactory: this.options.testing.runnerFactory } : {}) });
       active.session = session; active.runStartedAt = Date.now();
@@ -984,7 +1122,17 @@ export class GeneralTaskController {
       if (next.status === "incomplete" && next.reason === "consultation_budget_unavailable" && readConsultation(this.runtime, id)?.status === "revoked") {
         next.status = "paused"; next.reason = "consultation_ready";
       }
-      this.save(next);
+      if (submitted && next.vendorMemo) {
+        try {
+          this.runtime.atomic(() => {
+            if (next.vendorMemo === "reviewed") this.prepareVendorReview(next, this.contextId(id)!);
+            else this.vendorOriginal(next);
+            this.save(next);
+          });
+        } catch {
+          next.status = "incomplete"; next.reason = "vendor_review_held"; this.save(next);
+        }
+      } else this.save(next);
     } catch (error) {
       const record = this.record(id); record.status = active.cancelRequested ? "cancelled" : "incomplete";
       if (record.research && active.runStartedAt !== undefined) record.wallMs = (record.wallMs ?? 0) + (Date.now() - active.runStartedAt);
@@ -997,6 +1145,7 @@ export class GeneralTaskController {
   }
   pause(id: string): GeneralTaskSnapshot {
     const active = this.active.get(id); if (!active) throw new Error("general_task_not_running");
+    if (!this.get(id).canPause) throw new Error("general_task_pause_denied");
     active.pauseRequested = true; active.session?.pause(); return this.get(id);
   }
   cancel(id: string): GeneralTaskSnapshot {
@@ -1069,6 +1218,11 @@ export class GeneralTaskController {
     if (!snapshot.cleanupConfirmed) throw new Error("general_task_artifact_cleanup_unconfirmed");
     const file = snapshot.artifacts.find(file => file.path === input.path && file.sha256 === input.sha256);
     if (!file) throw new Error("general_task_artifact_stale");
+    const record = this.record(input.id);
+    if (record.vendorMemo) {
+      const expected = record.vendorMemo === "reviewed" ? this.vendorRelease(record).reviewedSha256 : this.vendorOriginal(record).original.sha256;
+      if (expected !== file.sha256 || file.path !== VENDOR_MEMO_PATH) throw new Error("general_task_vendor_export_mismatch");
+    }
     const bytes = this.checkpoints(input.id).load([file])[0]!.bytes;
     return { bytes, path: file.path, sha256: file.sha256 };
   }
@@ -1086,8 +1240,41 @@ export class GeneralTaskController {
       throw new Error("general_task_bundle_unavailable");
     }
   }
+  private vendorBuildSha256(): string {
+    const identity = this.options.runtimeIdentity();
+    if (!/^[0-9a-f]{64}$/u.test(identity)) throw new Error("general_task_build_unavailable");
+    return identity;
+  }
+
+  /** Called by the host only after the native dialog's file was successfully replaced. */
+  recordArtifactExport(ref: GeneralTaskArtifactRef, savedBytes: Buffer): void {
+    this.runtime.atomic(() => {
+      const record = this.record(ref.id);
+      if (!record.vendorMemo) return;
+      if (ref.path !== VENDOR_MEMO_PATH || digest(savedBytes) !== ref.sha256 ||
+          record.vendorBuildSha256 !== this.vendorBuildSha256() || this.artifact(ref).sha256 !== ref.sha256)
+        throw new Error("general_task_vendor_export_mismatch");
+      const previous = this.runtime.events(ref.id).find(event => event.type === "vendor_memo_exported");
+      if (previous) {
+        if (previous.sha256 !== ref.sha256) throw new Error("general_task_vendor_export_mismatch");
+        return;
+      }
+      this.runtime.append(ref.id, { type: "vendor_memo_exported", at: Date.now(), sha256: ref.sha256 });
+    });
+  }
+
+  private vendorExport(record: TaskRecord) {
+    const exports = this.runtime.events(record.id).filter(event => event.type === "vendor_memo_exported");
+    const saved = exports[0];
+    if (exports.length !== 1 || typeof saved?.sha256 !== "string" || typeof saved.at !== "number" ||
+        !Number.isSafeInteger(saved.at) || !record.startedAt || saved.at < record.startedAt ||
+        record.vendorBuildSha256 !== this.vendorBuildSha256()) throw new Error("general_task_vendor_export_unverified");
+    const artifact = this.artifact({ id: record.id, path: VENDOR_MEMO_PATH, sha256: saved.sha256 });
+    return { sha256: artifact.sha256, at: saved.at };
+  }
+
   /**
-   * The owner's verdict on a submitted task (review item 2, S12): recorded once, on a task with no active session, and
+   * The participant's verdict on a submitted task (review item 2, S12): recorded once, on a task with no active session, and
    * never rewritten; a correction is a `supersedes` row written at the CLI. It is the OAJ mark, not independent acceptance.
    */
   recordVerdict(raw: GeneralTaskVerdictInput): GeneralTaskSnapshot {
@@ -1096,7 +1283,17 @@ export class GeneralTaskController {
       const record = this.record(input.id);
       if (record.status !== "submitted" || this.active.has(input.id)) throw new Error("general_task_verdict_denied");
       if (record.verdict) throw new Error("general_task_verdict_recorded");
-      record.verdict = { decision: input.decision, ownerMinutes: input.ownerMinutes, interventions: input.interventions, exportedThroughApp: input.exportedThroughApp, recordedAt: Date.now() };
+      if (record.vendorMemo) {
+        this.vendorExport(record);
+        if (!input.exportedThroughApp || !input.participant || input.editMinutes === undefined ||
+            input.editMinutes > input.ownerMinutes || input.estimatedMinutesSaved === undefined ||
+            (record.vendorMemo === "reviewed" && input.interventions < 1))
+          throw new Error("general_task_vendor_verdict_invalid");
+      } else if (input.participant !== undefined || input.editMinutes !== undefined || input.estimatedMinutesSaved !== undefined) {
+        throw new Error("general_task_verdict_denied");
+      }
+      const { id: _id, ...verdict } = input;
+      record.verdict = { ...verdict, recordedAt: Date.now() };
       this.save(record, { touch: false });
     });
     this.publish(input.id); return this.get(input.id);
@@ -1137,6 +1334,30 @@ export class GeneralTaskController {
       verdict: { decision: record.verdict.decision, ownerMinutes: record.verdict.ownerMinutes, interventions: record.verdict.interventions,
         exportedThroughApp: record.verdict.exportedThroughApp, recordedAt: new Date(record.verdict.recordedAt).toISOString() },
       cloudModel: null, cloudApi: null, ...(record.review ? { transport: record.review.transport } : {}) };
+    if (record.vendorMemo) {
+      const saved = this.vendorExport(record);
+      const release = record.vendorMemo === "reviewed" ? this.vendorRelease(record) : undefined;
+      if (release && release.reviewedSha256 !== saved.sha256) throw new Error("general_task_vendor_export_unverified");
+      if (!record.verdict.participant || record.verdict.editMinutes === undefined ||
+          record.verdict.estimatedMinutesSaved === undefined || !record.verdict.exportedThroughApp ||
+          (release && record.verdict.interventions < 1)) throw new Error("general_task_vendor_verdict_invalid");
+      receipt.version = 3;
+      receipt.arm = release ? "local-heavy-vendor-memo-reviewed" : "local-heavy-vendor-memo";
+      receipt.cloudModel = release?.cloudModel ?? null;
+      receipt.cloudApi = release?.cloudApi ?? null;
+      receipt.vendorMemo = {
+        buildSha256: record.vendorBuildSha256, startedAt: new Date(record.startedAt!).toISOString(),
+        exportedAt: new Date(saved.at).toISOString(), exportedSha256: saved.sha256,
+        sourceManifestSha256: release?.sourceManifestSha256 ?? vendorSourceManifest(record.goal, record.inputSnapshot),
+        originalSha256: release?.originalSha256 ?? saved.sha256,
+        approvedPacketSha256: release?.approvedPacketSha256 ?? null, reviewResponseSha256: release?.reviewResponseSha256 ?? null,
+        reviewTransport: release?.reviewTransport ?? null, reviewUsage: release?.reviewUsage ?? null,
+        reviewedSha256: release?.reviewedSha256 ?? null, participant: record.verdict.participant,
+        editMinutes: record.verdict.editMinutes, estimatedMinutesSaved: record.verdict.estimatedMinutesSaved,
+      };
+      receipt.verdict = { decision: record.verdict.decision, participantMinutes: record.verdict.ownerMinutes,
+        interventions: record.verdict.interventions, exportedThroughApp: true, recordedAt: new Date(record.verdict.recordedAt).toISOString() };
+    }
     const bytes = Buffer.from(`${canonical(receipt)}\n`);
     return { bytes, sha256: digest(bytes) };
   }

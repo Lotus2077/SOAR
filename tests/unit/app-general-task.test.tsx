@@ -6,7 +6,7 @@ import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeneralTaskWorkspace } from "../../src/renderer/src/GeneralTaskWorkspace";
 import { App } from "../../src/renderer/src/App";
-import { GENERAL_TASK_REVIEW_DELIVERABLES, type GeneralTaskArtifactPreview, type GeneralTaskAvailability, type GeneralTaskConsultationPreview, type GeneralTaskInputSelection,
+import { GENERAL_TASK_REVIEW_DELIVERABLES, GeneralTaskCreateInputSchema, type GeneralTaskArtifactPreview, type GeneralTaskAvailability, type GeneralTaskConsultationPreview, type GeneralTaskInputSelection,
   type GeneralTaskResearch, type GeneralTaskResearchStage, type GeneralTaskSnapshot, type SoarGeneralTaskApi } from "../../src/shared/general-task-contracts";
 afterEach(cleanup);
 const id = "00000000-0000-4000-8000-000000000101";
@@ -62,6 +62,79 @@ function exactPreview(): GeneralTaskConsultationPreview {
     prices: { inputMicrousdPerMillion: 1000000, outputMicrousdPerMillion: 2000000, cachedInputMicrousdPerMillion: 500000 },
     maxOutputTokens: 4096, selectedPaths: ["input/public.txt"], omittedPaths: ["output/partial.md"], expiresAt: Date.now() + 60000 };
 }
+describe("vendor decision memo", () => {
+  const vendorReady = { ...ready, vendorMemo: { reviewAvailable: true, reason: "Available." } };
+  it.each(["local", "reviewed"] as const)("creates the selected %s route and starts with no approval", async arm => {
+    const user = userEvent.setup(), { api } = fixture([], vendorReady);
+    render(<GeneralTaskWorkspace api={api} />);
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Deliverable" }), "vendor");
+    const mode = screen.getByRole("combobox", { name: "Memo review" });
+    expect(mode).toHaveValue("local");
+    await user.selectOptions(mode, arm);
+    expect(screen.getByRole("textbox", { name: "Output filename" })).toHaveValue("vendor-memo.txt");
+    await user.type(screen.getByRole("textbox", { name: "Task goal" }), "Compare the purchasing options.");
+    await user.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: "Create and start task" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Choose files" }));
+    await user.click(screen.getByRole("checkbox"));
+    await user.click(screen.getByRole("button", { name: "Create and start task" }));
+    expect(api.createGeneralTask).toHaveBeenCalledExactlyOnceWith({ goal: "Compare the purchasing options.", inputSelectionId: selectedFiles.id,
+      profile: "heavy", vendorMemo: arm, outputName: "vendor-memo.txt", publicOrSynthetic: true });
+    expect(api.decideGeneralTaskConsultation).not.toHaveBeenCalled();
+  });
+  it("rejects incompatible route options even when passed directly", () => {
+    const input = { goal: "Compare bids.", inputSelectionId: selectedFiles.id, vendorMemo: "reviewed", profile: "heavy",
+      publicOrSynthetic: true, outputName: "vendor-memo.txt" };
+    expect(GeneralTaskCreateInputSchema.safeParse(input).success).toBe(true);
+    for (const extra of [{ inputSelectionId: undefined }, { profile: "standard" }, { routing: "ask_before_consulting" },
+      { research: "local_beta" }, { review: "local_beta", publicOrSynthetic: undefined }, { outputName: "memo.docx" },
+      { publicSources: { urls: ["https://example.org/terms"], dnsResolver: "system", allowPublicRetrieval: true } }]) {
+      expect(GeneralTaskCreateInputSchema.safeParse({ ...input, ...extra }).success).toBe(false);
+    }
+  });
+  it("explains oversized review inputs and permits local completion", async () => {
+    const user = userEvent.setup(), { api } = fixture([], vendorReady);
+    api.chooseGeneralTaskInputs.mockResolvedValue({ ...selectedFiles, files: [{ ...selectedFiles.files[0]!, bytes: 32769 }] });
+    render(<GeneralTaskWorkspace api={api} />);
+    await user.selectOptions(await screen.findByLabelText("Deliverable"), "vendor");
+    await user.selectOptions(screen.getByLabelText("Memo review"), "reviewed");
+    await user.type(screen.getByRole("textbox", { name: "Task goal" }), "Compare the bids");
+    await user.click(screen.getByRole("button", { name: "Choose files" }));
+    await user.click(screen.getByRole("checkbox"));
+    expect(screen.getByRole("alert")).toHaveTextContent("review packet limit");
+    expect(screen.getByRole("button", { name: "Create and start task" })).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText("Memo review"), "local");
+    await user.click(screen.getByRole("checkbox"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("button", { name: "Create and start task" })).toBeEnabled();
+  });
+  it("offers Cancel and Revoke while the approved review is in flight", async () => {
+    const pending = consultationTask();
+    const current = { ...pending, status: "running" as const, vendorMemo: "reviewed" as const, canPause: false,
+      consultation: { ...pending.consultation!, state: "dispatching" as const } };
+    render(<GeneralTaskWorkspace api={fixture([current], vendorReady).api} />);
+    expect(await screen.findByRole("button", { name: "Cancel task" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Revoke consultation" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Pause task" })).toBeNull();
+  });
+  it("attributes a vendor verdict and counts packet approval separately from editing", async () => {
+    const user = userEvent.setup(), { api } = fixture([submitted({ vendorMemo: "reviewed" })], vendorReady);
+    render(<GeneralTaskWorkspace api={api} />);
+    const form = within(await screen.findByRole("form", { name: "Record participant verdict" }));
+    await user.click(form.getByRole("radio", { name: "Accept" }));
+    await user.type(form.getByLabelText("Participant review and edit minutes"), "6");
+    await user.type(form.getByLabelText(/Minutes spent editing/u), "2");
+    await user.type(form.getByLabelText("Other manual interventions"), "0");
+    await user.click(form.getByLabelText("The participant received the app export."));
+    await user.selectOptions(form.getByRole("combobox", { name: "Verdict by" }), "proxy_agent");
+    expect(form.getByRole("button", { name: "Record verdict" })).toBeDisabled();
+    await user.clear(form.getByLabelText("Other manual interventions"));
+    await user.type(form.getByLabelText("Other manual interventions"), "1");
+    await user.click(form.getByRole("button", { name: "Record verdict" }));
+    expect(api.recordGeneralTaskVerdict).toHaveBeenCalledExactlyOnceWith({ id, decision: "accept", participant: "proxy_agent",
+      ownerMinutes: 6, editMinutes: 2, estimatedMinutesSaved: null, interventions: 1, exportedThroughApp: true });
+  });
+});
 describe("exact consultation review", () => {
   it("defaults to local only and explains disabled consultation; opt-in reaches only creation", async () => {
     const user = userEvent.setup(), unavailable = fixture();

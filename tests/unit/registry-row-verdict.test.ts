@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -140,9 +141,10 @@ describe("registry verdict rows", { timeout: 30_000 }, () => {
       [receipt({ path: "/Users/someone/Documents/contract.docx" }), /unknown key 'path'/u],
       [receipt({ url: "https://example.org/source" }), /unknown key 'url'/u],
       [receipt({ outputName: "report.md" }), /unknown key 'outputName'/u],
-      [receipt({ version: 3 }), /version is not 1 or 2/u],
-      [receipt({ version: true }), /version is not 1 or 2/u],
-      [receipt({ version: "1" }), /version is not 1 or 2/u],
+      [receipt({ version: 3 }), /missing key 'vendorMemo'/u],
+      [receipt({ version: 4 }), /version is not 1, 2 or 3/u],
+      [receipt({ version: true }), /version is not 1, 2 or 3/u],
+      [receipt({ version: "1" }), /version is not 1, 2 or 3/u],
       // Backlog item 13b: version 2 is a document review's receipt alone, with the owner's transport waiver on the heavy profile.
       [receipt({ version: 2 }), /missing key 'transport'/u],
       [receipt({ transport: "owner_waived" }), /unknown key 'transport'/u],
@@ -188,6 +190,60 @@ function proxyOperator(changes: Record<string, string | undefined> = {}): string
   };
   return Object.entries(flags).flatMap(([key, value]) => value === undefined ? [] : [key, value]);
 }
+
+describe("vendor decision memo receipts", { timeout: 30_000 }, () => {
+  const memo = "A public synthetic recommendation.\n";
+  const sha = createHash("sha256").update(memo).digest("hex");
+  const evidence = {
+    buildSha256: h("b"), startedAt: "2026-11-07T08:00:00.000Z", exportedAt: "2026-11-07T08:10:00.000Z",
+    sourceManifestSha256: h("a"), originalSha256: h("d"), approvedPacketSha256: h("e"), reviewResponseSha256: h("f"), reviewTransport: "openai",
+    reviewUsage: { inputTokens: 100, cachedInputTokens: 20, outputTokens: 30, disclosedBytes: 300 },
+    reviewedSha256: sha, exportedSha256: sha, participant: "proxy_agent", editMinutes: 1, estimatedMinutesSaved: 31,
+  };
+  const verdict = { decision: "accept", participantMinutes: 2, interventions: 1, exportedThroughApp: true, recordedAt: "2026-11-07T08:15:00.000Z" };
+  const base = receipt({ version: 3, arm: "local-heavy-vendor-memo-reviewed", cloudModel: "gpt-6.2-sol",
+    cloudApi: "chat_completions", usd: 0.03, toolCalls: 8, vendorMemo: evidence, verdict });
+  const flags = { "--batch": "vendor-memo-qualification", "--id": "paj-20261107-vendor-memo-1",
+    "--family": "vendor_decision_memo", "--lesson": "persona=p-12abcdef" };
+  function args(value = base, content = memo, changes: Record<string, string> = {}) {
+    const exported = join(registry([]).root, "vendor-memo.txt"); writeFileSync(exported, content);
+    return ["--verdict-file", receiptFile(value), "--vendor-export", exported, ...proxyOperator({ ...flags, ...changes })];
+  }
+
+  it("keeps the actor, verified bytes and candidate criteria separate from admission to a weekly cohort", () => {
+    const row = run(args());
+    expect(row).toMatchObject({ outcome: "accepted", proxyMinutes: 2, ownerMinutes: null, vendorCohortWeek: null,
+      vendorMemo: evidence, interventions: 1, participantCriteriaMet: true, blindGrade: null });
+    const annotated = run(["--supersedes", String(row.id), "--registry", registry([row]).path, "--id", `${row.id}-fix`,
+      "--outcome", "accepted", "--verdict-by", "proxy_agent", "--lesson", "persona=p-12abcdef grade=reject"]);
+    expect(annotated).toMatchObject({ outcome: "accepted", proxyMinutes: 2, vendorCohortWeek: null, blindGrade: "reject" });
+    for (const value of [
+      { ...base, verdict: { ...verdict, interventions: 2 } },
+      { ...base, vendorMemo: { ...evidence, estimatedMinutesSaved: null } },
+      { ...base, verdict: { ...verdict, recordedAt: "2026-11-10T08:00:00.001Z" } },
+    ]) expect(run(args(value))).toMatchObject({ outcome: "accepted", participantCriteriaMet: false });
+    const local = { ...base, arm: "local-heavy-vendor-memo", cloudModel: null, cloudApi: null, usd: 0,
+      vendorMemo: { ...evidence, participant: "owner", originalSha256: sha, approvedPacketSha256: null, reviewResponseSha256: null, reviewedSha256: null, reviewTransport: null, reviewUsage: null } };
+    const ownerFlags = { "--id": "oaj-20261107-vendor-memo-1", "--verdict-by": "owner", "--task": "owner-00000000", "--lesson": "owner" };
+    expect(run(args(local, memo, ownerFlags))).toMatchObject({ ownerMinutes: 2, participantCriteriaMet: true, vendorCohortWeek: null });
+    expect(() => run(args(local, memo, { ...ownerFlags, "--batch": "owner-real-jobs" }))).toThrow(/have not been qualified/u);
+  });
+
+  it("refuses an altered delivery, unapproved build or cohort, missing consent and contradictory identity", () => {
+    expect(() => run(args(base, memo + "changed"))).toThrow(/delivered file differs/u);
+    expect(() => run(args(base, memo, { "--batch": "proxy-real-jobs" }))).toThrow(/have not been qualified/u);
+    expect(() => run(args({ ...base, vendorMemo: { ...evidence, reviewTransport: "loopback_fixture" } }, memo,
+      { "--batch": "proxy-real-jobs" }))).toThrow(/fixture cannot enter/u);
+    expect(() => run(args(base, memo, { "--family": "website" }))).toThrow(/family or participant/u);
+    for (const delta of [
+      { vendorMemo: { ...evidence, participant: "owner" } }, { vendorMemo: { ...evidence, approvedPacketSha256: null } },
+      { vendorMemo: { ...evidence, reviewedSha256: h("e") } }, { verdict: { ...verdict, interventions: 0 } },
+      { vendorMemo: { ...evidence, exportedAt: "2026-11-07T08:16:00.000Z" } },
+      { cloudApi: null }, { cloudModel: "other-model" }, { usd: 0.751 }, { arm: "local-heavy-consulted" },
+      { vendorMemo: { ...evidence, reviewUsage: { ...evidence.reviewUsage, cachedInputTokens: 101 } } },
+    ]) expect(() => run(args({ ...base, ...delta }))).toThrow();
+  });
+});
 
 describe("E5 proxy verdict rows", { timeout: 30_000 }, () => {
   it("rows a proxy's verdict and estimated effort separately from real owner effort", () => {

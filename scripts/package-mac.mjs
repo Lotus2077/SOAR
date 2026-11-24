@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rename, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import process from "node:process";
@@ -65,6 +65,11 @@ async function verifyApp(appPath) {
         `Packaged legal resource is missing or empty: ${resourceName}`,
       );
     }
+  }
+
+  for (const source of ["scripts/vendor-memo-scan.py", "scripts/e5-proxy-stage.py", "runtime/privacy-filter/adapter.py"]) {
+    const shipped = await readFile(join(appPath, "Contents", "Resources", "vendor-privacy", source));
+    if (!shipped.equals(await readFile(join(projectRoot, source)))) throw new Error("Packaged vendor privacy scanner mismatch.");
   }
 
   await verifyLockedMacPackage(appPath);

@@ -49,7 +49,7 @@ export interface GeneralSessionOptions {
   publicInputApproval?: { phaseSha256: string; authoritySha256: string; webDestinations: string[] };
   /** Host-owned optional route. Its immutable identity excludes session secrets. */
   consultation?: { identity: string; destinationId: string; maxFeeMicrousd: number;
-    factory: (contextId: string) => GeneralConsultation };
+    afterSubmissionOnly?: true; factory: (contextId: string) => GeneralConsultation };
   /** Tests may substitute the local executor. Production uses the real runner. */
   trustedHostRunnerFactory?: (options: GeneralJobOptions) => Pick<GeneralAgentRunner, "run" | "pause" | "cancel">;
   /** Session-wide broker request and time allowance; absent keeps SESSION_LIMITS. Part of the session identity. */
@@ -364,7 +364,8 @@ export class GeneralAgentSession {
         publicPhase: options.publicPhase ? { identity: sessionPhaseIdentity(options.publicPhase), approval: options.publicPhase.approval, transfer: options.publicPhase.transfer, webDestinations: options.publicPhase.webDestinations } : null,
         ...(options.publicInputApproval ? { primaryClassification: "public", publicInputApproval: options.publicInputApproval, maxPublicFetches: 5 } : {}),
         ...(options.consultation ? { consultation: { version: 1, identity: options.consultation.identity,
-          destinationId: options.consultation.destinationId, maxFeeMicrousd: options.consultation.maxFeeMicrousd } } : {}),
+          destinationId: options.consultation.destinationId, maxFeeMicrousd: options.consultation.maxFeeMicrousd,
+          ...(options.consultation.afterSubmissionOnly ? { afterSubmissionOnly: true } : {}) } } : {}),
         syntheticInputApproval: options.syntheticInputApproval ?? null, privateModel: modelIdentity(privateModel.config), publicModel: publicModel ? modelIdentity(publicModel.config) : null, limits,
         // Spread only when set, so the identity of every pre-existing (no-arm) session stays byte-identical.
         ...(options.cloudArm ? { cloudArm: options.cloudArm } : {}), ...(judgeModel ? { judgeModel: modelIdentity(judgeModel.config) } : {}),
@@ -403,7 +404,7 @@ export class GeneralAgentSession {
         const prior = this.completed(contextId); if (prior) return prior;
         if (this.pauseRequested || boundedSignal.aborted) return { status: this.pauseRequested ? "paused" as const : "incomplete" as const, reason: "session_stopped", snapshot: [], checks: [], modelCalls: 0 };
         const args: GeneralJobOptions = { jobId, contextId, imageId: options.imageId, store, broker: options.broker, checkpoints, model, ...phase, webDestinations, maxPublicFetches, sessionDeadlineMs,
-          ...(options.consultation && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}) };
+          ...(options.consultation && !options.consultation.afterSubmissionOnly && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}) };
         this.active = options.trustedHostRunnerFactory?.(args) ?? new GeneralAgentRunner(args);
         try { return await this.active.run(boundedSignal); } finally { this.active = undefined; }
       };

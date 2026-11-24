@@ -66,6 +66,7 @@ import pathlib
 import re
 import shutil
 import sqlite3
+import stat
 import urllib.parse
 import subprocess
 import sys
@@ -75,6 +76,9 @@ OUTCOMES = ("accepted", "rejected", "incomplete", "infra_invalid")
 EXPOSURES = ("fresh", "exposed")
 VERDICTS = ("owner", "proxy_agent", "agent_diagnostic", "none")
 PROXY_BATCH = "proxy-real-jobs"
+VENDOR_FAMILY = "vendor_decision_memo"
+VENDOR_ARMS = ("local-heavy-vendor-memo", "local-heavy-vendor-memo-reviewed")
+VENDOR_QUALIFICATION = "vendor-memo-qualification"
 PROXY_FAMILIES = {"document_review": "document-review", "deck": "deck", "website": "website"}
 PROXY_LESSON = re.compile(
     r"persona=p-[0-9a-f]{8} source=[0-9a-f]{12} build=owner-v0\.2\.1"
@@ -91,7 +95,10 @@ RECEIPT_KEYS = frozenset(("version", "taskId", "taskJobSha256", "date", "profile
 # Backlog item 13b: a desktop document review's receipt is version 2, the same keys and `transport`, the owner's waiver of the Tier O transport for
 # that route, which its row keeps. Every other receipt stays version 1.
 RECEIPT_REVIEW_KEYS = RECEIPT_KEYS | {"transport"}
+VENDOR_KEYS = frozenset(("buildSha256", "sourceManifestSha256", "originalSha256", "approvedPacketSha256", "reviewResponseSha256", "reviewTransport", "reviewUsage",
+                         "reviewedSha256", "exportedSha256", "startedAt", "exportedAt", "participant", "editMinutes", "estimatedMinutesSaved"))
 RECEIPT_VERDICT_KEYS = frozenset(("decision", "ownerMinutes", "interventions", "exportedThroughApp", "recordedAt"))
+VENDOR_VERDICT_KEYS = RECEIPT_VERDICT_KEYS - {"ownerMinutes"} | {"participantMinutes"}
 RECEIPT_ENTAILMENT_KEYS = frozenset(("counts", "entailmentCalls", "truncated", "supportRate"))
 RECEIPT_COUNT_KEYS = frozenset(("supported", "partial", "unsupported", "contradicted", "not_judged"))
 RECEIPT_COUNTS = ("maxOutputTokens", "modelCalls", "toolCalls", "inputTokens", "outputTokens", "cachedTokens", "cacheWriteTokens", "lengthStops",
@@ -113,6 +120,7 @@ def main() -> int:
     parser.add_argument("--launcher-ledger", default=None, help="with --run-dir: the launcher.jsonl whose run_exited record says whether a signal was forwarded")
     parser.add_argument("--loop-dir", default=None, help="H4: a select-and-repair loop directory (loop.json) instead of one run")
     parser.add_argument("--verdict-file", default=None, help="a desktop verdict receipt (JSON) instead of a run directory")
+    parser.add_argument("--vendor-export", help="the native-exported vendor memo whose exact bytes the version 3 receipt binds")
     parser.add_argument("--probe-dir", default=None, help="E0: a serving-probe run directory (probe.json from scripts/serving-probe.py)")
     parser.add_argument("--fixture-dir", default=None, help="E0: a role-fixture run directory (summary.json); give --fixture too")
     parser.add_argument("--fixture", default=None, choices=FIXTURE_KINDS, help="with --fixture-dir: the fixture that wrote it (planner, judge, extractor or synthesis)")
@@ -129,6 +137,10 @@ def main() -> int:
                                         ("--probe-dir", args.probe_dir), ("--fixture-dir", args.fixture_dir), ("--labelling-file", args.labelling_file)) if value is not None]
     if len(sources) != 1:
         sys.exit("give exactly one of --run-dir, --loop-dir, --verdict-file, --supersedes, --probe-dir, --fixture-dir and --labelling-file")
+    if args.vendor_export and not args.verdict_file:
+        sys.exit("--vendor-export goes with --verdict-file only")
+    if (args.family == VENDOR_FAMILY or args.arm in VENDOR_ARMS or args.batch == VENDOR_QUALIFICATION) and not (args.verdict_file or args.supersedes):
+        sys.exit("a vendor decision memo requires its native receipt")
     if args.launcher_ledger is not None and args.run_dir is None:
         sys.exit("--launcher-ledger goes with --run-dir only")
     if (args.fixture is None) != (args.fixture_dir is None):
@@ -184,7 +196,7 @@ def main() -> int:
             row[key] = value
     if args.critical_checks is not None or "criticalChecks" not in row:
         row["criticalChecks"] = args.critical_checks
-    if args.verdict_file is None and args.verdict_by != "proxy_agent":
+    if args.verdict_file is None and args.verdict_by != "proxy_agent" and "vendorMemo" not in row:
         row["ownerMinutes"] = args.owner_minutes
         row["interventions"] = args.interventions if args.interventions is not None else 0
         if args.verdict_at is not None or args.supersedes is not None:
@@ -744,7 +756,7 @@ def load_registry(path: str) -> list:
 def superseding_row(args) -> dict:
     """A copy of the row with the superseded id; the caller then sets only the verdict fields (and git, gitSource and gitDirty, see row_provenance)."""
     if args.verdict_by == "proxy_agent":
-        proxy_id = r"paj-[0-9]{8}-(?:document-review|deck|website)-[1-9][0-9]*(?:-fix(?:-[1-9][0-9]*)?)?"
+        proxy_id = r"paj-[0-9]{8}-(?:document-review|deck|website|vendor-memo)-[1-9][0-9]*(?:-fix(?:-[1-9][0-9]*)?)?"
         if not all(re.fullmatch(proxy_id, identifier) for identifier in (args.supersedes, args.id)):
             sys.exit("a proxy annotation requires E5 proxy row ids")
     rows = load_registry(args.registry)
@@ -759,7 +771,11 @@ def superseding_row(args) -> dict:
     if any(row.get("id") == args.id for row in rows):
         sys.exit(f"a registry row with id {args.id!r} already exists")
     row = copy.deepcopy(matches[0])
-    if row.get("verdictBy") == "proxy_agent" or row.get("batch") == PROXY_BATCH or args.verdict_by == "proxy_agent":
+    if "vendorMemo" in row:
+        check_vendor_annotation(args, row)
+    elif args.family == VENDOR_FAMILY or args.arm in VENDOR_ARMS or args.batch == VENDOR_QUALIFICATION:
+        sys.exit("a correction cannot promote an earlier row to a vendor decision memo")
+    elif row.get("verdictBy") == "proxy_agent" or row.get("batch") == PROXY_BATCH or args.verdict_by == "proxy_agent":
         check_proxy_annotation(args, row)
     row["supersedes"] = args.supersedes
     return row
@@ -830,6 +846,131 @@ def is_amount(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
 
 
+def vendor_instant(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)", value):
+        fail_receipt("a vendor memo timestamp must be a UTC instant")
+    try:
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        fail_receipt("invalid vendor memo timestamp")
+
+
+def validate_vendor_receipt(receipt):
+    evidence = receipt["vendorMemo"]
+    if not isinstance(evidence, dict) or set(evidence) != VENDOR_KEYS:
+        fail_receipt("invalid vendor memo evidence fields")
+    if any(not is_digest(evidence[k]) for k in ("buildSha256", "sourceManifestSha256", "originalSha256", "exportedSha256")):
+        fail_receipt("invalid vendor memo binding")
+    reviewed = receipt["arm"] == VENDOR_ARMS[1]
+    for key in ("approvedPacketSha256", "reviewResponseSha256", "reviewedSha256"):
+        if (reviewed and not is_digest(evidence[key])) or (not reviewed and evidence[key] is not None):
+            fail_receipt("invalid vendor review bindings")
+    if evidence["exportedSha256"] != evidence["reviewedSha256" if reviewed else "originalSha256"]:
+        fail_receipt("vendor export differs from the released document")
+    verdict = receipt["verdict"]
+    if (receipt["profile"] != "heavy" or receipt["runStatus"] != "submitted" or receipt["entailment"] is not None or
+            receipt["unknownDispatches"] or not verdict["exportedThroughApp"]):
+        fail_receipt("vendor memo requires a submitted and exported Heavy job with settled dispatches")
+    if reviewed:
+        usage = evidence["reviewUsage"]
+        if (not isinstance(usage, dict) or set(usage) != {"inputTokens", "cachedInputTokens", "outputTokens", "disclosedBytes"} or
+                not all(is_count(value) for value in usage.values()) or usage["cachedInputTokens"] > usage["inputTokens"] or usage["disclosedBytes"] < 1):
+            fail_receipt("invalid vendor review usage")
+        if (evidence["reviewTransport"] not in ("openai", "loopback_fixture") or receipt["usd"] > 0.75 or
+                receipt["cloudApi"] != "chat_completions" or not isinstance(receipt["cloudModel"], str) or
+                not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", receipt["cloudModel"]) or
+                (evidence["reviewTransport"] == "openai" and receipt["cloudModel"] != "gpt-6.2-sol") or verdict["interventions"] < 1):
+            fail_receipt("reviewed memo requires a model, exact-packet approval and its intervention")
+    elif receipt["usd"] != 0 or evidence["reviewTransport"] is not None or evidence["reviewUsage"] is not None:
+        fail_receipt("local vendor memo must have zero model fees and no review transport")
+    if (evidence["participant"] not in ("owner", "proxy_agent") or not is_amount(evidence["editMinutes"])
+            or evidence["editMinutes"] > verdict["participantMinutes"] or
+            (evidence["estimatedMinutesSaved"] is not None and not is_amount(evidence["estimatedMinutesSaved"]))):
+        fail_receipt("invalid participant or effort estimate for vendor memo")
+    start, export, end = [vendor_instant(value) for value in (evidence["startedAt"], evidence["exportedAt"], verdict["recordedAt"])]
+    if start.date().isoformat() != receipt["date"] or not start <= export <= end:
+        fail_receipt("vendor memo start, export and verdict times are inconsistent")
+    verdict["recordedAt"] = end.isoformat().replace("+00:00", "Z")
+
+
+def vendor_export_hash(file):
+    if not file:
+        fail_receipt("give --vendor-export to verify the actual delivery")
+    try:
+        fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                fail_receipt("vendor export must be a regular file")
+            digest = hashlib.sha256()
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+            return digest.hexdigest()
+    except OSError:
+        fail_receipt("cannot read vendor export")
+
+
+def vendor_lesson(lesson, participant, outcome):
+    identity = r"persona=p-[0-9a-f]{8}" if participant == "proxy_agent" else "owner"
+    match = re.fullmatch(identity + r"(?: cause=(content_wrong_or_missing|format_or_fidelity|did_not_finish|too_much_editing|too_slow|other))?(?: grade=(accept|reject))?", lesson)
+    if not match or (outcome == "rejected") != (match[1] is not None):
+        sys.exit("invalid vendor memo participant, cause or blind grade in --lesson")
+    return match[2]
+
+
+def vendor_row_fields(args, receipt):
+    evidence, verdict = receipt["vendorMemo"], receipt["verdict"]
+    if args.verdict_by != evidence["participant"] or args.family != VENDOR_FAMILY:
+        fail_receipt("vendor memo family or participant disagrees with receipt")
+    if vendor_export_hash(args.vendor_export) != evidence["exportedSha256"]:
+        fail_receipt("delivered file differs from the vendor memo receipt")
+    proxy = args.verdict_by == "proxy_agent"
+    day = receipt["date"].replace("-", "")
+    if (args.task != ("proxy-" if proxy else "owner-") + receipt["taskId"][:8] or
+            not re.fullmatch(("paj" if proxy else "oaj") + rf"-{day}-vendor-memo-[1-9][0-9]*", args.id)):
+        sys.exit("vendor memo task or row identifier disagrees with receipt")
+    if args.critical_checks is not None and not re.fullmatch(r"[0-9]+/[0-9]+", args.critical_checks):
+        sys.exit("vendor memo --critical-checks must be a passed/total count")
+    outcome = "accepted" if verdict["decision"] == "accept" else "rejected"
+    grade = vendor_lesson(args.lesson, args.verdict_by, outcome)
+    start = vendor_instant(evidence["startedAt"])
+    elapsed = vendor_instant(verdict["recordedAt"]) - start
+    cohort = None
+    if args.batch != VENDOR_QUALIFICATION:
+        if evidence["reviewTransport"] == "loopback_fixture":
+            fail_receipt("a review fixture cannot enter a weekly cohort")
+        if args.batch != (PROXY_BATCH if proxy else "owner-real-jobs") or args.exposure != "fresh":
+            fail_receipt("vendor memo requires a qualification batch or the participant's fresh weekly batch")
+        monday = (start.date() - datetime.timedelta(days=start.weekday())).isoformat()
+        if (monday, evidence["buildSha256"]) not in APPROVED_VENDOR_WEEKS:
+            fail_receipt("vendor memo build and UTC week have not been qualified")
+        cohort = monday
+    # Initial eligibility from the participant's receipt. Weekly selection, decoys, and blind grading are a separate decision.
+    satisfies = (verdict["decision"] == "accept" and evidence["editMinutes"] <= 10 and verdict["interventions"] <= 1 and
+                 (receipt["toolCalls"] >= 15 or (evidence["estimatedMinutesSaved"] or 0) >= 30) and elapsed <= datetime.timedelta(hours=72))
+    return {"vendorMemo": evidence, "vendorCohortWeek": cohort, "participantCriteriaMet": satisfies, "blindGrade": grade}
+
+
+# The release decision pins each eligible Monday and the exact native runtime hash here. Until then receipts can be rehearsed.
+APPROVED_VENDOR_WEEKS: frozenset[tuple[str, str]] = frozenset()
+
+
+def check_vendor_annotation(args, row):
+    fields = {"batch": args.batch, "family": args.family, "task": args.task, "exposure": args.exposure,
+              "arm": args.arm, "outcome": args.outcome, "interventions": args.interventions, "ownerMinutes": args.owner_minutes,
+              "criticalChecks": args.critical_checks, "verdictBy": args.verdict_by}
+    if any(value is not None and value != row.get(key) for key, value in fields.items()):
+        sys.exit("a vendor memo annotation must preserve the participant, outcome, effort, route and cohort")
+    if args.verdict_at is not None and vendor_instant(args.verdict_at) != vendor_instant(row.get("verdictAt")):
+        sys.exit("a vendor memo annotation must preserve the original verdict time")
+    grade = vendor_lesson(args.lesson, args.verdict_by, row["outcome"])
+    if not grade or args.lesson.partition(" grade=")[0] != row["lesson"].partition(" grade=")[0]:
+        sys.exit("a vendor memo annotation may only record a blind grade")
+    root_id = row["id"].split("-fix", 1)[0]
+    if not re.fullmatch(re.escape(root_id) + r"-fix(?:-[1-9][0-9]*)?", args.id):
+        sys.exit("a vendor memo annotation id must identify its original row")
+    row["blindGrade"] = grade
+
+
 def load_receipt(path: str, *, proxy: bool = False) -> dict:
     """The desktop verdict receipt, checked key by key: exactly the documented keys, enum-like identifiers, counts, and the verdict."""
     try:
@@ -844,9 +985,9 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     if "version" not in receipt:
         fail_receipt("missing key 'version'")
     version = receipt["version"]
-    if type(version) is not int or version not in (1, 2):
-        fail_receipt("version is not 1 or 2")
-    keys = RECEIPT_KEYS if version == 1 else RECEIPT_REVIEW_KEYS
+    if type(version) is not int or version not in (1, 2, 3):
+        fail_receipt("version is not 1, 2 or 3")
+    keys = {1: RECEIPT_KEYS, 2: RECEIPT_REVIEW_KEYS, 3: RECEIPT_KEYS | {"vendorMemo"}}[version]
     unknown = sorted(set(receipt) - keys)
     if unknown:
         if proxy:
@@ -864,7 +1005,7 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     for key in ("profile", "thinking", "runStatus", "terminalCause"):
         if not isinstance(receipt[key], str) or not IDENTIFIER.fullmatch(receipt[key]):
             fail_receipt(f"{key} is not an identifier")
-    if not isinstance(receipt["arm"], str) or not re.fullmatch(r"local-(standard|heavy)(-consulted)?|local-heavy-research|local-heavy-review1", receipt["arm"]):
+    if not isinstance(receipt["arm"], str) or (receipt["arm"] not in VENDOR_ARMS and not re.fullmatch(r"local-(standard|heavy)(-consulted)?|local-heavy-research|local-heavy-review1", receipt["arm"])):
         fail_receipt("arm is not local-<profile>, local-<profile>-consulted, local-heavy-research or local-heavy-review1")
     # A desktop document review (backlog item 13b), and only it, is a version-2 receipt on the heavy profile under the owner's transport waiver.
     if (receipt["arm"] == "local-heavy-review1") != (version == 2):
@@ -880,7 +1021,9 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     for key in ("wallSeconds", "usd"):
         if not is_amount(receipt[key]):
             fail_receipt(f"{key} is not a non-negative number")
-    if receipt["cloudModel"] is not None or receipt["cloudApi"] is not None:
+    if (receipt["arm"] in VENDOR_ARMS) != (version == 3):
+        fail_receipt("vendor decision memos require version 3")
+    if receipt["arm"] != VENDOR_ARMS[1] and (receipt["cloudModel"] is not None or receipt["cloudApi"] is not None):
         fail_receipt("a desktop task has no cloud model")
     entailment = receipt["entailment"]
     if entailment is not None:
@@ -893,19 +1036,25 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
         if entailment["supportRate"] is not None and not is_amount(entailment["supportRate"]):
             fail_receipt("supportRate is not a rate or null")
     verdict = receipt["verdict"]
-    if not isinstance(verdict, dict) or set(verdict) != RECEIPT_VERDICT_KEYS:
+    if version == 3 and (not isinstance(verdict, dict) or set(verdict) != VENDOR_VERDICT_KEYS):
+        fail_receipt("invalid vendor participant verdict fields")
+    if version != 3 and (not isinstance(verdict, dict) or set(verdict) != RECEIPT_VERDICT_KEYS):
         fail_receipt("verdict is missing or carries other keys than decision, ownerMinutes, interventions, exportedThroughApp and recordedAt")
     if verdict["decision"] not in ("accept", "reject"):
         fail_receipt("verdict decision is not accept or reject")
-    if not is_amount(verdict["ownerMinutes"]):
-        fail_receipt("verdict ownerMinutes is not a finite number of minutes")
+    effort_field = "participantMinutes" if version == 3 else "ownerMinutes"
+    if not is_amount(verdict[effort_field]):
+        fail_receipt(f"verdict {effort_field} is not a finite number of minutes")
     if not is_count(verdict["interventions"]):
         fail_receipt("verdict interventions is not a count")
     if not isinstance(verdict["exportedThroughApp"], bool):
         fail_receipt("verdict exportedThroughApp is not a boolean")
     if not isinstance(verdict["recordedAt"], str):
         fail_receipt("verdict recordedAt is not a UTC instant")
-    verdict["recordedAt"] = utc_iso(verdict["recordedAt"], "the receipt's recordedAt")
+    if version == 3:
+        validate_vendor_receipt(receipt)
+    else:
+        verdict["recordedAt"] = utc_iso(verdict["recordedAt"], "the receipt's recordedAt")
     return receipt
 
 
@@ -913,21 +1062,32 @@ def receipt_row(args) -> dict:
     """The registry row of a desktop task from its verdict receipt; the operator's flags may repeat the receipt's values but never contradict them."""
     proxy = args.verdict_by == "proxy_agent"
     receipt = load_receipt(args.verdict_file, proxy=proxy)
-    if proxy:
+    if receipt["version"] == 3:
+        vendor = vendor_row_fields(args, receipt)
+    elif args.vendor_export or args.family == VENDOR_FAMILY or args.batch == VENDOR_QUALIFICATION:
+        fail_receipt("a vendor decision memo requires a verified version 3 receipt")
+    elif proxy:
         check_proxy_receipt(args, receipt)
     elif args.verdict_by != "owner":
         sys.exit("a desktop verdict receipt rows the owner's verdict: give --verdict-by owner")
     verdict = receipt["verdict"]
-    derived = {"outcome": "accepted" if verdict["decision"] == "accept" else "rejected", "ownerMinutes": verdict["ownerMinutes"],
+    effort = verdict["participantMinutes"] if receipt["version"] == 3 else verdict["ownerMinutes"]
+    derived = {"outcome": "accepted" if verdict["decision"] == "accept" else "rejected", "ownerMinutes": effort,
                "interventions": verdict["interventions"], "verdictAt": verdict["recordedAt"], "arm": receipt["arm"]}
+    verdict_at = None
+    if args.verdict_at is not None:
+        verdict_at = (vendor_instant(args.verdict_at).isoformat().replace("+00:00", "Z") if receipt["version"] == 3
+                      else utc_iso(args.verdict_at, "--verdict-at"))
     given = {"outcome": args.outcome, "ownerMinutes": args.owner_minutes, "interventions": args.interventions,
-             "verdictAt": utc_iso(args.verdict_at, "--verdict-at") if args.verdict_at is not None else None, "arm": args.arm}
+             "verdictAt": verdict_at, "arm": args.arm}
     for key, value in given.items():
         if value is not None and value != derived[key]:
             sys.exit(f"the receipt records {key} {derived[key]!r}; omit the flag or repeat that value")
     row = {key: receipt[key] for key in RECEIPT_KEYS if key not in ("version", "taskId", "verdict")}
     if receipt["version"] == 2:
         row["transport"] = receipt["transport"]
+    if receipt["version"] == 3:
+        row.update(vendor)
     row.update(derived)
     if proxy:
         row["proxyMinutes"] = row["ownerMinutes"]

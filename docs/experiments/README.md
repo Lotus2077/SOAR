@@ -766,6 +766,18 @@ python3 scripts/registry-row.py --verdict-file receipt.json \
 
 The lesson identifies the persona, the first twelve hex digits of the source-text hash and the build tag. A rejection requires `cause=<O7 cause>`. When a blind grade is available, add `grade=accept` or `grade=reject` after the other fields. For a grade received later, use `--supersedes` with the current row ID, give the original ID a new `-fix` or `-fix-N` suffix, and repeat the proxy's original outcome, attribution and lesson with the grade appended. The registry retains the original verdict time and estimated effort even when the grader disagrees. Weekly eligibility also depends on the rehearsal, tally, blind checks and stop rules in the E5 card.
 
+### Vendor decision memo receipts
+
+The vendor task writes a version 3 receipt after a successful native file export and a participant verdict. Its `vendorMemo` fields bind the build, source, local original, export and, on the reviewed route, the approved packet, reviewer response and released bytes. Provide the actual exported file so the writer can verify its digest. Use the receipt's start date and task ID prefix in the row ID and task. A qualification example for a sourcing proxy follows.
+
+```sh
+python3 -I scripts/registry-row.py --verdict-file receipt.json --vendor-export vendor-memo.txt \
+    --id paj-20261124-vendor-memo-1 --batch vendor-memo-qualification --task proxy-12345678 \
+    --family vendor_decision_memo --exposure fresh --verdict-by proxy_agent --lesson 'persona=p-0123abcd'
+```
+
+For the owner's verdict, use `oaj-`, `owner-`, `--verdict-by owner` and the lesson `owner`. Append the O7 cause on rejection and the independent grade when available. The row keeps participant acceptance, estimated effort and blind grade separately. `participantCriteriaMet` checks the edit and intervention limits, verdict window and Heavy threshold. A qualifying task still needs the week's first-eight position, any sampled grade and the E5 cohort checks. Qualification rows have a null `vendorCohortWeek`. Weekly batches require the registered native build digest and UTC week. Loopback cloud fixtures only supply qualification evidence. [Prospective vendor scope](e5-assisted-arm-proposal.md)
+
 ## Historical metric corrections (2026-10-31)
 
 Three appended rows correct `entailment.supportRate` using the counts already in

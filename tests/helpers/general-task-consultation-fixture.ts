@@ -7,7 +7,7 @@ export const CONSULTANT_ADVICE = "Synthetic advisory response: preserve the orig
 export const CONSULTANT_FIXTURE_KEY = "synthetic-consultation-http-fixture-only";
 
 /** One local text response; never contacts an inference provider or records headers. */
-export async function generalTaskConsultantFixture(malformed = false) {
+export async function generalTaskConsultantFixture(malformed = false, content = CONSULTANT_ADVICE) {
   const requests: { method: string; path: string; body: string }[] = [];
   const errors: string[] = [], responses: string[] = [];
   const server = createServer(async (request, response) => {
@@ -29,7 +29,7 @@ export async function generalTaskConsultantFixture(malformed = false) {
           !Array.isArray(decoded.messages) || decoded.messages.length !== 2 || decoded.messages[1]?.role !== "user") return fail("request_contract_mismatch");
       const responseText = JSON.stringify({
         model: CONSULTANT_MODEL, service_tier: "default",
-        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: CONSULTANT_ADVICE,
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content,
           ...(malformed ? { tool_calls: [{ id: "forbidden-consultant-tool", type: "function", function: { name: "execute", arguments: "{}" } }] } : {}) } }],
         usage: { prompt_tokens: 32, completion_tokens: 16, total_tokens: 48 },
       });

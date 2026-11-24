@@ -9,6 +9,12 @@ files:
   - "!node_modules/@soar/macos-credential-lease/bin/**"
   - "!node_modules/@soar/macos-credential-lease/src/**"
 extraResources:
+  - from: .
+    to: vendor-privacy
+    filter:
+      - scripts/vendor-memo-scan.py
+      - scripts/e5-proxy-stage.py
+      - runtime/privacy-filter/adapter.py
   - from: LICENSE
     to: LICENSE
   - from: node_modules/electron/dist/LICENSE

@@ -32,7 +32,7 @@ const authority = { expectedRendererUrl: url, currentWindow: () => allowed ? win
 const controller = {
   availability: vi.fn(), selectInputs: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(),
   start: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), artifact: vi.fn(), bundle: vi.fn(),
-  previewConsultation: vi.fn(), decideConsultation: vi.fn(), recordVerdict: vi.fn(), verdictReceipt: vi.fn(),
+  previewConsultation: vi.fn(), decideConsultation: vi.fn(), recordVerdict: vi.fn(), verdictReceipt: vi.fn(), recordArtifactExport: vi.fn(),
 };
 const roots: string[] = [];
 let unregister: () => void;
@@ -202,6 +202,7 @@ describe("general task host IPC boundary", () => {
     await expect(invoke(channels.exportArtifact, ref)).resolves.toEqual({ exported: true, filePath: destination });
     expect(controller.artifact).toHaveBeenCalledTimes(2);
     expect(await readFile(destination, "utf8")).toBe("<script>not executed</script>");
+    expect(controller.recordArtifactExport).toHaveBeenCalledExactlyOnceWith(ref, await readFile(destination));
   });
 
   it("does not overwrite a target after snapshot drift or post-dialog authority revocation", async () => {
@@ -231,6 +232,7 @@ describe("general task host IPC boundary", () => {
     electron.dialog.showSaveDialog.mockResolvedValue({ canceled: true });
     await expect(invoke(channels.exportArtifact, ref)).resolves.toEqual({ exported: false });
     expect(controller.artifact).toHaveBeenCalledTimes(1);
+    expect(controller.recordArtifactExport).not.toHaveBeenCalled();
     unregister(); expect(electron.handlers.size).toBe(0);
   });
 

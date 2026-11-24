@@ -3,6 +3,16 @@ import { z } from "zod";
 export const GeneralTaskIdSchema = z.string().uuid();
 export const GeneralTaskRoutingSchema = z.enum(["local_only", "ask_before_consulting"]);
 export type GeneralTaskRouting = z.infer<typeof GeneralTaskRoutingSchema>;
+export const GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME = "vendor-memo.txt";
+export const GENERAL_TASK_CONSULTATION_MAX_FILES = 8;
+export function generalTaskConsultationFilesFit(files: readonly { bytes: number }[], reserveMemo = false): boolean {
+  // Before drafting, the final memo needs one selection and at least one byte. Recheck with the actual memo at proposal.
+  const reserved = reserveMemo ? 1 : 0;
+  return files.length + reserved <= GENERAL_TASK_CONSULTATION_MAX_FILES && files.every(file => file.bytes <= 32 * 1024) &&
+    files.reduce((total, file) => total + file.bytes, reserved) <= 64 * 1024;
+}
+const VendorMemoArmSchema = z.enum(["local", "reviewed"]);
+export type GeneralTaskVendorMemoArm = z.infer<typeof VendorMemoArmSchema>;
 const Sha256Schema = z.string().regex(/^[a-f0-9]{64}$/u);
 export const GeneralTaskConsultationRefSchema = z.object({
   id: GeneralTaskIdSchema, proposalId: z.string().uuid(), proposalSha256: Sha256Schema,
@@ -54,10 +64,15 @@ export const GeneralTaskCreateInputSchema = z.object({
   research: z.literal("local_beta").optional(),
   /** Backlog item 13b: review one .docx with the staged document review (beta). Offered only while its flag is on. */
   review: z.literal("local_beta").optional(),
+  vendorMemo: VendorMemoArmSchema.optional(),
 }).strict().superRefine((value, context) => {
   if (value.review === undefined ? value.publicOrSynthetic !== true : value.publicOrSynthetic !== undefined)
     context.addIssue({ code: "custom", path: ["publicOrSynthetic"], message: "A document review carries no public-or-synthetic declaration; every other task does." });
   if (value.review !== undefined && value.research !== undefined) context.addIssue({ code: "custom", path: ["review"], message: "A task is a review or a research task, not both." });
+  if (value.vendorMemo && (value.review || value.research || value.publicSources || value.routing === "ask_before_consulting" ||
+      value.profile !== "heavy" || !value.inputSelectionId || value.outputName !== GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME)) {
+    context.addIssue({ code: "custom", path: ["vendorMemo"], message: "A vendor memo requires the Heavy profile, attached source files and vendor-memo.txt." });
+  }
 });
 export type GeneralTaskCreateInput = z.infer<typeof GeneralTaskCreateInputSchema>;
 
@@ -105,6 +120,9 @@ export const GeneralTaskVerdictInputSchema = z.object({
   interventions: z.number().int().min(0).max(99),
   /** The owner's declaration that the deliverable left through the app's export (an OAJ condition). */
   exportedThroughApp: z.boolean(),
+  participant: z.enum(["owner", "proxy_agent"]).optional(),
+  editMinutes: z.number().finite().min(0).max(600).optional(),
+  estimatedMinutesSaved: z.number().finite().nonnegative().nullable().optional(),
 }).strict();
 export type GeneralTaskVerdictInput = z.infer<typeof GeneralTaskVerdictInputSchema>;
 /** The persisted and projected verdict: the input without the task id, plus the host's record time. */
@@ -137,6 +155,7 @@ export interface GeneralTaskAvailability {
   research?: { available: boolean; reason: string; code?: string; card?: { date: string; sha256: string } };
   /** Backlog item 13b: present only while the document review beta's flag is on. */
   review?: { available: boolean; reason: string };
+  vendorMemo?: { reviewAvailable: boolean; reason: string };
 }
 export type GeneralTaskEntailmentVerdict = "supported" | "partial" | "unsupported" | "contradicted" | "not_judged";
 export interface GeneralTaskEntailment {
@@ -185,6 +204,8 @@ export interface GeneralTaskSnapshot {
   /** `detail` is a one-line, untrusted description of the agent's action derived from its own tool call. */
   events: { sequence: number; type: string; summary: string; detail?: string }[];
   canResume: boolean;
+  /** An in-flight, one-shot vendor review only offers cancellation and revocation. */
+  canPause?: boolean;
   routing?: GeneralTaskRouting;
   consultation?: GeneralTaskConsultationSummary;
   fees?: { reservedMicrousd: number; settledMicrousd: number };
@@ -192,6 +213,7 @@ export interface GeneralTaskSnapshot {
   research?: GeneralTaskResearch;
   /** Backlog item 13b: present on a document review task (record version 5), with the owner's transport waiver it ran under. */
   review?: { route: "local_beta"; transport: "owner_waived" };
+  vendorMemo?: GeneralTaskVendorMemoArm;
 }
 /**
  * Backlog item 13a: a local research task's stage, from the stage's own events. `stage` is not_started (no stage work yet), running,

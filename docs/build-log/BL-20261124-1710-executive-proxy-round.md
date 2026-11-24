@@ -1,6 +1,6 @@
 ### BL-20261124-1710-executive-proxy-round -- 2026-11-24 -- Test executive client and vendor writing against frozen community-grounded answers
 
-Status: `Approved`
+Status: `Verified`
 
 Scope or hypothesis: Can the local draft and single whole-document cloud review satisfy two executive participants on community-grounded tasks with independently checked answers established before generation?
 
@@ -12,14 +12,16 @@ Changes: Added proxy intake with a separate receipt that binds the answer and pr
 
 Evidence: Two public first-person community needs were verified. The submitted briefs and case facts are synthetic. Two independent graders checked the answers against the supplied facts before SOAR ran. The private pre-generation case and blind-assignment digest is `9f8a778ba02b6c79c60c693f1d68550067dad34241de58b2a0c3eb0aba18784c`.
 
-The committed compact freeze is `f1753d7a7ae76356b2977d9f97a6c2ebbf79d52a3bfdbc88ff13748a9f1f8525`. It binds the four case and evaluation files for each task, both sourcing receipts, independent pre-run checks, masked order and the qualified operator manifest `bca15a9b8733ff9761534806a098d0039d73618a68236187f90b20af8aeb8ddb`.
+The initial freeze `f1753d7a7ae76356b2977d9f97a6c2ebbf79d52a3bfdbc88ff13748a9f1f8525` binds both case and evaluation packets, sourcing receipts, independent pre-run checks, masked order and operator manifest `bca15a9b8733ff9761534806a098d0039d73618a68236187f90b20af8aeb8ddb`.
+
+Both proxy participants accepted their reviewed deliveries and both independent graders confirmed. The client proxy and grader each estimated one minute to personalize the email. The blind grader rejected the native email for an unsupported production commitment. The vendor proxy estimated five minutes to shorten the reviewed memo. Its blind grader accepted both versions, estimating four minutes for the native memo and three for the reviewed one. Dispatch to reviewed delivery took 59.0 and 83.7 seconds respectively. The sealed result is `00154b2def822326915ed8c37b8b6ec8c3522b84c3d3b874b5efca9d95d2d62c`.
 
 Failures or blockers: Before the doctor or task creation, the scanner refused a directory containing operator programs. No task, model call or reservation occurred. The corrected operator restricts the same scanner terms to the work and submission directories. Both complete desktop intake bundles passed offline. The prospective freeze is `05b48568a3f44473d5059b4ae60c1a72dce1baf443f3f875362ce7139a19d04f` and operator manifest is `90cc89a22af558b788a9bef61b6c2d6f933b42ada959c1634ad6c6dce4d3fe41`. Both preserve the registered case and reference hashes.
 
-Limitations and non-claims: This local–cloud pilot uses two participant slots. Estimated effort and proxy intent are recorded separately from observed human use. Existing E5 calendar positions and the stock-build decision remain distinct.
+Limitations and non-claims: These two community-adapted cases demonstrate participant acceptance in two workflows. Actual human use and end-to-end human time savings are unobserved. The vendor original also passed. This supplementary batch does not change the historical stock E5 cohorts.
 
-Paid exposure: One prepaid Standard GPT-6.2 Sol review per eligible case, at most USD 1.50 each and USD 3.00 combined, under the existing USD 8 per-task and USD 300 program envelope. Use the established USD 0.04 prepaid credit rate and verify daily price, balance and reservations.
+Paid exposure: Two prepaid Standard GPT-6.2 Sol reviews settled at USD 0.008186 for client and USD 0.016590 for vendor, USD 0.024776 total at USD 0.04 per credit. The pair had a USD 3.00 cap. Program headroom at close was USD 272.4159104, with zero outstanding reservations.
 
-Next gate: Verify the frozen inputs, operator and same-day desktop and cost checks. Run the two jobs sequentially, preserve each outcome and grade the exact exports.
+Next gate: Replicate each accepted workflow with one fresh task and a newly frozen answer. Retain the local original for blind comparison, especially for vendor memos where both versions passed. Any further paid dispatch requires a new batch authorization.
 
 References: BL-20261124-1650-executive-prospect-pilot, BL-20261124-1511-fresh-executive-cloud-review, BL-20261124-1640-e5-stock-decision and docs/experiments/executive-prospect-pilot.md.

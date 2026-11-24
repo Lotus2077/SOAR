@@ -1,13 +1,13 @@
-# Should assisted executive writing count toward the weekly MVP measure?
+# Vendor decision memos in the weekly MVP trial
 
-**Proposed for the owner's decision.** The current E5 card counts the stock local desktop routes for document review, decks and websites. The executive pilot permits supplementary public or synthetic tasks. It has supplied evidence about reviewed writing and earns zero weekly credit. The first five stock proxy jobs and both completed weekly cohorts are final. [Stock decision](../build-log/BL-20261124-1640-e5-stock-decision.md) · [Executive pilot](executive-prospect-pilot.md)
+**Approved for qualification, November 24, 2026 UTC.** The owner approved option B in response to the recommendation to start with vendor decision memos, keep client correspondence in the supplementary pilot, and retain the Heavy and acceptance thresholds. The first counted vendor job needs a qualified normal build and a prospectively agreed UTC cohort. [Decision](../build-log/BL-20261124-1809-vendor-memo-qualification.md)
 
 ## Decision for future weeks
 
 | Choice | What the owner would authorize |
 | --- | --- |
 | **A · Add two families and an optional review arm** | Qualify a separately pinned normal desktop build. Add **client correspondence** for a client-facing reply and **decision memos** for an internal recommendation comparing vendor options. In those two families the participant can choose one whole-document cloud review before starting. Local drafting remains the default. The three existing families keep their local route. |
-| **B · Start with vendor decision memos (recommended)** | Qualify the same opt-in desktop workflow for vendor decision memos only. This gives the replicated vendor workflow a prospective test alongside the three existing families. Client correspondence continues in the supplementary pilot. |
+| **B · Start with vendor decision memos (approved)** | Qualify the same opt-in desktop workflow for vendor decision memos only. This gives the replicated vendor workflow a prospective test alongside the three existing families. Client correspondence continues in the supplementary pilot. |
 | **C · Keep the existing E5 scope** | Continue counting the three stock local families. Report assisted executive writing in the separate pilot. This preserves a direct comparison with earlier stock weeks. |
 
 Choices A and B would admit both community-grounded and wholly mocked proxy starts for the newly added families, as the owner already permits in the executive pilot. The original three families retain their existing community sourcing rules for proxies under every choice. Approval authorizes preparation and qualification. A specific build and effective cohort must be agreed before its first counted start.

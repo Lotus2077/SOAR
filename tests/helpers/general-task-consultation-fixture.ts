@@ -25,7 +25,7 @@ export async function generalTaskConsultantFixture(malformed = false) {
       if (requests.length !== 1) return fail("unplanned_consultant_request");
       const decoded = JSON.parse(body);
       if (request.headers.authorization !== `Bearer ${CONSULTANT_FIXTURE_KEY}` || decoded.model !== CONSULTANT_MODEL || decoded.stream !== false ||
-          decoded.max_tokens !== 4096 || decoded.service_tier !== "default" || Object.keys(decoded).sort().join(",") !== "max_tokens,messages,model,service_tier,stream" ||
+          decoded.max_completion_tokens !== 4096 || decoded.service_tier !== "default" || Object.keys(decoded).sort().join(",") !== "max_completion_tokens,messages,model,service_tier,stream" ||
           !Array.isArray(decoded.messages) || decoded.messages.length !== 2 || decoded.messages[1]?.role !== "user") return fail("request_contract_mismatch");
       const responseText = JSON.stringify({
         model: CONSULTANT_MODEL, service_tier: "default",

@@ -10,11 +10,13 @@ import type { GeneralTaskConsultationPreview, GeneralTaskSnapshot, SoarGeneralTa
 import { canonical, digest } from "../../src/main/private-agent/contracts";
 import type { DispatchReceipt } from "../../src/main/private-agent/store";
 import { DockerSandbox } from "../../src/main/private-agent/sandbox";
+import { DEFAULT_COORDINATOR_PROFILE, GENERAL_TASK_BUDGETS } from "../../src/main/private-agent/profiles";
 import { generalTaskModelFixture } from "../helpers/general-task-model-fixture";
 import { consultationDesktopEnvironment, generalTaskConsultantFixture, CONSULTANT_ADVICE, CONSULTANT_FIXTURE_KEY, CONSULTANT_MODEL } from "../helpers/general-task-consultation-fixture";
 
 const projectRoot = path.resolve(import.meta.dirname, "../..");
 const imageId = process.env.SOAR_GENERAL_TASK_IMAGE_ID ?? "";
+const modelCallLimit = GENERAL_TASK_BUDGETS[DEFAULT_COORDINATOR_PROFILE].modelCalls;
 const exec = promisify(execFile);
 const input = "Public synthetic source. Café and 你好.\n";
 const question = "Suggest one check for this public synthetic input, without tools or a completion claim.";
@@ -258,7 +260,7 @@ test.describe("desktop exact consultation through IPC, local HTTP and offline Do
       await page.getByRole("button", { name: "Resume task", exact: true }).click();
       await expect.poll(() => f.local.requests.length, { timeout: 45000 }).toBe(2);
       expect(f.consultant.requests).toHaveLength(1); assertAdvice(f.local.requests[1]!.body, "settled");
-      expect(budget(f.local.requests[1]!.body).remainingModelCalls).toBe(18);
+      expect(budget(f.local.requests[1]!.body).remainingModelCalls).toBe(modelCallLimit - 2);
       await page.getByRole("button", { name: "Pause task", exact: true }).click(); f.local.release(2);
       await expect.poll(async () => (await first(page)).status, { timeout: 45000 }).toBe("paused");
       await expect.poll(async () => (await first(page)).cleanupConfirmed).toBe(true);
@@ -273,7 +275,7 @@ test.describe("desktop exact consultation through IPC, local HTTP and offline Do
       await page.getByRole("button", { name: "Resume task", exact: true }).click();
       const submitted = await submittedAndExported(f, page, 4, 3), final = assertLedgerJoin(f, submitted, preview);
       expect(f.local.requests).toHaveLength(3); expect(f.consultant.requests).toHaveLength(1); assertAdvice(f.local.requests[2]!.body, "settled");
-      expect(budget(f.local.requests[2]!.body).remainingModelCalls).toBe(17);
+      expect(budget(f.local.requests[2]!.body).remainingModelCalls).toBe(modelCallLimit - 3);
       expect(final.dispatches).toHaveLength(4); expect(final.dispatches.slice(0, 3)).toEqual(pausedAudit.dispatches);
       expect(final.events.filter(event => event.type === "session_started")).toEqual(before.events.filter(event => event.type === "session_started"));
       expect(final.record.startedAt).toBe(before.record.startedAt); expect(final.record.phaseIdentity).toBe(before.record.phaseIdentity);
@@ -300,7 +302,7 @@ test.describe("desktop exact consultation through IPC, local HTTP and offline Do
       expect(audit.dispatches.every(row => row.status === "settled" && row.feeMicrousd === 0)).toBe(true);
       expect(audit.events.filter(row => ["consultation_attempted", "consultation_response"].includes(row.type))).toHaveLength(0);
       expect(audit.grants).toHaveLength(decision === "revoke" ? 1 : 0); if (decision === "revoke") expect(audit.grants[0]).toMatchObject({ revoked: true, remainingUses: 1 });
-      assertAdvice(f.local.requests[1]!.body, state); expect(budget(f.local.requests[1]!.body).remainingModelCalls).toBe(19);
+      assertAdvice(f.local.requests[1]!.body, state); expect(budget(f.local.requests[1]!.body).remainingModelCalls).toBe(modelCallLimit - 1);
       expect(f.consultant.requests).toHaveLength(0); f.evidence.completed = { pending, submitted, audit };
     } finally { await f.close(); }
   });

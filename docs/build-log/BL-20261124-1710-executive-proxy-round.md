@@ -14,7 +14,7 @@ Evidence: Two public first-person community needs were verified. The submitted b
 
 The committed compact freeze is `f1753d7a7ae76356b2977d9f97a6c2ebbf79d52a3bfdbc88ff13748a9f1f8525`. It binds the four case and evaluation files for each task, both sourcing receipts, independent pre-run checks, masked order and the qualified operator manifest `bca15a9b8733ff9761534806a098d0039d73618a68236187f90b20af8aeb8ddb`.
 
-Failures or blockers: Live generation and grading are pending at registration.
+Failures or blockers: Before the doctor or task creation, the scanner refused a directory containing operator programs. No task, model call or reservation occurred. The corrected operator restricts the same scanner terms to the work and submission directories. Both complete desktop intake bundles passed offline. The prospective freeze is `05b48568a3f44473d5059b4ae60c1a72dce1baf443f3f875362ce7139a19d04f` and operator manifest is `90cc89a22af558b788a9bef61b6c2d6f933b42ada959c1634ad6c6dce4d3fe41`. Both preserve the registered case and reference hashes.
 
 Limitations and non-claims: This local–cloud pilot uses two participant slots. Estimated effort and proxy intent are recorded separately from observed human use. Existing E5 calendar positions and the stock-build decision remain distinct.
 

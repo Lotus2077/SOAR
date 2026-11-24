@@ -11,7 +11,7 @@ Decisions:
 
 Changes: Before running the finalizer on the real export, verified all nine files in manifest `9b273c5a1ebfebbb601fab7dd08426bfe37f624924ad7115728610dd19ce88b3`, including decision protocol `c68700c0230b0d3cb534232835ac1eec23e4ea1e8d6696927b74ca25ac921d37` and the opposite reader orders `ca7478da4c98b0f3c2b467b37a17ba051f184271560414e341c4bb8028237e7c`.
 
-Evidence: The preceding pair left both readers to calculate the exact shortage. Both accepted the numerical line items and rejected the assisted document's ordering.
+Evidence: Five offline checks covered unit conversion, reordered ledger columns, uncertain inputs, preserving visible content and retry behavior. An independent capture-to-finalization check computed 135 minutes of work against 110 booked on a different synthetic register, led with the reviewed decision and produced identical output on retry. Its receipt `1c7e6f69c46c314310985be25174a97c534da4da01d899c8bc7951ce725a38e1` binds the finalizer `a4a92aa5867ad080b61991babf37b5182ff8e93b70ab2e44b0939d76d7b22700` and layout helper `711cc9162473ea7fb2e6db32c9ecc109be853158dafb8ebbe9b6d7d9e1a7976b` before their use on the sealed assisted export.
 
 Failures or blockers: Preserve failure to extract an unambiguous source ledger, render safely or earn both readers' acceptance.
 

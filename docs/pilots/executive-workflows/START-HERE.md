@@ -1,6 +1,6 @@
 # Try SOAR on a client reply or vendor decision memo
 
-Choose one piece of writing you actually need to do. SOAR will draft it, and you’ll judge whether you could use the result. For a client reply, tell us what you can promise the client today. For a vendor decision memo, tell us what decision is needed and who has authority to make it. You can reply directly in the channel where you received this guide or give your reply to the pilot coordinator.
+Choose one piece of writing you actually need to do. SOAR will draft it, and you’ll judge whether you could use the result. For a client reply, tell us what you can promise the client today. For a vendor decision memo, tell us what decision is needed and who has authority to make it. Reply privately to the pilot coordinator or to the person who invited you.
 
 ## Choose what to share
 
@@ -12,7 +12,7 @@ The coordinator can read your submission and the draft. SOAR uses the configured
 
 Copy these lines into a reply and fill in the brackets. Include the facts the draft should rely on and flag anything still awaiting confirmation.
 
-> I have read the sharing terms above. I agree to the coordinator and local host handling this material and to one OpenAI review as described. My inputs are public or fictional, and I can share them this way.
+> I have read the sharing terms above. I agree to the coordinator and local host handling this material and to one OpenAI review as described. My inputs are [genuinely public facts / a wholly fictional stand-in], and I can share them this way.
 >
 > I am a [role]. I need a [client reply / vendor decision memo] for [audience role] so they can [act or decide].
 >

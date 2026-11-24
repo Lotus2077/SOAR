@@ -17,6 +17,21 @@ Before generating anything, record the workflow, participant's opt-in to the sta
 
 The operator may reserve up to USD 1.50 for each review and USD 3.00 across these two reviews, within the shared USD 8 per-task and USD 300 program limits. Use the established prepaid rate of USD 0.04 per credit, confirm the day's prices and current ledger, reserve before dispatch and reconcile actual usage after it. Use a distinct supplementary batch for the metered run record. A missing participant, withheld export or failed preflight gives no authority to send substitute material.
 
+### Operator intake
+
+Keep the consent-bearing reply in the agreed private channel or operator record. Assign an opaque case ID. In a private directory outside Git, save the approved brief and source as UTF-8 text. The coordinator's local JSON receipt has six fields. Record `workflow` (`client` or `vendor`), `material` (`public` or `synthetic`), `briefSha256`, `sourceSha256`, `participantReplySha256` and `attestation` set to `coordinator-received-participant-opt-in-v1`. Compute each digest over the exact bytes. Verify the participant reply against its digest locally. The intake tool binds the receipt to the two submitted files. Keep the consent evidence, participant identity, private scoring notes and timings with the operator. Include the intended audience and the agreed writing requirements in the brief.
+
+```sh
+python3 -IB scripts/executive-pilot-intake.py participant \
+  --workflow "$workflow" --material "$material" \
+  --brief "$brief_file" "$brief_sha" --source "$source_file" "$source_sha" \
+  --opt-in "$receipt_file" "$receipt_sha" --out "$new_case_dir" < "$scoped_policy"
+```
+
+Use an existing scanner policy scoped to the admitted private paths, retaining its sensitivity terms. On success, only `input/brief.txt` and `input/source.txt` supply the writer. The operator keeps `operator/intake.json`. For an offline practice case, select `rehearsal` and `synthetic` and omit `--opt-in`. Both modes refuse to overwrite a case. A parked or withdrawn case is recorded separately. An old study's metered runner is bound to its original registration. Before live use, bind a fresh instance of the existing reviewer and stock-desktop operator to this card, the current material class, daily gates and this case's hashes.
+
+The ignored pilot folder `.soar/experiments/executive-prospect-pilot/operator/` contains the case preflight and its invocation in `README.md`. It checks the stock package, reviewer instructions, scanned files, available workflow slot and, for human submissions, the retained consent-bearing reply against its digest. Its offline result precedes the same-day live checks and the actual budget reservation.
+
 ## Decision
 
 Report each workflow separately. The primary outcome is whether its participant found the delivered document usable, with at most ten minutes of edits and no material factual or authority error. Record delivery, response, actual use, intended use, edit time and requests to repeat separately. Compare the estimated manual baseline with the participant's reported preparation, review and editing time when all are available. Keep missing feedback pending and show it in the denominator of enrolled jobs. Acceptance evidence belongs to the person who gave it, including when the coordinator relays it.

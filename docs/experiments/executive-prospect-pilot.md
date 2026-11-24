@@ -23,7 +23,37 @@ Before generating anything, record the workflow, the human opt-in or proxy sourc
 1. Confirm the brief and source contain only material approved for this trial. The case input contains two text files. Keep contact information, consent records, evaluation notes and pricing records outside it. Run the registered scanner with the local policy. A refusal requires resolving the input problem before dispatch.
 2. Freeze the submitted materials and criteria. Check the stock build identity, same-day doctor and idle, exclusive local inference host before running a single Heavy desktop draft. Save the original export. Record a failure after start in its original position.
 3. Use the existing whole-document review on the approved OpenAI destination. The cloud receives the brief, every included source passage and the entire visible draft as structured nodes and rendered text. It may propose text edits in one tool-free review. The local host verifies the exact outgoing packet, protects numbers and document structure when applying edits, scans the result and verifies the final rendering. Bind the fresh case to the existing operators. Preserve the historical synthetic runs and their recorded data classes.
-4. The operator returns the completed document through the agreed channel to the participant for a decision. For a client reply, check statements of completed actions, promises, timing and authority against the source. For a vendor memo, check the options, figures, approval authority and any claimed deadlines across the full document. Record a material defect or a withheld export even when repair looks quick.
+4. For client replies, use the client release command below to publish the verified copy. For a vendor memo, check the options, figures, approval authority and any claimed deadlines across the full document. Return an eligible document through the agreed channel to the participant for their verdict. Record a material defect or withheld export even when repair looks quick.
+
+### Client release
+
+The host's edited HTML is a candidate. After applying the review, run `scripts/executive-client-release.py` on that case. The source, exact candidate, visible rendering and editor's unresolved items stay together. The original review can stand for an unchanged document only when the editor returned a valid empty review, the original bytes and render match, and there are no outstanding items.
+
+For a changed candidate, give the release packet to a reader independent of the writer and editor. A proxy reader can do this. Read the whole rendered email against the source, including the subject, instructions, closing and visible notes. Check each occurrence of a deadline or approval condition, including who can approve, how and by when. Record whether each outstanding item is resolved and whether any other occurrence conflicts. If an instruction is contradictory or the source does not establish it, withhold delivery. A source-backed local repair goes through the same numeric, rendering and privacy checks and requires a decision on the repaired candidate.
+
+Only the release command's published copy is eligible for delivery. The reader's decision is an operator check. The sourcing participant and blind grader still judge the document separately under the frozen acceptance criteria.
+
+The verified coordinator example is under `client-release-check/operator/registered-operator-final/` in the ignored pilot area. Its client branch calls the release command before writing a delivery record. Bind the operator to the new case and its approvals before using it for another job.
+
+For a case-bound operator, pass the private case directory, the intake, capture and apply receipt digests from its registered evidence, and the original screened editor reply. Use the same arguments for preparation and publication. For a changed email, obtain the decision digest from the independent reader's handoff. Keep the packet and decision private.
+
+```bash
+release=(python3 -IB scripts/executive-client-release.py)
+case_args=(--case-dir "$case_dir" --intake-sha256 "$intake_sha" --capture-sha256 "$capture_sha"
+           --result-sha256 "$host_result_sha" --reply "$screened_reply" --scanner "$scanner" --policy "$scoped_policy"
+           --node "$capture_node" --browser "$capture_browser")
+"${release[@]}" prepare "${case_args[@]}" --packet "$reader_packet"
+"${release[@]}" release "${case_args[@]}" --decision "$reader_decision" "$reader_decision_sha" --out "$delivery_dir"
+```
+
+For a local repair, add `--repair FILE SHA256` to both commands and obtain a new decision. The pinned scanner checks repairs and any editorial commentary before a reader sees them. A review whose only content is a written concern also requires a decision. When preparation returns `reviewRequired: false`, release can omit `--decision`. A successful handoff contains the exact HTML and its release receipt.
+
+The reader records their decision in a local JSON file.
+
+- `attestation` is `independent-reader-checked-all-cutoff-and-authority-occurrences-v1`.
+- `reader` contains `role` (`independent-proxy` or `independent-human`) and an opaque `id` using letters, digits, underscores or hyphens.
+- `packetSha256` is the hash of the exact prepared packet. Choose `verdict` of `hold` or `pass`. A hold leaves the candidate out of delivery.
+- On a pass, `items` includes each open item's `key`, its `disposition` (`consistent` or `out_of_scope`), `sourceId`, a literal `sourceQuote`, a literal `renderedQuote` and a brief `reason`. Quote the exact flagged text target when one is identified. For a global observation, quote the relevant part of the final render. Use an empty list when the checked render has no open items.
 
 The operator may reserve up to USD 1.50 for each review and USD 3.00 across these two reviews, within the shared USD 8 per-task and USD 300 program limits. Use the established prepaid rate of USD 0.04 per credit, confirm the day's prices and current ledger, reserve before dispatch and reconcile actual usage after it. Use a distinct supplementary batch for the metered run record. A missing participant, withheld export or failed preflight gives no authority to send substitute material.
 

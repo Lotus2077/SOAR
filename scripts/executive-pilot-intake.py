@@ -28,8 +28,10 @@ def unique_fields(pairs):
 
 def intake(args, terms, roots):
     participant = args.mode == "participant"
+    proxy = args.mode == "proxy"
     scan.require(participant == bool(args.opt_in), "opt_in_required_or_unexpected")
-    scan.require(participant or args.material == "synthetic", "rehearsal_requires_synthetic")
+    scan.require(proxy == bool(args.proxy_record), "proxy_record_required_or_unexpected")
+    scan.require(args.mode != "rehearsal" or args.material == "synthetic", "rehearsal_requires_synthetic")
     out = selection["admitted_path"](args.out, roots)
     parent = scan.canonical_dir(out.parent)
     info = parent.stat()
@@ -41,13 +43,14 @@ def intake(args, terms, roots):
     budget = [0, 0, 0]
     files = {}
     selected_paths = set()
-    for name, pair in (("brief", args.brief), ("source", args.source), ("opt-in", args.opt_in)):
+    for name, pair in (("brief", args.brief), ("source", args.source),
+                       ("opt-in", args.opt_in), ("proxy-record", args.proxy_record)):
         if pair is None:
             continue
         path = selection["admitted_path"](pair[0], roots)
         scan.require(path not in selected_paths and path != out and out not in path.parents, "invalid_selection")
         selected_paths.add(path)
-        extensions = {".json"} if name == "opt-in" else {".txt", ".md"}
+        extensions = {".txt", ".md"} if name in ("brief", "source") else {".json"}
         scan.require(path.suffix.lower() in extensions, "unexpected_input_type")
         raw = selection["pinned_file"](path, pair[1], terms, budget)
         scan.require(raw.decode("utf-8-sig").strip(), "empty_input")
@@ -56,6 +59,7 @@ def intake(args, terms, roots):
     pins = {name + "Sha256": digest(files[name]) for name in ("brief", "source")}
     scope = {"workflow": args.workflow, "material": args.material, **pins}
     reply_pin = None
+    proxy_fields = {}
     if participant:
         receipt = json.loads(files["opt-in"], object_pairs_hook=unique_fields)
         scan.require(isinstance(receipt, dict), "opt_in_scope_mismatch")
@@ -69,6 +73,18 @@ def intake(args, terms, roots):
             "attestation": "coordinator-received-participant-opt-in-v1",
         }
         scan.require(receipt == expected, "opt_in_scope_mismatch")
+    if proxy:
+        receipt = json.loads(files["proxy-record"], object_pairs_hook=unique_fields)
+        required = {"origin", "provenanceSha256", "answerSha256"}
+        scan.require(isinstance(receipt, dict) and set(receipt) == set(scope) | required | {"attestation"}
+                     and all(receipt[k] == v for k, v in scope.items())
+                     and receipt["attestation"] == "proxy-sponsor-froze-answer-v1", "proxy_scope_mismatch")
+        scan.require(receipt["origin"] in ("community", "community_adapted", "mock"), "invalid_origin")
+        for key in ("provenanceSha256", "answerSha256"):
+            scan.require(isinstance(receipt[key], str) and re.fullmatch(r"[a-f0-9]{64}", receipt[key]),
+                         "invalid_proxy_pin")
+        proxy_fields = {key: receipt[key] for key in required}
+        proxy_fields["proxyRecordSha256"] = digest(files["proxy-record"])
 
     with tempfile.TemporaryDirectory(dir=parent, prefix=".pilot-intake-") as scratch:
         root = Path(scratch)
@@ -84,6 +100,7 @@ def intake(args, terms, roots):
             "optInReceiptSha256": digest(files["opt-in"]) if participant else None,
             "participantReplySha256": reply_pin,
             "inputScan": result,
+            **proxy_fields,
         }
         operator = case / "operator"
         operator.mkdir()
@@ -95,11 +112,11 @@ def intake(args, terms, roots):
 
 def main():
     cli = scan.PrivateArguments(description=__doc__)
-    cli.add_argument("mode", choices=("rehearsal", "participant"))
+    cli.add_argument("mode", choices=("rehearsal", "participant", "proxy"))
     cli.add_argument("--workflow", required=True, choices=("client", "vendor"))
     cli.add_argument("--material", required=True, choices=("synthetic", "public"))
-    for name in ("brief", "source", "opt-in"):
-        cli.add_argument("--" + name, required=name != "opt-in", nargs=2, metavar=("PATH", "SHA256"))
+    for name in ("brief", "source", "opt-in", "proxy-record"):
+        cli.add_argument("--" + name, required=name in ("brief", "source"), nargs=2, metavar=("PATH", "SHA256"))
     cli.add_argument("--out", required=True, help="New case directory in an admitted private root outside Git")
     args = cli.parse_args()
     os.umask(0o077)

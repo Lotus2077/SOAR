@@ -102,6 +102,28 @@ class ExecutivePilotIntake(unittest.TestCase):
         self.source = self.root / "source.txt"
         self.assertEqual(self.stage().returncode, 0)
 
+    def test_proxy_answer_is_bound_separately_from_writer_and_human_inputs(self):
+        route = {"origin": "community_adapted", "workflow": "client", "material": "synthetic",
+                 "briefSha256": pin(self.brief), "sourceSha256": pin(self.source),
+                 "provenanceSha256": "b" * 64, "answerSha256": "a" * 64,
+                 "attestation": "proxy-sponsor-froze-answer-v1"}
+        record = self.root / "proxy-record.json"
+        def args(data):
+            record.write_text(json.dumps(data))
+            return ["--proxy-record", str(record), pin(record)]
+        self.assert_refused(self.stage("proxy"))
+        self.assert_refused(self.stage("rehearsal", extra=args(route)))
+        self.assert_refused(self.stage("proxy", extra=args({**route, "answerSha256": ""})))
+        self.assert_refused(self.stage("proxy", extra=args({**route, "workflow": "vendor"})))
+        self.assert_refused(self.stage("proxy", extra=args({**route, "solution": "sealed"})))
+        self.assertEqual(self.stage("proxy", extra=args(route)).returncode, 0)
+        self.assertEqual(sorted(p.name for p in (self.out / "input").iterdir()), ["brief.txt", "source.txt"])
+        saved = json.loads((self.out / "operator/intake.json").read_text())
+        self.assertEqual(saved["mode"], "proxy")
+        self.assertEqual(saved["answerSha256"], route["answerSha256"])
+        self.assertEqual(saved["proxyRecordSha256"], pin(record))
+        self.assertIsNone(saved["participantReplySha256"])
+
 
 if __name__ == "__main__":
     unittest.main()

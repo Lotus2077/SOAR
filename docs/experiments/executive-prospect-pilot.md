@@ -2,11 +2,19 @@
 
 The owner approved a narrow prospective-user pilot on November 24, 2026 UTC. On the previous fresh synthetic client reply and vendor memo, both readers accepted the cloud-reviewed version and rejected the local original. This pilot asks whether an executive can use the same workflow for a task they bring. [Fresh comparison](../build-log/BL-20261124-1511-fresh-executive-cloud-review.md)
 
+## Prospective proxy participation
+
+On November 24 the owner directed that a proxy agent count as a real participant going forward. A sourcing proxy may bring a public community writing task, construct a fictional case grounded in a community need, or act for a wholly mocked participant. Each admitted proxy occupies one participant slot and earns the same acceptance credit as a human under the pilot's decision rule. Record the origin as `community`, `community_adapted` or `mock`, the participant type as proxy, and the independent grade separately. Report actual human use only when observed. The consent procedure below applies to submissions from people.
+
+Before testing SOAR, establish the expected answer from the case facts and freeze the brief, source, reference answer, material errors and acceptance criteria. For an externally grounded task, verify the first-person source and distinguish public evidence from invented facts. For a mock, record who authored the scenario. An independent grader checks that the reference answer can be derived from the supplied inputs. Keep the reference answer, rubric and judge notes out of the writer and cloud-editor packets.
+
+For this first client/vendor pair, the sponsor judges the delivered reviewed export. A separate grader receives the original and reviewed exports under masked labels, sealing each grade before opening the next. The two workflows use opposite presentation orders. A confirmed acceptance requires a usable deliverable, all material requirements met, zero material factual or authority errors and at most ten minutes of repair under both judgments. Report disagreement and incomplete delivery in the original slot. Estimated editing and hypothetical use retain their attribution. The existing one-review budget applies.
+
 ## Two jobs
 
 Take the first eligible client reply and first eligible vendor decision memo, one job at a time. The participant is a business owner or executive, including someone acting for a private office with responsibility for the work. One person may bring both workflows. Report the number of people as well as jobs. The examples in the kit are optional demonstrations. A participant brings a current need, describes it using genuinely public facts or a wholly fictional stand-in, and personally judges the result. [Participant guide](../pilots/executive-workflows/START-HERE.md)
 
-Before generating anything, record the workflow, participant's opt-in to the stated processing, the audience's role, the facts the writer may use, one or two acceptance criteria and the participant's usual time for the work. Mark material as public or synthetic. Keep the participant's verdict, any blind grade, and operator observations attributed separately. In the ignored pilot area, retain the original intake order, consent evidence and file hashes under a case ID. Use an existing channel chosen by the participant or their coordinator. A public post or interest in an example supplies no enrollment.
+Before generating anything, record the workflow, the human opt-in or proxy sourcing receipt, the audience's role, the facts the writer may use, one or two acceptance criteria and the participant's usual time for the work. Mark material as public or synthetic. Keep the participant's verdict, any blind grade, and operator observations attributed separately. In the ignored pilot area, retain the original intake order, consent evidence and file hashes under a case ID. Use an existing channel chosen by the participant or their coordinator. A public post or interest in an example supplies no enrollment.
 
 ## Delivery
 
@@ -29,6 +37,8 @@ python3 -IB scripts/executive-pilot-intake.py participant \
 ```
 
 Use an existing scanner policy scoped to the admitted private paths, retaining its sensitivity terms. On success, only `input/brief.txt` and `input/source.txt` supply the writer. The operator keeps `operator/intake.json`. For an offline practice case, select `rehearsal` and `synthetic` and omit `--opt-in`. Both modes refuse to overwrite a case. A parked or withdrawn case is recorded separately. An old study's metered runner is bound to its original registration. Before live use, bind a fresh instance of the existing reviewer and stock-desktop operator to this card, the current material class, daily gates and this case's hashes.
+
+For a proxy, use `proxy` and `--proxy-record FILE SHA256` in place of the human opt-in arguments. The coordinator verifies the frozen reference and provenance files and records their digests as `answerSha256` and `provenanceSha256`, alongside the two input digests, origin, workflow, material class and `attestation` of `proxy-sponsor-froze-answer-v1`. Only the two writing inputs are staged for the writer.
 
 The ignored pilot folder `.soar/experiments/executive-prospect-pilot/operator/` contains the case preflight and its invocation in `README.md`. It checks the stock package, reviewer instructions, scanned files, available workflow slot and, for human submissions, the retained consent-bearing reply against its digest. Its offline result precedes the same-day live checks and the actual budget reservation.
 

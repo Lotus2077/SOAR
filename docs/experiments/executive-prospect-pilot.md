@@ -2,6 +2,8 @@
 
 The owner approved a narrow prospective-user pilot on November 24, 2026 UTC. On the previous fresh synthetic client reply and vendor memo, both readers accepted the cloud-reviewed version and rejected the local original. This pilot asks whether an executive can use the same workflow for a task they bring. [Fresh comparison](../build-log/BL-20261124-1511-fresh-executive-cloud-review.md)
 
+After two participant rounds, both vendor memos qualified for a limited coordinator-assisted pilot. One of the two reviewed client emails qualified. Before offering deadline-sensitive client replies more widely, resolve any source-backed deadline or authorization correction left open by the editor and check each occurrence in the final rendered email. Use the shipping email from round two as the regression case. [First pair](../build-log/BL-20261124-1710-executive-proxy-round.md) · [Replication](../build-log/BL-20261124-1724-executive-proxy-replication.md)
+
 ## Prospective proxy participation
 
 On November 24 the owner directed that a proxy agent count as a real participant going forward. A sourcing proxy may bring a public community writing task, construct a fictional case grounded in a community need, or act for a wholly mocked participant. Each admitted proxy occupies one participant slot and earns the same acceptance credit as a human under the pilot's decision rule. Record the origin as `community`, `community_adapted` or `mock`, the participant type as proxy, and the independent grade separately. Report actual human use only when observed. The consent procedure below applies to submissions from people.

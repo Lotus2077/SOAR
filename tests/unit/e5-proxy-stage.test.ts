@@ -265,6 +265,31 @@ describe("E5 proxy material staging", () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  it("stages adjacent decimal measurements byte-for-byte across table cells", () => {
+    const { source, out } = fixture();
+    const table = "<table><tr><th>17.5</th><td>36.0</td><td>44.5</td></tr></table>";
+    writeFileSync(join(source, "staffing.html"), table);
+    expect(stage(source, out).status).toBe(0);
+    expect(readFileSync(join(out, "staffing.html"), "utf8")).toBe(table);
+  });
+
+  it.each([
+    "<td>192.0.2.24</td>",
+    "<td>192.0.</td><td>2.24</td>",
+    "<td>192.000.</td><td>002.024</td>",
+    "<td><span>192.0.</span><span>2.24</span></td>",
+    "<td><span>17.536.</span><span>044.5</span></td>",
+    "<td>192&#46;0.</td><td>2%2e24</td>",
+    "<td>model.proxy.</td><td>invalid</td>",
+  ])("retains privacy checks on literal, joined and decoded table text (%#)", (cells) => {
+    const { root, source, out } = fixture();
+    writeFileSync(join(source, "staffing.html"), "<table><tr>" + cells + "</tr></table>");
+    const result = stage(source, out);
+    expectRefusal(result, [root, cells]);
+    expect(result.stderr.trim()).toBe("sensitive_content");
+    expect(existsSync(out)).toBe(false);
+  });
+
   it("checks Word text, metadata and opaque package parts before handing off the original file", () => {
     const { root, source, out } = fixture(), file = join(source, "schedule.docx");
     const safe = "<w:r><w:t>Sample lecture schedule</w:t></w:r>";

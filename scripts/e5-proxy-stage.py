@@ -32,9 +32,9 @@ try:
     RULES = runpy.run_path(str(ROOT / "runtime/privacy-filter/adapter.py"))["RULES"]
 except Exception:
     sys.exit("scanner_unavailable")
+IPV4_SHAPE = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
 BLOCKED = [re.compile(rule) for _, rule in RULES] + [
     re.compile(r"[\w.%+!#$&'*=/^{}|~-]{1,64}@[\w-]+(?:\.[\w-]+)+", re.I),
-    re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])"),
     re.compile(r"(?:\blocalhost|\.(?:local|internal|localhost|lan|intranet|home\.arpa))\b", re.I),
     re.compile(r'''https?://(?:[a-z0-9-]+(?=[:/?#\s<>"']|$)|[^\s/<>"']{1,253}:\d{1,5}(?=[/?#\s<>"']|$))''', re.I),
     re.compile(r"(?<!\w)(?:file:/|~[/\\]|[a-z]:[/\\]|\\\\|\.{1,2}[/\\])", re.I),
@@ -149,16 +149,31 @@ def read_policy():
     return terms, roots
 
 
-def scan_text(text, terms, css_openers=False):
-    # Inspect both the bytes' literal text and representations used by browsers, URLs and Office.
+def decoded_views(text):
     for _ in range(4):
+        yield text, normal(text)
+        decoded = html.unescape(unquote(text, errors="strict"))
+        if decoded == text:
+            return
+        text = decoded
+    raise Refusal("opaque_content")
+
+
+def scan_text(text, terms, css_openers=False, *, joined_table=False):
+    # Inspect both the bytes' literal text and representations used by browsers, URLs and Office.
+    for text, folded in decoded_views(text):
         require(not any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\r\n\t" for ch in text), "opaque_content")
-        folded = normal(text)
         compact = name_key(folded)
         require(not any(term in compact for term in terms["owner_data"]), "owner_data")
         require(not any(term in folded for term in terms["sensitive_content"]), "sensitive_content")
         require(not OPAQUE.search(text), "opaque_content")
         require(not any(rule.search(text) or rule.search(folded) for rule in BLOCKED), "sensitive_content")
+        for view in (text, folded):
+            for match in IPV4_SHAPE.finditer(view):
+                # Joining decimal measurements from different cells can manufacture an
+                # out-of-range octet. Plausible addresses always block, including padded ones.
+                if not joined_table or all(int(octet) <= 255 for octet in match[0].split(".")):
+                    raise Refusal("sensitive_content")
         # Raw markup is checked again in the parsed CSS/text/attribute/comment contexts below.
         path_text = folded.replace("/*", " *") if css_openers else folded
         require(not ABSOLUTE_PATH.search(path_text), "sensitive_content")
@@ -170,11 +185,6 @@ def scan_text(text, terms, css_openers=False):
                     except ValueError:
                         continue
                     raise Refusal("sensitive_content")
-        decoded = html.unescape(unquote(text, errors="strict"))
-        if decoded == text:
-            return
-        text = decoded
-    raise Refusal("opaque_content")
 
 
 def decorative_glyphs(css, inline):
@@ -240,6 +250,7 @@ class VisibleHTML(HTMLParser):
         self.terms = terms
         self.parts = []
         self.in_style = False
+        self.cell_boundaries = set()
 
     def handle_decl(self, decl):
         require(decl.strip().lower() == "doctype html", "opaque_content")
@@ -257,6 +268,8 @@ class VisibleHTML(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         require(tag in HTML_TAGS, "opaque_content")
+        if tag in ("td", "th"):
+            self.cell_boundaries.add(len(self.parts))
         self.in_style = tag == "style"
         for name, value in attrs:
             if name == "href" and tag == "a":
@@ -275,6 +288,18 @@ class VisibleHTML(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "style":
             self.in_style = False
+        if tag in ("td", "th"):
+            self.cell_boundaries.add(len(self.parts))
+
+    def scan_visible(self):
+        scan_text("".join(self.parts), self.terms, joined_table=bool(self.cell_boundaries))
+        if self.cell_boundaries:
+            # Within a cell or across inline markup the original dotted-token rule
+            # still applies, even for an out-of-range octet.
+            separated = "".join((" " if i in self.cell_boundaries else "") + part
+                                for i, part in enumerate(self.parts))
+            for text, folded in decoded_views(separated):
+                require(not (IPV4_SHAPE.search(text) or IPV4_SHAPE.search(folded)), "sensitive_content")
 
 
 def scan_json(value, terms):
@@ -303,7 +328,7 @@ def scan_plain(raw, ext, terms):
         parser = VisibleHTML(terms)
         parser.feed(text)
         parser.close()
-        scan_text("".join(parser.parts), terms)
+        parser.scan_visible()
 
 
 def read_office_member(data, entry, offset):

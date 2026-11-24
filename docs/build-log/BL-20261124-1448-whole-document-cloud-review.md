@@ -10,7 +10,7 @@ Decisions:
 3. Return localized corrections linked to source evidence. The host validates the references and applies edits locally. Preserve document structure and calculated values. Submit the original and assisted exports to identical delivery checks and fresh blind readers. Keep all accepted and refused corrections in the private evidence.
 4. Before any provider call, seal the source and original hashes, target and grading rules, assignments and operator identity. To advance, complete three pairs. On at least two cases both readers must identify a material fix and accept the entire revised export. A new material error or a deciding disagreement holds advancement. An already-correct pair contributes no improvement.
 
-Changes: New evaluation registration. The scanner fix and bounded editing operator are being prepared.
+Changes: Registered the three original synthetic exports and neutral grading protocol before review. The 14-file manifest SHA-256 is `ea9efe823dbd2a07f97b83e4700d37986b749639a41321b4711eb411d8c7982a`, the protocol digest is `72a790863534a4e93b59d2bd20f478008bdf18cf0192911b390efcbc90213b93`, and the blind assignment digest is `3d012580d4b2210b7f3451d2250b81e059e9d9893f94e2c54ce68d7a7d103a3c`.
 
 Evidence: The previous paragraph-only comparison removed three unsupported claims in two delivered exports. Both finished documents still failed. The omitted staffing export had a reproducible false positive across three adjacent table cells.
 

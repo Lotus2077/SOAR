@@ -14,7 +14,7 @@ Evidence: The starter kit includes the guide, synthetic brief, source and exact 
 
 The private case preflight matched the registered stock and reviewer pins for both workflows and refused missing consent, a consumed slot and altered inputs. Its verification digest is `22a6a7eea7155e7843eede40d8da469bd98b970035a9fb79a1d3d2a1411ab179`.
 
-Failures or blockers: Enrollment awaits a current task and its participant's consent. A proxy or earlier synthetic example cannot supply that person's feedback. The first participant's native operator and metered reviewer require that case's actual intake and scanned export.
+Failures or blockers: Enrollment awaits a current task and its participant's consent. The first participant's native operator and metered reviewer require that case's actual intake and scanned export. Two full repository checks each timed out spawning Python in a different assertion of the existing document-review suite. All nine tests in that suite and the pilot test passed together on rerun. The desktop build passed.
 
 Limitations and non-claims: This supplementary pilot has its own cases and evidence. The stock E5 verdict, weekly positions and owner-verdict clock remain separately recorded.
 

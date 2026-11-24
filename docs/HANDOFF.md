@@ -19,6 +19,7 @@ sets the order for sourcing new proxy jobs.
 - **The order.** The owner approved local research in the desktop before the paid experiments
   E3 and E4 (BL-20261118-0418, #155).
 - **The state.** E2 and E6 are done and recorded.
+  - **E5 decision for the stock desktop.** The first five proxy jobs yielded zero qualifying acceptances against three required. The two weekly cohorts each finished at 0/8 against six required. Across the 16 starts, nine exports were rejected for material errors, one was accepted below the Heavy floor and six starts were void. Fixing delivery alone could not have made either week pass. The owner supplied no jobs in these cohorts, so their own acceptance is still unmeasured. The proxy decision is fixed. December 5 UTC is the earliest formal closing entry under O5. [Decision and evidence](build-log/BL-20261124-1640-e5-stock-decision.md)
   - **The research beta is cut** on the owner's go (#205, #208): `owner-v0.3.0-research-beta.1`
     at 9812bd8, in its own worktree, checked, with its doctor ready. E2's fresh check (#209) met
     the beta's 3-of-4 reading on two fresh tasks, so the beta stays. No beta job has run yet.

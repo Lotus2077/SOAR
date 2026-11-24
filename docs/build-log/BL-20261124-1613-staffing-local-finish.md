@@ -9,7 +9,7 @@ Decisions:
 2. Compute the balance from explicit workload and capacity inputs read from the source. Require matching time units and an identifiable decision in the reviewed document. Preserve the source numbers, timing qualifications and layout outside the verified local changes. Hold ambiguous inputs.
 3. Freeze the protocol before finalization. Compare the previously assisted and locally finished exports with two fresh independent readers in opposite orders. Seal each first verdict before revealing the second artifact. The finished document must pass the whole decision, arithmetic, authority, timing and usability for both readers with zero new material errors.
 
-Changes: Registered the offline finalization and blind regrade as a separate study.
+Changes: Before running the finalizer on the real export, verified all nine files in manifest `9b273c5a1ebfebbb601fab7dd08426bfe37f624924ad7115728610dd19ce88b3`, including decision protocol `c68700c0230b0d3cb534232835ac1eec23e4ea1e8d6696927b74ca25ac921d37` and the opposite reader orders `ca7478da4c98b0f3c2b467b37a17ba051f184271560414e341c4bb8028237e7c`.
 
 Evidence: The preceding pair left both readers to calculate the exact shortage. Both accepted the numerical line items and rejected the assisted document's ordering.
 

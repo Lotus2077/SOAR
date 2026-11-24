@@ -159,6 +159,21 @@ def decoded_views(text):
     raise Refusal("opaque_content")
 
 
+def plausible_joined_ipv4(value):
+    # Raw text, individual cell text and inline fragments use the stricter shape
+    # check. For one candidate assembled across table cells, retain standard
+    # dotted decimal and the historical form with leading-zero octal octets.
+    if not value.isascii():
+        return True
+    for octet in value.split("."):
+        padded = len(octet) > 1 and octet.startswith("0")
+        if padded and any(digit not in "01234567" for digit in octet):
+            return False
+        if int(octet, 8 if padded else 10) > 255:
+            return False
+    return True
+
+
 def scan_text(text, terms, css_openers=False, *, joined_table=False):
     # Inspect both the bytes' literal text and representations used by browsers, URLs and Office.
     for text, folded in decoded_views(text):
@@ -170,9 +185,7 @@ def scan_text(text, terms, css_openers=False, *, joined_table=False):
         require(not any(rule.search(text) or rule.search(folded) for rule in BLOCKED), "sensitive_content")
         for view in (text, folded):
             for match in IPV4_SHAPE.finditer(view):
-                # Joining decimal measurements from different cells can manufacture an
-                # out-of-range octet. Plausible addresses always block, including padded ones.
-                if not joined_table or all(int(octet) <= 255 for octet in match[0].split(".")):
+                if not joined_table or plausible_joined_ipv4(match[0]):
                     raise Refusal("sensitive_content")
         # Raw markup is checked again in the parsed CSS/text/attribute/comment contexts below.
         path_text = folded.replace("/*", " *") if css_openers else folded
@@ -294,10 +307,13 @@ class VisibleHTML(HTMLParser):
     def scan_visible(self):
         scan_text("".join(self.parts), self.terms, joined_table=bool(self.cell_boundaries))
         if self.cell_boundaries:
-            # Within a cell or across inline markup the original dotted-token rule
-            # still applies, even for an out-of-range octet.
-            separated = "".join((" " if i in self.cell_boundaries else "") + part
-                                for i, part in enumerate(self.parts))
+            # Only separate digits that a cell boundary fused into one octet.
+            # Keep the strict shape check across inline text and dotted fragments.
+            parts = self.parts.copy()
+            for i in self.cell_boundaries:
+                if 0 < i < len(parts) and self.parts[i-1][-1:].isdigit() and self.parts[i][:1].isdigit():
+                    parts[i] = " " + self.parts[i]
+            separated = "".join(parts)
             for text, folded in decoded_views(separated):
                 require(not (IPV4_SHAPE.search(text) or IPV4_SHAPE.search(folded)), "sensitive_content")
 

@@ -265,9 +265,12 @@ describe("E5 proxy material staging", () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it("stages adjacent decimal measurements byte-for-byte across table cells", () => {
+  it.each([
+    ["17.5", "36.0", "44.5"],
+    ["12.0", "8.0", "4.2 hours"],
+  ])("stages adjacent decimal measurements byte-for-byte across table cells (%#)", (a, b, c) => {
     const { source, out } = fixture();
-    const table = "<table><tr><th>17.5</th><td>36.0</td><td>44.5</td></tr></table>";
+    const table = `<table><tr><th>${a}</th><td>${b}</td><td>${c}</td></tr></table>`;
     writeFileSync(join(source, "staffing.html"), table);
     expect(stage(source, out).status).toBe(0);
     expect(readFileSync(join(out, "staffing.html"), "utf8")).toBe(table);
@@ -277,6 +280,8 @@ describe("E5 proxy material staging", () => {
     "<td>192.0.2.24</td>",
     "<td>192.0.</td><td>2.24</td>",
     "<td>192.000.</td><td>002.024</td>",
+    "<td>12.08.</td><td>04.2</td>",
+    "<td>12.0</td><td>7.0</td><td>4.2</td>",
     "<td><span>192.0.</span><span>2.24</span></td>",
     "<td><span>17.536.</span><span>044.5</span></td>",
     "<td>192&#46;0.</td><td>2%2e24</td>",

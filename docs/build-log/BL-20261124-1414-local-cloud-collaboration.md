@@ -11,6 +11,8 @@ Decisions:
 
 Changes: Registered the executive editing pilot and prepared the separate [proposed E3 research card](../experiments/e3-card-2026-11-24.md). E3 studies cloud planning and synthesis over closed public or synthetic sources under its existing rules.
 
+The pre-generation freeze binds 18 files, SHA-256 `af06fb57ff6cb4003f9a78ed6c04ded38c1d9ca7e1b4065913287adc6e068c38`. The protocol digest is `c6350d9e23127a53eb4174fa646eb8744a9956513bced22ab7762877d705d0a1`, and the opaque order assignment is `9aed7c4c752f390fae8094f5b64bdac2c80eda479610abe652173ef616fd35ca`. Each brief designates the same single visible paragraph in its own export. The stock local route is `owner-v0.2.1` at `c02366a`. Its build manifest digest is `3268656a4f8e380f1fd2cd7e34f2ff519a19ff221592681829e8ef516db9f4d3`.
+
 Evidence: Both readers passed both earlier staffing answers and rejected the local vendor memo for invented requirements despite correct prices. In a synthetic offline edit rehearsal, the delivery scanner staged both exports and all 167 bytes of the staffing table were identical. Four research-assist test files passed offline, 118 tests in total.
 
 Failures or blockers: The same scanner passed both the factually wrong rehearsal text and its repair. Only the blind factual grades can establish whether the editing pass improves the exports.

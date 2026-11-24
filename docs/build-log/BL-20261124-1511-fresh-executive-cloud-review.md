@@ -10,7 +10,7 @@ Decisions:
 3. Use the preceding reviewer's instructions and the same host transform. Freeze each original, scanner receipt and exact cloud inputs before its single tool-free review. Preserve protected values and all bytes outside accepted edits. Grade both delivered documents with the same criteria and independently seal each first reading before showing the second.
 4. Report absolute acceptance of the original and revised exports as well as material improvement. Advance only with three complete pairs, a common material fix and unanimous whole-document acceptance on at least two, zero new material errors and no disagreement that determines the decision. A correct original counts toward original acceptance. Prespecify checking whether the staffing report distinguishes the known total from any unsupported allocation.
 
-Changes: Registered this prospective validation on a separate local experiment branch.
+Changes: The coordinator verified the 18-file input and operator manifest `8f6d86103a7bf3faac5fc0a67d6edd740e4137ba8683647d0ef36bbde219375a` before live generation. It binds all nine case and rubric files, the decision protocol `94b002fdce8dbfa0760a435eb82aa97de036062d53228c17dc70caabd2a17d5c`, the blind assignment `d5101b9307af7f4209a18ca955944dd858b8ab5800f2f3ea03440c9f33cac268` and the stock desktop build manifest. Commit `2b9aa17` supplies the preceding trial’s host transform.
 
 Evidence: The preceding trial met its two-case improvement rule on reused originals. Its staffing revision still attributed a known shortage to one work type without evidence.
 

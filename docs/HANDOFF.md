@@ -1,6 +1,6 @@
 # SOAR handoff
 
-## Start here (E5 updated 2026-11-23 UTC)
+## Start here (E5 and local–cloud work updated 2026-11-24 UTC)
 
 This section is the entrypoint for the next session. It replaces every earlier "next step" in
 this file; the rest of the file is the September 2026 record. "The session" is the coordinating
@@ -246,7 +246,7 @@ the same.
 5. **The selection rule's tie step.** In every E6 loop both steps chose sample a on a tie, and in
    one loop that kept a rejected draft over an accepted repair. It may ground a later card, "a
    later lever under its own entry"; none is planned.
-6. **E3 and E4** have no cards. They stay as the paid assist question (BL-20261118-0418). A
+6. **E3** now has a [proposed closed-corpus research card](experiments/e3-card-2026-11-24.md). Its all-cloud comparison specifies 117 calls, while the headless Heavy driver currently allows 80. E4 still has no card. They stay as the paid research assist question (BL-20261118-0418). A
    reviewer of #191 read E3's frozen f1-f3 briefs, which #191 discloses; this goes to the owner
    with E3's items.
 7. **The draft #86** (the Rayline evaluation of 2026-11-13) adds a paragraph inside an earlier
@@ -260,6 +260,7 @@ the same.
    - **Desktop export fixes in draft #237.** The final candidate completed both source reviews in one turn and its staffing export included the calculated table. The scanner withheld that file. Both client drafts asserted an unrecorded request had been logged. The baseline had two material errors and the revised draft had four. Future website intake supplies passive views and visible sections. See BL-20261123-1048-desktop-source-review.
    - **One-case writer comparison in draft #238.** The owner approved one metered writing turn. On the same fresh synthetic client email, both blind readers passed GPT-6.2 Sol with zero material errors and rejected local RM-01 with four. The paid turn settled at USD 0.002048. The direct comparison ran outside the desktop and earned zero E5 credit. Keep the counted build. Replication on fresh tasks would precede a routing proposal. See BL-20261123-1553-e5-one-case-writer-comparison and the E5 card.
    - **Three-case replication in draft #239.** The vendor memo favored Codex, the staffing handoff tied, and readers split on the local client reply. Codex passed every blind grade. One clear win and a deciding disagreement fall short of the registered two-win desktop-pilot threshold. Keep the existing route and inspect unsupported approvals and timing promises in local drafts. All six standalone answers earned zero E5 credit. The three paid turns together cost USD 0.009818. See BL-20261123-1738-e5-three-case-writer-replication.
+   - **First local–cloud executive editing pilot, November 24.** The stock desktop produced three synthetic drafts. A prepaid cloud editor revised one designated paragraph in each of the two eligible exports. Blind readers agreed the client reply improved from four material errors to two and the vendor memo from two to one. Notes and tables still contained unsupported claims, so neither finished document passed. The staffing export stayed local after the scanner joined numbers from three table cells into a false IPv4 match. Two edits cost USD 0.008660 combined. Zero cases qualified and zero E5 jobs or owner verdicts were recorded. Next, investigate factual review across the finished document and correct the scanner's numeric-table false positive with its privacy checks covered. [Experiment entry](build-log/BL-20261124-1414-local-cloud-collaboration.md)
    - For new intake, start with a public request from the highest-ranked customer
    group with a suitable need. The order is (1) high-net-worth business owners and
    executives, including private offices, (2) independent wealth advisers and owner-led

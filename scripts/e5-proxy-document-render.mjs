@@ -109,4 +109,3 @@ try {
   process.stderr.write("document_render_failed\n");
   process.exitCode = 1;
 }
-

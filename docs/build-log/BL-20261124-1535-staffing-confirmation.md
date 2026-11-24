@@ -1,0 +1,25 @@
+### BL-20261124-1535-staffing-confirmation -- 2026-11-24 -- Confirm whole-document review on fresh executive staffing work
+
+Status: `Approved`
+
+Scope or hypothesis: Can a stock local draft followed by one source-grounded cloud review deliver an actionable staffing handoff with correct line-item arithmetic and only supportable claims about deadlines and the shortfall?
+
+Decisions:
+1. After the recommendation to repair the serialization failure and test one fresh staffing task, the owner asked to “Keep pursuing the goal until the next critical milestone is reached.” Use one independently authored synthetic business-owner task, one stock local-only Heavy generation and at most one tool-free Standard GPT-6.2 Sol review. Retain the existing per-review and program limits. Keep all previous trials sealed.
+2. Before the local run, bind the complete brief, source, rubric, stock build and opposite reader order. Before cloud dispatch, verify the serialization correction offline under the full policy, pin the actual original and four outgoing fields, and verify the exact message and maximum charge. Apply the source-linked review locally with protected numbers and structure preserved. No private inputs or substitutions.
+3. Two independent readers grade the full original and assisted exports against the same sources in opposite order. Seal each initial judgment before the second reading. Separately check the line-item math and capacity claims. The assisted document must pass both readers on the entire decision, including accurate calculations and justified timing or allocation; a new material error, deciding disagreement or missing delivery holds the pilot decision.
+4. Report local and assisted acceptance separately. Two already-usable copies establish delivery and acceptance on this case. Only a mutually identified material correction establishes improvement.
+
+Changes: Registered the new confirmation on a local experiment branch.
+
+Evidence: The previous validation delivered two unanimously accepted revisions; its staffing cloud call stopped before sending when a period and serialized line feed resembled a local path.
+
+Failures or blockers: A scanner refusal, an incomplete review and an unusable delivered export are distinct outcomes. Preserve each attempt and its actual cost.
+
+Limitations and non-claims: One synthetic staffing decision can inform a pilot decision. This is supplementary engineering evidence and earns zero weekly E5 starts, owner verdicts and MVP credit.
+
+Paid exposure: Cap the cloud turn and this study at USD 1.50 within USD 8 per task and USD 300 for the program, at the owner's USD 0.04 per prepaid credit. Reconcile the shared ledger before reserving and after settlement.
+
+Next gate: Verify scanner behavior, register the fresh case and grade the delivered pair before deciding whether to propose an opt-in desktop pilot.
+
+References: BL-20261124-1511-fresh-executive-cloud-review, BL-20261124-1448-whole-document-cloud-review and PLAN.md §4.

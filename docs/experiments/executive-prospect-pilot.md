@@ -57,6 +57,22 @@ The reader records their decision in a local JSON file.
 
 The operator may reserve up to USD 1.50 for each review and USD 3.00 across these two reviews, within the shared USD 8 per-task and USD 300 program limits. Use the established prepaid rate of USD 0.04 per credit, confirm the day's prices and current ledger, reserve before dispatch and reconcile actual usage after it. Use a distinct supplementary batch for the metered run record. A missing participant, withheld export or failed preflight gives no authority to send substitute material.
 
+### Offline purchasing memo
+
+For the two-bid, two-month case with one pending clearance, give two independent readers the four original text files. Have a third reader independently audit the complete packet, including any extra fees, deadlines, award conditions and signing limit. Keep the answer and rubric with the judges. The command uses the third reading to interpret the source language. Unsupported terms or disagreeing readings can leave a case without a memo.
+
+For each actor and action, copy the shortest contiguous source wording that identifies the person and the act assigned to them. Include the complete governing sentence as evidence. Record deadlines in the timing evidence and a signing ceiling in the witness's authority limit. A nearby booking instruction needs its own evidence before attributing that action to the signer.
+
+Take the two reader identities and both digests from the operator's independent records. The packet digest covers the sorted map of filenames to raw file digests. The witness digest covers the exact witness JSON. The command's help describes the encoding, and its [synthetic regression example](../../tests/python/test_purchasing_witnessed_memo.py) shows the input fields. Render into a new private candidate file, then verify the exact file being delivered.
+
+```bash
+memo=(python3 -IB scripts/purchasing-witnessed-memo.py "$source_dir" "$left" "$right" "$witness"
+      --left-reader "$left_id" --right-reader "$right_id" --packet-sha "$packet_sha" --witness-sha "$witness_sha")
+"${memo[@]}" > "$new_candidate" && "${memo[@]}" --verify "$new_candidate"
+```
+
+Only a successful render and byte verification produce a candidate for the sourcing proxy and blind grader. Record their judgments separately. [First qualified memo](../build-log/BL-20261125-1311-purchasing-memo-witnessed.md)
+
 ### Operator intake
 
 Keep the consent-bearing reply in the agreed private channel or operator record. Assign an opaque case ID. In a private directory outside Git, save the approved brief and source as UTF-8 text. The coordinator's local JSON receipt has six fields. Record `workflow` (`client` or `vendor`), `material` (`public` or `synthetic`), `briefSha256`, `sourceSha256`, `participantReplySha256` and `attestation` set to `coordinator-received-participant-opt-in-v1`. Compute each digest over the exact bytes. Verify the participant reply against its digest locally. The intake tool binds the receipt to the two submitted files. Keep the consent evidence, participant identity, private scoring notes and timings with the operator. Include the intended audience and the agreed writing requirements in the brief.

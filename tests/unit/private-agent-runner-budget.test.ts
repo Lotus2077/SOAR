@@ -9,7 +9,7 @@ import { BROKER_MAX_BODY_BYTES, PrivateAgentBroker, BrokerError, RETRY_WAIT_CANC
 import { PrivateCheckpointStore } from "../../src/main/private-agent/checkpoints";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
 import { PrivateAgentModel, type GeneralMessage, type PrivateModelConfig } from "../../src/main/private-agent/model";
-import { GeneralAgentRunner, captureNotice, capturePinnedPaths, claimsCheckNotice, lengthCut, lengthFeedback, type GeneralJobContract, type GeneralJobOptions } from "../../src/main/private-agent/runner";
+import { GeneralAgentRunner, VENDOR_MEMO_RELEASE_CHECK, captureNotice, capturePinnedPaths, claimsCheckNotice, lengthCut, lengthFeedback, type GeneralJobContract, type GeneralJobOptions } from "../../src/main/private-agent/runner";
 import { DockerSandbox, PRIVATE_SANDBOX_LIMITS, SandboxError, WORKSPACE_LISTING_MAX_ENTRIES, WORKSPACE_LISTING_MAX_OMITTED_PATHS, type SandboxErrorCode, type WorkspaceListing } from "../../src/main/private-agent/sandbox";
 import { PrivateAgentStore } from "../../src/main/private-agent/store";
 import { LocalTokenAdmissionError, LOCAL_TOKEN_ADMISSION_STOP } from "../../src/main/private-agent/flash-next-admission";
@@ -391,6 +391,26 @@ describe("draft-first artifact validation and repair", () => {
     expect((await new GeneralAgentRunner(f.options).run()).status).toBe("completed");
     expect(f.requests[2]!.some(m => m.role === "tool" && m.content?.includes("exceed the review request limit"))).toBe(true);
     expect(f.requests[4]![1]!.content).toContain("Confirm capacity.");
+  });
+
+  it("returns the frozen vendor memo's failed release check to the writer for a repair in the same run", async () => {
+    const path = "output/memo.txt";
+    const writeMemo = (content: string) => ({ name: "write_file", arguments: JSON.stringify({ path, content }) });
+    const phase: SessionPhase = { files: [], checks: [{ id: VENDOR_MEMO_RELEASE_CHECK, python: "assert True" }],
+      contract: { version: 1, goal: "Write a one-page memo.", requiredArtifacts: [{ path, description: "memo" }],
+        requiredChecks: [VENDOR_MEMO_RELEASE_CHECK], maxModelCalls: 4, maxToolCalls: 4, maxElapsedMs: 10000 } };
+    const f = fixture([writeMemo("original draft"), finish, writeMemo("shorter draft"), finish], { phase });
+    const checked: string[] = [];
+    f.options.vendorMemoFeedback = async bytes => {
+      checked.push(bytes.toString());
+      return bytes.toString() === "shorter draft" ? undefined : "vendor_page_overflow";
+    };
+    const result = await new GeneralAgentRunner(f.options).run();
+    expect(result).toMatchObject({ status: "completed", modelCalls: 4 });
+    expect(checked).toEqual(["original draft", "shorter draft"]);
+    const rejection = JSON.parse(f.requests[2]!.filter(m => m.role === "tool").at(-1)!.content!);
+    expect(rejection).toMatchObject({ complete: false, vendorMemoFeedback: "vendor_page_overflow",
+      checks: [{ id: VENDOR_MEMO_RELEASE_CHECK, passed: false }] });
   });
 
   it("preserves an incremental draft, rejects its failed check, repairs it and finishes within the original allowance", async () => {

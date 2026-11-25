@@ -1,0 +1,177 @@
+import { z } from "zod";
+import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contract";
+
+export const vendorCostInstructions = [
+  "In the memo, put one fenced vendor-costs JSON block where the comparison table should appear. The desktop replaces it with the cost rows and calculated expense totals. Give the recommendation, conditions, relevant cash requirements, responsibilities and deadlines in ordinary concise prose outside the block. Do not repeat the comparison table in prose.",
+  'Format: a line of three backticks followed by vendor-costs, then JSON like {"currency":"USD","suppliers":[{"name":"Example","source":"quote.txt","items":[{"label":"Rental and freight","covers":["rental","freight"],"amount":"180.00"}]}]}, then a line of three backticks. Supply every actual bid.',
+  "For each supplier enter nonoverlapping, extended expense amounts for the whole requested purchase. Use the same set of lowercase component keys across all suppliers. A bundled price covers every component it includes in ONE row. A separately priced item gets its own row. No subtotals, totals or cells computed again from these amounts.",
+  'Use a signed decimal STRING, such as "12.50" or "-5.00", in the one common currency. Use "included" for included charges, "0.00" for a documented zero, "not_applicable" when the item applies only to other offers, and "unknown" for a missing required price. Keep refundable deposits or credited advance payments separate with optional "kind":"deposit". They do not increase the expense total. A nonrefundable charge belongs in expenses.',
+  'If a source independently states the complete expense for the SAME purchase and quantities on one line with its ISO currency, add "quotedExpenseTotal":{"amount":"180.00","quote":"The whole order total is USD 180.00."} to that supplier. Copy the real full line verbatim. Omit this field for partial quotes, signing cash, different quantities, or costs that must be added separately. The desktop checks the statement against the source and compares it with the sum.',
+  'Use the original selected filename for each supplier, dropping the input/NN- import prefix. An item drawn from a different selected file can specify its own "source". Keep labels short and use exact source amounts or calculated quantity × rate extensions. Use the memo prose for any necessary calculation basis or qualifications.'
+].join("\n");
+
+const decimal = z.string().regex(/^-?(?:0|[1-9][0-9]{0,11})(?:\.[0-9]{1,2})?$/u);
+const amount = z.union([decimal, z.enum(["included", "not_applicable", "unknown"])]);
+const label = z.string().trim().min(1).max(180).refine(s => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}|`]/u.test(s));
+const item = z.object({
+  label: label.pipe(z.string().max(72)),
+  covers: z.array(z.string().regex(/^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/u).max(48)).min(1).max(32),
+  amount,
+  kind: z.enum(["expense", "deposit"]).optional(),
+  source: label.optional(),
+}).strict();
+const ledgerSchema = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  suppliers: z.array(z.object({
+    name: label, source: label, items: z.array(item).min(1).max(80),
+    quotedExpenseTotal: z.object({
+      amount: decimal, quote: z.string().min(1).max(800).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
+    }).strict().optional(),
+  }).strict()).min(2).max(16),
+}).strict();
+type Ledger = z.infer<typeof ledgerSchema>;
+type Supplier = Ledger["suppliers"][number];
+type Row = { label: string; values: string[] };
+
+function fail(code: string): never { throw new Error(`vendor_cost_${code}`); }
+
+// Match malformed openers as well so marked drafts cannot escape through the plain-text route.
+export function hasVendorCostBlock(draft: string): boolean {
+  return /[`~]+[ \t]*vendor[-_ ]?costs?\b|^[ \t]*vendor-costs[ \t]*\r?$/imu.test(draft);
+}
+
+function selectedSource(source: string, inputNames: readonly string[]): { name: string; index: number } {
+  const matches = inputNames.flatMap((input, index) => {
+    const imported = /^input\/(\d{2}-(.+))$/u.exec(input);
+    return source === input || (imported && (source === imported[1] || source === imported[2])) ? [index] : [];
+  });
+  if (matches.length !== 1) fail("unselected_or_ambiguous_source");
+  const index = matches[0], input = inputNames[index];
+  const original = input.replace(/^input\/\d{2}-/u, "");
+  // Retain the unique import prefix when two user selections had the same basename.
+  const name = inputNames.some(other => other !== input && other.replace(/^input\/\d{2}-/u, "") === original)
+    ? input.replace(/^input\//u, "") : original;
+  return { name, index };
+}
+
+function minorUnits(value: string): bigint {
+  const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+  const cents = BigInt(whole) * 100n + BigInt(fraction.padEnd(2, "0"));
+  return value.startsWith("-") ? -cents : cents;
+}
+
+function money(cents: bigint): string {
+  const abs = cents < 0n ? -cents : cents;
+  const whole = (abs / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/gu, ",");
+  return `${cents < 0n ? "-" : ""}${whole}.${(abs % 100n).toString().padStart(2, "0")}`;
+}
+
+function verifyQuotedTotal(bid: Supplier, sourceText: string | undefined, currency: string, sum: bigint | undefined) {
+  const claimed = bid.quotedExpenseTotal;
+  if (!claimed) return;
+  // Exact full line, once in the supplier's own source. A substring could drop a trailing exclusion.
+  if (!sourceText || sourceText.split(/\r\n?|\n/u).filter(line => line.trim() === claimed.quote).length !== 1)
+    fail("quoted_total_source");
+  const line = claimed.quote;
+  // Only an explicitly currency-labelled amount is a machine-checkable reference here.
+  // Symbols such as "$" identify multiple currencies.
+  const amounts = [...line.matchAll(/(?<![\p{L}\p{N}.,+−-])(?:([A-Z]{3})[ \t]+(-?\d[\d,]*(?:\.\d+)?)|(-?\d[\d,]*(?:\.\d+)?)[ \t]+([A-Z]{3}))(?![\p{L}\p{N}]|[.,]\d)/gu)];
+  if (amounts.length !== 1) fail("quoted_total_amount");
+  const match = amounts[0], token = match[2] ?? match[3];
+  const heading = line.slice(0, match.index).trim().replace(/\s*(?:[:=]|\bis|\bequals|\bcomes to)\s*$/iu, "").trim();
+  const suffix = line.slice(match.index + match[0].length).trim();
+  // Accept self-contained whole-order assertions. Signing cash, conditional prices,
+  // a per-unit rate or a trailing exclusion have a different basis.
+  const wholeOrder = /^(?:the )?(?:(?:(?:whole|entire|full|complete) )?(?:order|purchase|contract|project|job|event) (?:total(?: (?:price|cost|expense))?|price|cost|expense)|(?:grand total|total (?:price|cost|expense)|all[- ]in (?:price|cost|expense)) for (?:this |the )?(?:(?:whole|entire|full|complete) )?(?:order|purchase|contract|project|job|event))$/iu;
+  if (!wholeOrder.test(heading) || !/^[.!]?$/u.test(suffix)) fail("quoted_total_scope");
+  if ((match[1] ?? match[4]) !== currency || !/^-?(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{1,2})?$/u.test(token) ||
+      !decimal.safeParse(token.replace(/,/gu, "")).success || minorUnits(token.replace(/,/gu, "")) !== minorUnits(claimed.amount))
+    fail("quoted_total_amount");
+  if (sum !== minorUnits(claimed.amount)) fail("quoted_total_mismatch");
+}
+
+function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: readonly string[]): string {
+  const { suppliers } = ledger;
+  const expenses = new Map<string, Row>(), deposits = new Map<string, Row>();
+  const totals: string[] = [], legend: string[] = [], sources: string[] = [];
+  const names = new Set<string>();
+  let requiredCoverage: string | undefined;
+  for (const [index, bid] of suppliers.entries()) {
+    const name = bid.name.normalize("NFKC").toLowerCase();
+    if (names.has(name)) fail("duplicate_supplier");
+    names.add(name);
+    const origin = selectedSource(bid.source, inputNames);
+    legend.push(`${String.fromCharCode(65 + index)} = ${bid.name} [${origin.name}]`);
+    const covered = new Set<string>(), expenseKeys: string[] = [], labels = new Set<string>();
+    let total = 0n, known = true;
+    for (const charge of bid.items) {
+      const deposit = charge.kind === "deposit";
+      const keys = charge.covers.map(key => key.replace(/_/gu, "-")).sort();
+      const labelKey = charge.label.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase();
+      if (/^(?:sub[- ]?totals?|totals?|grand totals?)(?:\b|$)/u.test(labelKey) || keys.some(key => /^(?:sub-?total|total|grand-total)s?$/u.test(key)))
+        fail("summary_as_component");
+      if (labels.has(labelKey)) fail("duplicate_item_label");
+      labels.add(labelKey);
+      for (const key of keys) {
+        if (covered.has(key)) fail("overlapping_components");
+        covered.add(key);
+        if (!deposit) expenseKeys.push(key);
+      }
+      let display = charge.amount;
+      if (display === "unknown") {
+        if (!deposit) known = false;
+      } else if (display === "not_applicable") {
+        display = "n/a";
+      } else if (display !== "included") {
+        const cents = minorUnits(charge.amount);
+        if (!deposit) total += cents;
+        display = money(cents);
+      }
+      const citation = charge.source ? selectedSource(charge.source, inputNames) : origin;
+      if (citation.index !== origin.index) {
+        if (!sources.includes(citation.name)) sources.push(citation.name);
+        display += ` [${sources.indexOf(citation.name) + 1}]`;
+      }
+      const group = deposit ? deposits : expenses;
+      // Different bundles can have the same commercial label. Keep their contents visible.
+      const title = keys.length > 1 ? `${charge.label} (${keys.join(" + ")})` : charge.label;
+      const id = JSON.stringify([title.toLowerCase(), keys]);
+      const row = group.get(id) ?? { label: title, values: Array<string>(suppliers.length).fill("—") };
+      row.values[index] = display;
+      group.set(id, row);
+    }
+    if (expenseKeys.length === 0) fail("no_expenses");
+    const coverage = expenseKeys.sort().join(" ");
+    if (requiredCoverage !== undefined && requiredCoverage !== coverage) fail("missing_component");
+    requiredCoverage = coverage;
+    verifyQuotedTotal(bid, sourceTexts[origin.index], ledger.currency, known ? total : undefined);
+    totals.push(known ? money(total) : "unknown");
+  }
+  const headings = suppliers.map((_, i) => String.fromCharCode(65 + i));
+  const rows: Row[] = [{ label: "Expense", values: headings }, ...expenses.values(), { label: "Total expense", values: totals }];
+  if (deposits.size) rows.push({ label: "Deposits / advances (separate)", values: headings }, ...deposits.values());
+  const widths = headings.map((_, i) => Math.max(...rows.map(row => row.values[i].length)));
+  const labelWidth = Math.max(...rows.map(row => row.label.length));
+  const table = rows.map(row => [row.label.padEnd(labelWidth), ...row.values.map((v, i) => v.padStart(widths[i]))].join("  "));
+  return [`Cost comparison (${ledger.currency})`, ...legend, ...table, ...sources.map((source, i) => `[${i + 1}] ${source}`)].join("\n");
+}
+
+/** Only the marked block is replaced. Keep the exact table for verification after editing/review. */
+export function renderVendorCostMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[] = []): { text: string; table: string } {
+  if (Buffer.byteLength(draft) > 1024 * 1024) fail("draft_size");
+  const block = /^[ \t]{0,3}```vendor-costs[ \t]*\r?\n([\s\S]*?)^[ \t]{0,3}```[ \t]*(?=\r?$)/mu.exec(draft);
+  if (!block || Buffer.byteLength(block[1]) > 128 * 1024) fail("invalid_block");
+  const before = draft.slice(0, block.index), after = draft.slice(block.index + block[0].length);
+  if (hasVendorCostBlock(before) || hasVendorCostBlock(after)) fail("multiple_blocks");
+  let value: unknown;
+  try {
+    assertUniqueJsonObjectMembers(block[1]);
+    value = JSON.parse(block[1]);
+  } catch { fail("invalid_json"); }
+  const ledger = ledgerSchema.safeParse(value);
+  if (!ledger.success) fail("invalid_ledger");
+  const text = comparison(ledger.data, inputNames, sourceTexts);
+  const table = block[0].includes("\r\n") ? text.replace(/\n/gu, "\r\n") : text;
+  if (Buffer.byteLength(before) + Buffer.byteLength(table) + Buffer.byteLength(after) > 1024 * 1024) fail("render_size");
+  return { text: before + table + after, table };
+}

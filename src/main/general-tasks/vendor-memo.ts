@@ -8,6 +8,31 @@ export const VENDOR_MEMO_PATH = `output/${VENDOR_MEMO_NAME}`;
 export const VENDOR_REVIEW_QUESTION = "Review this vendor decision memo against the complete brief and sources.";
 export const VENDOR_REVIEW_FEE_LIMIT = 750_000;
 
+function excludesCosts(text: string): boolean {
+  return /\b(?:ignor(?:e|ing)|exclud(?:e|ing)|omit|disregard|without)\s+(?:(?:all|the|their|any)\s+)?(?:cost|pric|fee|budget)|\b(?:qualitative.only|non.financial.only|non.price.only)\b/iu.test(text) ||
+    /\b(?:do not|don't)\s+(?:compare|include|discuss|consider|show)\s+(?:the\s+)?(?:cost|pric|fee|budget)/iu.test(text);
+}
+
+function requestsCostComparison(goal: string, sources: readonly string[]): boolean {
+  const comparison = /\b(?:compar(?:e|ison|ing)|side.by.side|rank|weigh|bids|quotes|offers|proposals|suppliers|vendors|options|alternatives)\b/iu.test(goal);
+  if (!comparison || excludesCosts(goal)) return false;
+  if (/\b(?:costs?|pric(?:e|es|ing)|expens(?:e|es)|cash|fees?|totals?|invoices?|afford(?:able|ability)|budget|cheap(?:er|est)?)\b|\b(?:least|most|more|less)\s+(?:expensive|costly)/iu.test(goal)) return true;
+  // A request to pick a bid may leave every actual price in the attachments.
+  const awards = /\b(?:award|purchase|choose|select|recommend|which|buy)\b/iu.test(goal);
+  return awards && sources.filter(text => /(?:[$£€]\s*\d|\b(?:USD|CAD|AUD|GBP|EUR)\s*\d|\d\s*(?:dollars|euros|pounds)\b)/iu.test(text)).length >= 2;
+}
+
+/** Only a named buyer brief supplements the explicit goal. A supplier's own layout instructions are not the buyer's request. */
+export function vendorMemoRequirements(goal: string, paths: readonly string[], sources: readonly string[]) {
+  const buyerBrief = paths.findIndex(path => /^(?:input\/\d{2}-)?(?:(?:buyer|customer|purchasing|purchase|decision)[- _])?brief\.(?:txt|md)$/iu.test(path));
+  const brief = buyerBrief < 0 ? "" : sources[buyerBrief];
+  const combined = brief && brief.trim() !== goal.trim() ? `${goal}\n${brief}` : goal;
+  // An explicit page instruction in the goal takes precedence over one in the attachment, including a different limit.
+  const pageGoal = /\b(?:pages?|one.pager|length limit)\b|(?:页|頁)/iu.test(goal) ? goal : combined;
+  const costs = requestsCostComparison(goal, sources) || (!excludesCosts(goal) && requestsCostComparison(combined, sources));
+  return { costs, pageGoal };
+}
+
 export function vendorReviewerAvailable(profile?: ConsultantProfile): profile is ConsultantProfile {
   // The native consultant has no connection to the qualification's prepaid account and shared spending ledger.
   return process.env.NODE_ENV === "test" && profile?.destination.loopbackFixture === true;

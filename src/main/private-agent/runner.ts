@@ -42,6 +42,7 @@ export interface ArtifactCheck {
   /** Immutable host code. Runs in a fresh no-network verifier, never the model's live process namespace. */
   python: string;
 }
+export const VENDOR_MEMO_RELEASE_CHECK = "desktop_vendor_memo_release";
 export interface GeneralJobOptions {
   jobId: string; contextId: string; imageId: string;
   store: PrivateAgentStore; broker: PrivateAgentBroker; model: PrivateAgentModel;
@@ -49,6 +50,8 @@ export interface GeneralJobOptions {
   contract: GeneralJobContract;
   files: { path: string; bytes: Buffer }[];
   checks: ArtifactCheck[];
+  /** Trusted desktop projection and page check on the frozen deliverable at finish. */
+  vendorMemoFeedback?: (draft: Buffer) => Promise<string | undefined>;
   /** Host-owned complete research presentation, retained once through history and resume. */
   initialEvidence?: ResearchPresentationV1;
   /** Only a separately public context can use these host-admitted origins without a release. */
@@ -226,7 +229,7 @@ const DENIED_WITHOUT_RESUME: ReadonlySet<BrokerDenialCode> = new Set<BrokerDenia
 /** What a twelve-call writer's first-ledger check records on its tool_finished: the check's feedback, or that it could not run. */
 type ClaimsLedgerCheckRecord = ClaimsLedgerFeedback | { unavailable: true };
 /** A verification at finish or at the allowance's end: each check's verdict, a passing ledger's output for the entailment pass, a failing ledger's feedback. */
-type Verification = { checks: GeneralJobResult["checks"]; claimsOutput?: string; claimsFeedback?: ClaimsLedgerFeedback };
+type Verification = { checks: GeneralJobResult["checks"]; claimsOutput?: string; claimsFeedback?: ClaimsLedgerFeedback; vendorMemoFeedback?: string };
 const hasLedger = (files: readonly { path: string; bytes: number }[]) => files.some(file => file.path === CLAIMS_LEDGER_PATH && file.bytes > 0);
 /**
  * The host notice after the tool result of the action that first left output/claims.json in a twelve-call writer's workspace: the
@@ -896,7 +899,8 @@ export class GeneralAgentRunner {
               }
               // A failed ledger check says what failed (claim ids, codes, citations, sections), so a repair can follow.
               output = canonical({ complete, missingArtifacts: missing.map(artifact => artifact.path), checks,
-                ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}), ...(sourceReviewStatus ? { sourceReviewStatus } : {}) });
+                ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}), ...(sourceReviewStatus ? { sourceReviewStatus } : {}),
+                ...(verified.vendorMemoFeedback ? { vendorMemoFeedback: verified.vendorMemoFeedback } : {}) });
               if (complete) this.recordVerifiedClaims(verified.claimsOutput);
               // The container for a repair is recreated below, once the result is recorded (#43, A).
             }
@@ -1153,19 +1157,26 @@ export class GeneralAgentRunner {
       contextId: this.options.contextId, endpoint, files: verified, lifetimeSeconds: Math.min(PRIVATE_SANDBOX_LIMITS.lifetimeSeconds, 120 + 110 * this.options.checks.length) });
     try {
       const results: GeneralJobResult["checks"] = []; let claimsOutput: string | undefined, claimsFeedback: ClaimsLedgerFeedback | undefined;
+      let vendorMemoFeedback: string | undefined;
       for (const check of this.options.checks) {
         // -I excludes candidate modules/PYTHONPATH and user-site packages. The
         // embedded script is a host-owned value, not a mutable workspace file.
         try {
           const response = await verifier.execute(checkCommand(check, retained, check.id === CLAIMS_LEDGER_CHECK_ID), { signal, timeoutMs: 90000 });
-          results.push({ id: check.id, passed: response.exitCode === 0 });
+          if (check.id === VENDOR_MEMO_RELEASE_CHECK && response.exitCode === 0) {
+            const draft = files.find(file => file.path === this.options.contract.requiredArtifacts[0]?.path);
+            vendorMemoFeedback = draft && this.options.vendorMemoFeedback
+              ? await this.options.vendorMemoFeedback(draft.bytes) : "The desktop memo verifier is unavailable.";
+          }
+          results.push({ id: check.id, passed: response.exitCode === 0 && !(check.id === VENDOR_MEMO_RELEASE_CHECK && vendorMemoFeedback) });
           // A passing ledger's output (with source windows) feeds the entailment pass; a failing one's is read into feedback, which
           // carries ids, codes and limits only, never a sentence, a quote or a window.
           if (check.id === CLAIMS_LEDGER_CHECK_ID && response.exitCode === 0) claimsOutput = response.stdout.slice(0, CLAIMS_OUTPUT_MAX_BYTES);
           else if (check.id === CLAIMS_LEDGER_CHECK_ID) claimsFeedback = claimsLedgerFeedback(response.stdout.slice(0, CLAIMS_OUTPUT_MAX_BYTES), false);
         } catch { results.push({ id: check.id, passed: false }); }
       }
-      return { checks: results, ...(claimsOutput === undefined ? {} : { claimsOutput }), ...(claimsFeedback === undefined ? {} : { claimsFeedback }) };
+      return { checks: results, ...(claimsOutput === undefined ? {} : { claimsOutput }), ...(claimsFeedback === undefined ? {} : { claimsFeedback }),
+        ...(vendorMemoFeedback ? { vendorMemoFeedback } : {}) };
     } finally { await verifier.close(); }
   }
 }

@@ -52,6 +52,7 @@ export interface GeneralSessionOptions {
     afterSubmissionOnly?: true; factory: (contextId: string) => GeneralConsultation };
   /** Tests may substitute the local executor. Production uses the real runner. */
   trustedHostRunnerFactory?: (options: GeneralJobOptions) => Pick<GeneralAgentRunner, "run" | "pause" | "cancel">;
+  vendorMemoFeedback?: GeneralJobOptions["vendorMemoFeedback"];
   /** Session-wide broker request and time allowance; absent keeps SESSION_LIMITS. Part of the session identity. */
   limits?: { maxRequests: number; maxElapsedMs: number };
   /**
@@ -404,7 +405,8 @@ export class GeneralAgentSession {
         const prior = this.completed(contextId); if (prior) return prior;
         if (this.pauseRequested || boundedSignal.aborted) return { status: this.pauseRequested ? "paused" as const : "incomplete" as const, reason: "session_stopped", snapshot: [], checks: [], modelCalls: 0 };
         const args: GeneralJobOptions = { jobId, contextId, imageId: options.imageId, store, broker: options.broker, checkpoints, model, ...phase, webDestinations, maxPublicFetches, sessionDeadlineMs,
-          ...(options.consultation && !options.consultation.afterSubmissionOnly && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}) };
+          ...(options.consultation && !options.consultation.afterSubmissionOnly && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}),
+          ...(options.vendorMemoFeedback && contextId === privateContextId ? { vendorMemoFeedback: options.vendorMemoFeedback } : {}) };
         this.active = options.trustedHostRunnerFactory?.(args) ?? new GeneralAgentRunner(args);
         try { return await this.active.run(boundedSignal); } finally { this.active = undefined; }
       };

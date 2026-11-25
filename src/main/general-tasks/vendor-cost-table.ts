@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contract";
+import { decisionInstructions, decisionSchema, decisionSupplierFields, renderDecision, sourceQuote } from "./vendor-decision";
 
 export const vendorCostInstructions = [
   "In the memo, put one fenced vendor-costs JSON block where the comparison table should appear. The desktop replaces it with the cost rows and calculated expense totals. Give the recommendation, conditions, relevant cash requirements, responsibilities and deadlines in ordinary concise prose outside the block. Do not repeat the comparison table in prose.",
@@ -20,15 +21,29 @@ const item = z.object({
   kind: z.enum(["expense", "deposit"]).optional(),
   source: label.optional(),
 }).strict();
-const ledgerSchema = z.object({
-  currency: z.string().regex(/^[A-Z]{3}$/u),
-  suppliers: z.array(z.object({
+const supplier = z.object({
     name: label, source: label, items: z.array(item).min(1).max(80),
     quotedExpenseTotal: z.object({
       amount: decimal, quote: z.string().min(1).max(800).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
     }).strict().optional(),
-  }).strict()).min(2).max(16),
 }).strict();
+const ledgerSchema = z.object({
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  suppliers: z.array(supplier).min(2).max(16),
+}).strict();
+const decisionLedger = ledgerSchema.extend({
+  decision: decisionSchema,
+  suppliers: z.array(supplier.extend({
+    ...decisionSupplierFields,
+    items: z.array(item.extend({ quote: sourceQuote.optional() })).min(1).max(80),
+  })).min(2).max(16),
+});
+
+export const vendorDecisionCostInstructions = [
+  "Put one fenced vendor-costs JSON block where the desktop should print the decision evidence and comparison. Put your concise recommendation and operational next actions outside. Do not restate a weaker reason than the actual constraints or duplicate financial rows.",
+  ...vendorCostInstructions.split("\n").slice(1, -1),
+  decisionInstructions,
+].join("\n");
 type Ledger = z.infer<typeof ledgerSchema>;
 type Supplier = Ledger["suppliers"][number];
 type Row = { label: string; values: string[] };
@@ -90,10 +105,11 @@ function verifyQuotedTotal(bid: Supplier, sourceText: string | undefined, curren
   if (sum !== minorUnits(claimed.amount)) fail("quoted_total_mismatch");
 }
 
-function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: readonly string[]): string {
+function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: readonly string[], sourceLabels = false) {
   const { suppliers } = ledger;
   const expenses = new Map<string, Row>(), deposits = new Map<string, Row>();
   const totals: string[] = [], legend: string[] = [], sources: string[] = [];
+  const expenseTotals: (bigint | undefined)[] = [];
   const names = new Set<string>();
   let requiredCoverage: string | undefined;
   for (const [index, bid] of suppliers.entries()) {
@@ -134,8 +150,8 @@ function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: 
       }
       const group = deposit ? deposits : expenses;
       // Different bundles can have the same commercial label. Keep their contents visible.
-      const title = keys.length > 1 ? `${charge.label} (${keys.join(" + ")})` : charge.label;
-      const id = JSON.stringify([title.toLowerCase(), keys]);
+      const title = !sourceLabels && keys.length > 1 ? `${charge.label} (${keys.join(" + ")})` : charge.label;
+      const id = sourceLabels ? title.toLowerCase() : JSON.stringify([title.toLowerCase(), keys]);
       const row = group.get(id) ?? { label: title, values: Array<string>(suppliers.length).fill("—") };
       row.values[index] = display;
       group.set(id, row);
@@ -145,6 +161,7 @@ function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: 
     if (requiredCoverage !== undefined && requiredCoverage !== coverage) fail("missing_component");
     requiredCoverage = coverage;
     verifyQuotedTotal(bid, sourceTexts[origin.index], ledger.currency, known ? total : undefined);
+    expenseTotals.push(known ? total : undefined);
     totals.push(known ? money(total) : "unknown");
   }
   const headings = suppliers.map((_, i) => String.fromCharCode(65 + i));
@@ -153,11 +170,11 @@ function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: 
   const widths = headings.map((_, i) => Math.max(...rows.map(row => row.values[i].length)));
   const labelWidth = Math.max(...rows.map(row => row.label.length));
   const table = rows.map(row => [row.label.padEnd(labelWidth), ...row.values.map((v, i) => v.padStart(widths[i]))].join("  "));
-  return [`Cost comparison (${ledger.currency})`, ...legend, ...table, ...sources.map((source, i) => `[${i + 1}] ${source}`)].join("\n");
+  return { table: [`Cost comparison (${ledger.currency})`, ...legend, ...table, ...sources.map((source, i) => `[${i + 1}] ${source}`)].join("\n"), expenseTotals };
 }
 
-/** Only the marked block is replaced. Keep the exact table for verification after editing/review. */
-export function renderVendorCostMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[] = []): { text: string; table: string } {
+/** Replace one marked block and return the exact bytes protected from editing/review. */
+function projectCostBlock(draft: string, render: (value: unknown) => string): { text: string; table: string } {
   if (Buffer.byteLength(draft) > 1024 * 1024) fail("draft_size");
   const block = /^[ \t]{0,3}```vendor-costs[ \t]*\r?\n([\s\S]*?)^[ \t]{0,3}```[ \t]*(?=\r?$)/mu.exec(draft);
   if (!block || Buffer.byteLength(block[1]) > 128 * 1024) fail("invalid_block");
@@ -168,10 +185,28 @@ export function renderVendorCostMemo(draft: string, inputNames: readonly string[
     assertUniqueJsonObjectMembers(block[1]);
     value = JSON.parse(block[1]);
   } catch { fail("invalid_json"); }
-  const ledger = ledgerSchema.safeParse(value);
-  if (!ledger.success) fail("invalid_ledger");
-  const text = comparison(ledger.data, inputNames, sourceTexts);
+  const text = render(value);
   const table = block[0].includes("\r\n") ? text.replace(/\n/gu, "\r\n") : text;
   if (Buffer.byteLength(before) + Buffer.byteLength(table) + Buffer.byteLength(after) > 1024 * 1024) fail("render_size");
   return { text: before + table + after, table };
+}
+
+/** The v9 projection is still used to open, resume and export persisted v9 tasks. */
+export function renderVendorCostMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[] = []): { text: string; table: string } {
+  return projectCostBlock(draft, value => {
+    const parsed = ledgerSchema.safeParse(value);
+    if (!parsed.success) fail("invalid_ledger");
+    return comparison(parsed.data, inputNames, sourceTexts).table;
+  });
+}
+
+export function renderVendorDecisionCostMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string): { text: string; table: string } {
+  return projectCostBlock(draft, value => {
+    const parsed = decisionLedger.safeParse(value);
+    if (!parsed.success) fail("invalid_decision_ledger");
+    const ledger = parsed.data;
+    const costs = comparison(ledger, inputNames, sourceTexts, true);
+    const decision = renderDecision(ledger, costs.expenseTotals, inputNames, sourceTexts, goal, name => selectedSource(name, inputNames));
+    return [...decision, costs.table].join("\n");
+  });
 }

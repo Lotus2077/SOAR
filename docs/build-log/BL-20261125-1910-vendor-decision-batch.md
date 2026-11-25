@@ -1,6 +1,6 @@
 ### BL-20261125-1910-vendor-decision-batch -- 2026-11-25 -- Freeze a three-case decision for local purchasing qualification
 
-Status: `Implemented` for the study card. Option B supplies the existing qualification authority.
+Status: `Implemented`
 
 Scope or hypothesis: Test whether source-supported terms and the actual purchasing rationale survive a real one-page export on three distinct synthetic executive tasks.
 

@@ -2251,7 +2251,18 @@ describe("vendor memo final review", () => {
     expect(() => applyVendorReview("Compare the quotes.", [source], original, response)).toThrow("vendor_memo_review_held");
   });
 
-  const pricedGoal = "Compare both suppliers' prices on one printed page.";
+  const legacyPricedGoal = "Compare both suppliers' prices on one printed page.";
+  const expenseRule = "Expense cap: USD 160.";
+  const pricedGoal = legacyPricedGoal + "\n" + expenseRule;
+  const amberPrice = "Room and cleaning: USD 150.00.";
+  const birchRoom = "Room: USD 123.25.";
+  const birchCleaning = "Cleaning: USD 20.50.";
+  const priceSource = [amberPrice, birchRoom, birchCleaning].join("\n");
+  function costFixture() {
+    const f = fixture();
+    writeFileSync(f.input, priceSource);
+    return f;
+  }
   it("distinguishes a single bid against a budget from comparing prices with a fee exclusion", () => {
     const sources = ["Ballroom price USD 150.", "The approved maximum is USD 200."];
     const paths = ["input/01-quote.txt", "input/02-policy.txt"];
@@ -2268,7 +2279,7 @@ describe("vendor memo final review", () => {
     expect(request.pageGoal).toContain("A4");
     expect(requiresOnePageVendorMemo(vendorMemoRequirements("Use the one-page quotes to write a two-page memo.", paths, sources).pageGoal)).toBe(false);
   });
-  function costDraft() {
+  function legacyCostDraft() {
     const suppliers = [
       { name: "Amber", source: "source.csv", items: [{ label: "Room and cleaning", covers: ["room", "cleaning"], amount: "150.00" }] },
       { name: "Birch", source: "source.csv", items: [
@@ -2279,8 +2290,21 @@ describe("vendor memo final review", () => {
     return ["Select Birch subject to the director's approval.", "```vendor-costs", JSON.stringify({ currency: "USD", suppliers }), "```"].join("\n");
   }
 
+  function costDraft(ruleSource = "$goal") {
+    const suppliers = [
+      { name: "Amber", source: "source.csv", terms: [], items: [{ label: "Room and cleaning", covers: ["room", "cleaning"], amount: "150.00", quote: amberPrice }] },
+      { name: "Birch", source: "source.csv", terms: [], items: [
+        { label: "Room", covers: ["room"], amount: "123.25", quote: birchRoom },
+        { label: "Cleaning", covers: ["cleaning"], amount: "20.50", quote: birchCleaning },
+      ] },
+    ];
+    return ["For the purchasing director.", "```vendor-costs", JSON.stringify({
+      currency: "USD", decision: { rules: [{ source: ruleSource, quote: expenseRule }] }, suppliers,
+    }), "```"].join("\n");
+  }
+
   it("publishes the same calculated, page-checked bytes after restart and in the native local verdict receipt", async () => {
-    const f = fixture();
+    const f = costFixture();
     const page = vi.fn(async () => {}); f.options.checkVendorMemoPage = page;
     f.report = costDraft();
     const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", inputSelectionId: f.controller.selectInputs([f.input]).id,
@@ -2306,10 +2330,70 @@ describe("vendor memo final review", () => {
       version: 3, vendorMemo: { originalSha256: file.sha256, exportedSha256: file.sha256 } });
   });
 
+  it.each([true, false])("preserves the verified decision projection through a page repair (same projection: %s)", async same => {
+    const f = costFixture();
+    f.options.checkVendorMemoPage = async (_goal, text) => {
+      if (text.includes("Long introduction")) throw new Error("vendor_page_overflow");
+    };
+    const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    f.hold(); f.controller.start(task.id);
+    try {
+      await vi.waitFor(() => expect(f.executions).toHaveLength(1), WAIT);
+      const check = f.executions[0]!.vendorMemoFeedback!;
+      const original = costDraft();
+      const prefix = "Long introduction.\n";
+      expect(await check(Buffer.from(prefix + original))).toContain("vendor_page_overflow");
+      const [, ledger] = original.split("```vendor-costs\n");
+      const data = JSON.parse(ledger.split("\n```")[0]);
+      data.suppliers.reverse();
+      const changed = original.replace(ledger, JSON.stringify(data) + "\n```");
+      expect(await check(Buffer.from(changed))).toContain("vendor_cost_page_repair_changed");
+      expect(await check(Buffer.from(original))).toBeUndefined();
+      f.report = same ? original : changed;
+    } finally { f.release(); }
+    await f.controller.wait(task.id);
+    const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
+    const result = reopened.get(task.id);
+    if (same) {
+      expect(result.status).toBe("submitted");
+      const { path, sha256 } = result.artifacts[0]!;
+      expect(reopened.artifact({ id: task.id, path, sha256 }).bytes.toString()).toContain(expenseRule);
+    } else {
+      expect(result).toMatchObject({ status: "incomplete", artifacts: [] });
+    }
+  });
+
+  it("allows a compact comparison when the original projection alone overflows the requested page", async () => {
+    const f = costFixture();
+    const extra = "Dashboard graphs are available on request.";
+    writeFileSync(f.input, priceSource + "\n" + extra);
+    f.options.checkVendorMemoPage = async (_goal, text) => {
+      if (text.includes(extra)) throw new Error("vendor_page_overflow");
+    };
+    const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    f.hold(); f.controller.start(task.id);
+    try {
+      await vi.waitFor(() => expect(f.executions).toHaveLength(1), WAIT);
+      const check = f.executions[0]!.vendorMemoFeedback!;
+      const compact = costDraft();
+      const oversized = compact.replace('"terms":[]', '"terms":[{"quote":"' + extra + '"}]');
+      expect(await check(Buffer.from(oversized))).toContain("vendor_page_projection_overflow");
+      expect(await check(Buffer.from(compact))).toBeUndefined();
+      expect(f.executions[0]!.store.events(task.id).some(event => event.type === "vendor_page_repair_projection")).toBe(false);
+      f.report = compact;
+    } finally { f.release(); }
+    await f.controller.wait(task.id);
+    const file = f.controller.get(task.id).artifacts[0]!;
+    const text = f.controller.artifact({ id: task.id, path: file.path, sha256: file.sha256 }).bytes.toString();
+    expect(text).toContain(expenseRule); expect(text).not.toContain(extra);
+  });
+
   it("enforces the selected buyer's brief and honors a different page limit in the explicit goal", async () => {
-    const f = fixture(), brief = join(f.root, "buyer-brief.txt");
-    const buyerRequest = "Compare both suppliers' prices on one printed page.";
-    writeFileSync(brief, buyerRequest); f.report = costDraft();
+    const f = costFixture(), brief = join(f.root, "buyer-brief.txt");
+    const buyerRequest = pricedGoal;
+    writeFileSync(brief, buyerRequest); f.report = costDraft("buyer-brief.txt");
     const page = vi.fn(async () => {}); f.options.checkVendorMemoPage = page;
     const submit = async (goal: string) => {
       const task = f.controller.create({ goal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local", publicOrSynthetic: true,
@@ -2322,6 +2406,36 @@ describe("vendor memo final review", () => {
     page.mockClear();
     expect((await submit("Follow the attached brief. Use two pages.")).status).toBe("submitted");
     expect(page).not.toHaveBeenCalled();
+  });
+
+  it("replays a version-nine writing contract, exact legacy output and saved export receipt", async () => {
+    const f = fixture();
+    f.options.checkVendorMemoPage = async () => {};
+    f.report = legacyCostDraft();
+    const task = f.controller.create({ goal: legacyPricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    const original = JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(task.id) as { value: string }).value);
+    expect(original.version).toBe(10);
+    // Frozen on the version-nine host with this exact fixture and writing phase.
+    const legacy = { ...original, version: 9,
+      phaseIdentity: "2b0e15e5b091c5a0d02c8ca08689b9b7da27388d8228055500916582c50edf09",
+      configurationIdentity: "60165f1bfa0e3c73490f9a834b4c97706a97ed708cf0ea58f05107a679371cf9",
+      attestationIdentity: "733dfda55445196867bd95f4b89b40bf3a866babb71831e554770d1dabdc2a51",
+    };
+    f.db.prepare("UPDATE general_tasks SET value=? WHERE id=?").run(canonical(legacy), task.id);
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const sha256 = "387634338611142247ed5635494482e5114524803d3d1ac1a5d73dcca9842525";
+    const ref = { id: task.id, path: "output/vendor-memo.txt", sha256 };
+    const file = f.controller.artifact(ref);
+    expect(file.bytes).toHaveLength(382);
+    f.controller.recordArtifactExport(ref, file.bytes);
+    f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 2, interventions: 0, exportedThroughApp: true,
+      participant: "proxy_agent", editMinutes: 0, estimatedMinutesSaved: 8 });
+    const receipt = f.controller.verdictReceipt(task.id).bytes;
+    const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
+    expect(reopened.artifact(ref).bytes).toEqual(file.bytes);
+    expect(reopened.verdictReceipt(task.id).bytes).toEqual(receipt);
+    expect(JSON.parse(receipt.toString())).toMatchObject({ version: 3, vendorMemo: { originalSha256: sha256, exportedSha256: sha256 } });
   });
 
   it("reopens a version-eight purchase with its original writing contract and exact legacy export", async () => {
@@ -2348,7 +2462,7 @@ describe("vendor memo final review", () => {
   });
 
   it.each(["deadline", "owner cancellation"] as const)("handles %s during the final page measurement after durable submission", async stop => {
-    const f = fixture(); f.report = costDraft();
+    const f = costFixture(); f.report = costDraft();
     const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
       publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -2379,7 +2493,7 @@ describe("vendor memo final review", () => {
   });
 
   it.each(["missing comparison", "overlong page"] as const)("withholds a %s even if a runner fixture returned completed", async issue => {
-    const f = fixture();
+    const f = costFixture();
     const draft = issue === "missing comparison" ? "An unaudited hand-written comparison table." : costDraft();
     f.report = draft;
     f.options.checkVendorMemoPage = async () => { throw new Error("vendor_page_overflow"); };
@@ -2394,7 +2508,7 @@ describe("vendor memo final review", () => {
     const f = fixture();
     f.options.checkVendorMemoPage = async () => {};
     f.report = original;
-    writeFileSync(f.input, "Quoted quantity is 12 units. The director must sign.");
+    writeFileSync(f.input, goal === pricedGoal ? priceSource : "Quoted quantity is 12 units. The director must sign.");
     const policy = join(f.root, "scan-policy.json");
     writeFileSync(policy, JSON.stringify({ ownerNames: ["Reserved Test Owner"], endpointHosts: ["synthetic-box.invalid"], materialRoots: [f.root] }), { mode: 0o600 });
     vi.stubEnv("SOAR_E5_SCAN_POLICY_FILE", policy);
@@ -2457,6 +2571,17 @@ describe("vendor memo final review", () => {
     expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [] });
   });
 
+  it("withholds a source-supported cloud edit that changes the protected decision evidence", async () => {
+    const advice = JSON.stringify({ edits: [{ before: "Buyer rule [request]: " + expenseRule, after: expenseRule,
+      sourceQuote: expenseRule, sourceId: "brief" }], flags: [] });
+    const { f, task, ref } = await vendorFixture(advice, costDraft(), pricedGoal);
+    const preview = f.controller.previewConsultation(ref);
+    const approved = JSON.parse(JSON.parse(JSON.parse(preview.packet).body).messages[1].content).memo;
+    expect(applyVendorReview(pricedGoal, [priceSource], approved, advice).toString()).not.toBe(approved);
+    f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [] });
+  });
+
   it("admits the rendered review memo despite a larger unsent writer ledger", async () => {
     const raw = costDraft().replace('"currency"', ' '.repeat(40 * 1024) + '"currency"');
     const { f, task, ref, consultant } = await vendorFixture(JSON.stringify({ edits: [], flags: [] }), raw, pricedGoal);
@@ -2477,7 +2602,7 @@ describe("vendor memo final review", () => {
   it("records a true deadline when the writer submitted but there is no time to propose the required review", async () => {
     const { f, consultant, ref } = await vendorFixture(JSON.stringify({ edits: [], flags: [] }));
     f.controller.decideConsultation({ ...ref, decision: "decline" });
-    f.report = costDraft();
+    writeFileSync(f.input, priceSource); f.report = costDraft();
     const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "reviewed",
       publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
     f.options.checkVendorMemoPage = async () => { vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60_000); };

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { resolveVendorSourceLines } from "./vendor-source-reference";
 
 export const sourceQuote = z.string().min(1).max(700).refine(text =>
   text.split("\n").length <= 6 && text.split("\n").every(line => line.length > 0 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line)));
@@ -49,7 +50,7 @@ function completeQuote(doc: Document, quote: string): string {
   return quote;
 }
 
-function labelMatcher(label: string): RegExp {
+export function labelMatcher(label: string): RegExp {
   const escaped = label.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   // Ordinary compound words and negative qualifiers are part of the fee description.
   return new RegExp(`(?<![\\p{L}\\p{N}\\p{Pd}])(?<!\\b(?:[Nn]ot|[Nn]on|[Nn]o|[Ww]ithout|[Ee]xcluding)\\s)${escaped}(?![\\p{L}\\p{N}\\p{Pd}])`, "u");
@@ -61,7 +62,7 @@ const paymentHint = /\b(?:signing|on signature|up[- ]?front)\b/iu;
 const changedTerms = /\b(?:amend(?:ed|ment)|supersed\w*|replac(?:ed|es)|correct(?:ed|ion)|withdrawn|revis(?:ed|ion))\b/iu;
 const buyerFilename = /(?:^|[-_. ])(?:buyer|customer|brief|purchasing|procurement|request|policy)(?:[-_. ]|$)/iu;
 
-function commercialConditions(doc: Document): string[] {
+function commercialConditions(doc: Document, owners?: (number | undefined)[]): string[] {
   const evidence: string[] = [];
   for (let i = 0; i < doc.lines.length; i++) {
     const line = doc.lines[i];
@@ -69,7 +70,7 @@ function commercialConditions(doc: Document): string[] {
     // A following sentence or bulleted list can add a deadline or required condition
     // without repeating the words "refund" or "return". Retain it through paragraph end.
     let end = i;
-    while (end + 1 < doc.lines.length && doc.lines[end + 1] !== "") end++;
+    while (end + 1 < doc.lines.length && doc.lines[end + 1] !== "" && (!owners || owners[end + 1] === owners[i])) end++;
     const quote = doc.lines.slice(i, end + 1).join("\n");
     evidence.push(quote);
     i = end;
@@ -130,8 +131,12 @@ function financialComparison(caps: Map<Basis, bigint>, names: string[], expenses
 }
 
 export function renderDecision(ledger: { currency: string; decision: { rules: Ref[] }; suppliers: Bid[] },
-  expenses: readonly (bigint | undefined)[], inputNames: readonly string[], sourceTexts: readonly string[], goal: string, resolve: Resolve): string[] {
+  expenses: readonly (bigint | undefined)[], inputNames: readonly string[], sourceTexts: readonly string[], goal: string, resolve: Resolve,
+  references?: ReturnType<typeof resolveVendorSourceLines>): string[] {
   const docs = sourceTexts.map(document), buyerGoal = document(goal);
+  // V11 already checked the physical range, including its supplier section. Identical
+  // wording elsewhere in a combined file does not invalidate that selected range.
+  const checked = references ? (_doc: Document, quote: string) => quote : completeQuote;
   function lookup(name: string): Source & { doc: Document } {
     if (name === "$goal") return { name: "request", index: -1, doc: buyerGoal };
     const source = resolve(name), doc = docs[source.index];
@@ -150,12 +155,12 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
   const isBuyer = (source: Source) => source.index < 0 || !vendorDocs.has(source.index) && buyerFilename.test(source.name);
   for (const rule of ledger.decision.rules) {
     const origin = lookup(rule.source);
-    protect(rules, origin.name, completeQuote(origin.doc, rule.quote), isBuyer(origin));
+    protect(rules, origin.name, checked(origin.doc, rule.quote), isBuyer(origin));
   }
   // Re-read independent attachments even when the writer overlooked every line in one.
   for (const origin of [lookup("$goal"), ...inputNames.map(lookup)]) {
     for (const line of origin.doc.lines) if (capHint.test(line)) protect(rules, origin.name, line, isBuyer(origin));
-    if (origin.index >= 0) for (const quote of commercialConditions(origin.doc)) protect(terms, origin.name, quote);
+    if (origin.index >= 0) for (const quote of commercialConditions(origin.doc, references?.documents[origin.index].owners)) protect(terms, origin.name, quote);
   }
   const caps = new Map<Basis, bigint>();
   let uncertainCap = false;
@@ -179,9 +184,9 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
       const source = charge.source ? lookup(charge.source) : origin;
       if (source.index < 0) fail("fee_label_source");
       const matches = labelMatcher(charge.label);
-      let evidence: string | undefined, borrowedLabel = false;
+      let evidence: string | undefined, borrowedLabel = references?.borrowed.has(charge) ?? false;
       if (charge.quote !== undefined) {
-        evidence = completeQuote(source.doc, charge.quote);
+        evidence = checked(source.doc, charge.quote);
         if (!matches.test(evidence)) fail("fee_label_source");
       } else {
         // A missing component can be named from another offer. This makes the absence
@@ -195,6 +200,15 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
         if (!evidence) fail("fee_label_source");
       }
       const stated = borrowedLabel ? undefined : plainFeeAmount(evidence, charge.label, ledger.currency);
+      if (references && !borrowedLabel) {
+        // A selected range or row-per-bid prefix must not hide a checkable price
+        // that would have been checked when quoted as a single commercial line.
+        const supplierPrefix = new RegExp(`^["']?${bid.name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}["']?\\s*[,|:;\\t]\\s*`, "iu");
+        for (const line of evidence.split("\n")) {
+          const rowAmount = plainFeeAmount(line.replace(supplierPrefix, ""), charge.label, ledger.currency);
+          if (rowAmount !== undefined && rowAmount !== declaredCents(charge.amount)) fail("fee_amount_mismatch");
+        }
+      }
       if (stated !== undefined && stated !== declaredCents(charge.amount)) fail("fee_amount_mismatch");
       // Pricing by quantity, another currency, a shared quote or an amended line
       // needs interpretation. Show the computed ledger but do not issue a host ranking.
@@ -205,7 +219,7 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
     for (const term of bid.terms) {
       const source = term.source ? lookup(term.source) : origin;
       if (source.index < 0) fail("commercial_term_source");
-      protect(terms, source.name, completeQuote(source.doc, term.quote));
+      protect(terms, source.name, checked(source.doc, term.quote));
     }
     const paymentLines = origin.doc.lines.filter(line => paymentHint.test(line));
     for (const line of paymentLines) protect(terms, origin.name, line);
@@ -217,7 +231,7 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
     if (bid.signing) {
       const source = bid.signing.source ? lookup(bid.signing.source) : origin;
       if (source.index < 0) fail("signing_source");
-      const quote = completeQuote(source.doc, bid.signing.quote);
+      const quote = checked(source.doc, bid.signing.quote);
       protect(terms, source.name, quote);
       const own = origin.index === source.index && origins.filter(other => other.index === source.index).length === 1;
       const named = quote.startsWith(bid.name + ": ");
@@ -225,9 +239,24 @@ export function renderDecision(ledger: { currency: string; decision: { rules: Re
     }
     signing.push(cash);
   }
-  const lines = [...rules.values()].map(({ name, quote, buyer }) => `${buyer ? "Buyer rule" : "Source statement"} [${name}]: ${quote}`);
+  function caption(name: string, quote: string): string {
+    if (!references) return name;
+    const supplied = references.cited.get(JSON.stringify([name, quote]));
+    const doc = supplied?.[0].doc ?? (name === "request" ? references.request : references.documents.find(d => d.name === name));
+    if (!doc) return name;
+    const parts = quote.split("\n");
+    const spans = supplied ?? doc.lines.flatMap((line, i) => line === parts[0] && parts.every((part, j) => doc.lines[i + j] === part)
+      ? [{ start: i + 1, end: i + parts.length }] : []);
+    if (!spans.length) return name;
+    return name + " " + spans.map(({start, end}) => {
+      const supplier = doc.owners[start - 1];
+      return `L${start}${start === end ? "" : "-" + end}${supplier === undefined ? "" : " · " + ledger.suppliers[supplier].name}`;
+    }).join(", ");
+  }
+  const lines = [...rules.values()].map(({ name, quote, buyer }) => `${buyer ? "Buyer rule" : "Source statement"} [${caption(name, quote)}]: ${quote}`);
   if (caps.size && !uncertainCap && costsGrounded) lines.push(financialComparison(caps, ledger.suppliers.map(bid => bid.name), expenses, signing));
   else if (uncertainCap || caps.size) lines.push("Financial ranking requires interpretation of the quoted limits or charges.");
-  lines.push(...[...terms.values()].map(({ name, quote }) => `[${name}] ${quote}`));
+  lines.push(...[...terms.values()].filter(({name, quote}) => !references || !rules.has(JSON.stringify([name, quote])))
+    .map(({ name, quote }) => `[${caption(name, quote)}] ${quote}`));
   return lines;
 }

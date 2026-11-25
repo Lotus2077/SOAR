@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contract";
-import { decisionInstructions, decisionSchema, decisionSupplierFields, renderDecision, sourceQuote } from "./vendor-decision";
+import { decisionInstructions, decisionSchema, decisionSupplierFields, labelMatcher, renderDecision, sourceQuote } from "./vendor-decision";
+import { lineFields, resolveVendorSourceLines, sourceLineWriterInstructions } from "./vendor-source-reference";
 
 export const vendorCostInstructions = [
   "In the memo, put one fenced vendor-costs JSON block where the comparison table should appear. The desktop replaces it with the cost rows and calculated expense totals. Give the recommendation, conditions, relevant cash requirements, responsibilities and deadlines in ordinary concise prose outside the block. Do not repeat the comparison table in prose.",
@@ -43,6 +44,21 @@ export const vendorDecisionCostInstructions = [
   "Put one fenced vendor-costs JSON block where the desktop should print the decision evidence and comparison. Put your concise recommendation and operational next actions outside. Do not restate a weaker reason than the actual constraints or duplicate financial rows.",
   ...vendorCostInstructions.split("\n").slice(1, -1),
   decisionInstructions,
+].join("\n");
+
+const lineRef = z.object({ ...lineFields, source: label.optional() }).strict();
+const referencedLedger = ledgerSchema.extend({
+  decision: z.object({ rules: z.array(lineRef.extend({ source: label })).max(12) }).strict(),
+  suppliers: z.array(supplier.extend({
+    headingLine: lineFields.line,
+    items: z.array(item.extend(lineFields)).min(1).max(80),
+    terms: z.array(lineRef).max(12).default([]), signing: lineRef.optional(),
+    quotedExpenseTotal: z.object({ ...lineFields, amount: decimal }).strict().optional(),
+  })).min(2).max(16),
+});
+export const vendorSourceLineInstructions = [
+  "Put one fenced vendor-costs JSON block where the desktop should print the decision evidence and cost comparison. Give your concise recommendation and next action outside it.",
+  ...vendorCostInstructions.split("\n").slice(1, 4), sourceLineWriterInstructions,
 ].join("\n");
 type Ledger = z.infer<typeof ledgerSchema>;
 type Supplier = Ledger["suppliers"][number];
@@ -105,7 +121,7 @@ function verifyQuotedTotal(bid: Supplier, sourceText: string | undefined, curren
   if (sum !== minorUnits(claimed.amount)) fail("quoted_total_mismatch");
 }
 
-function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: readonly string[], sourceLabels = false) {
+function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: readonly string[], sourceLabels = false, lineRefs?: string[][]) {
   const { suppliers } = ledger;
   const expenses = new Map<string, Row>(), deposits = new Map<string, Row>();
   const totals: string[] = [], legend: string[] = [], sources: string[] = [];
@@ -120,7 +136,7 @@ function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: 
     legend.push(`${String.fromCharCode(65 + index)} = ${bid.name} [${origin.name}]`);
     const covered = new Set<string>(), expenseKeys: string[] = [], labels = new Set<string>();
     let total = 0n, known = true;
-    for (const charge of bid.items) {
+    for (const [chargeIndex, charge] of bid.items.entries()) {
       const deposit = charge.kind === "deposit";
       const keys = charge.covers.map(key => key.replace(/_/gu, "-")).sort();
       const labelKey = charge.label.normalize("NFKC").replace(/\s+/gu, " ").toLowerCase();
@@ -153,14 +169,14 @@ function comparison(ledger: Ledger, inputNames: readonly string[], sourceTexts: 
       const title = !sourceLabels && keys.length > 1 ? `${charge.label} (${keys.join(" + ")})` : charge.label;
       const id = sourceLabels ? title.toLowerCase() : JSON.stringify([title.toLowerCase(), keys]);
       const row = group.get(id) ?? { label: title, values: Array<string>(suppliers.length).fill("—") };
-      row.values[index] = display;
+      row.values[index] = lineRefs ? `${display} [${lineRefs[index][chargeIndex]}]` : display;
       group.set(id, row);
     }
     if (expenseKeys.length === 0) fail("no_expenses");
     const coverage = expenseKeys.sort().join(" ");
     if (requiredCoverage !== undefined && requiredCoverage !== coverage) fail("missing_component");
     requiredCoverage = coverage;
-    verifyQuotedTotal(bid, sourceTexts[origin.index], ledger.currency, known ? total : undefined);
+    verifyQuotedTotal(bid, lineRefs ? bid.quotedExpenseTotal?.quote : sourceTexts[origin.index], ledger.currency, known ? total : undefined);
     expenseTotals.push(known ? total : undefined);
     totals.push(known ? money(total) : "unknown");
   }
@@ -208,5 +224,30 @@ export function renderVendorDecisionCostMemo(draft: string, inputNames: readonly
     const costs = comparison(ledger, inputNames, sourceTexts, true);
     const decision = renderDecision(ledger, costs.expenseTotals, inputNames, sourceTexts, goal, name => selectedSource(name, inputNames));
     return [...decision, costs.table].join("\n");
+  });
+}
+
+/** A v11 reference is resolved against the frozen source bytes before projection. */
+export function renderVendorSourceLineMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string): { text: string; table: string } {
+  return projectCostBlock(draft, value => {
+    const parsed = referencedLedger.safeParse(value);
+    if (!parsed.success) fail("invalid_decision_ledger");
+    const data = parsed.data, resolve = (name: string) => selectedSource(name, inputNames);
+    // A reference repair cannot reconcile unequal business scopes. Surface that
+    // actionable structural error before asking the writer to select citations.
+    const scopes = data.suppliers.map(bid => bid.items.filter(row => row.kind !== "deposit")
+      .flatMap(row => row.covers.map(key => key.replace(/_/gu, "-"))).sort().join(" "));
+    if (scopes.some(scope => scope !== scopes[0])) fail("missing_component");
+    const refs = resolveVendorSourceLines(data.suppliers, data.decision.rules, inputNames, sourceTexts, goal, resolve, labelMatcher);
+    const resolved = <T extends { quote?: string }>(ref: T) => {
+      if (!ref.quote) fail("source_ref_missing");
+      return { ...ref, quote: ref.quote };
+    };
+    const ledger = { ...data, decision: { rules: data.decision.rules.map(resolved) }, suppliers: data.suppliers.map(bid => ({
+      ...bid, terms: bid.terms.map(resolved), signing: bid.signing && resolved(bid.signing),
+      quotedExpenseTotal: bid.quotedExpenseTotal && resolved(bid.quotedExpenseTotal),
+    })) };
+    const costs = comparison(ledger, inputNames, sourceTexts, true, refs.itemRefs);
+    return [...renderDecision(ledger, costs.expenseTotals, inputNames, sourceTexts, goal, resolve, refs), costs.table].join("\n");
   });
 }

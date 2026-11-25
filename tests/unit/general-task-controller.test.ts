@@ -2257,10 +2257,11 @@ describe("vendor memo final review", () => {
   const amberPrice = "Room and cleaning: USD 150.00.";
   const birchRoom = "Room: USD 123.25.";
   const birchCleaning = "Cleaning: USD 20.50.";
-  const priceSource = [amberPrice, birchRoom, birchCleaning].join("\n");
-  function costFixture() {
+  const legacyPriceSource = [amberPrice, birchRoom, birchCleaning].join("\n");
+  const priceSource = ["## Amber", amberPrice, "", "## Birch", birchRoom, birchCleaning].join("\n");
+  function costFixture(source = priceSource) {
     const f = fixture();
-    writeFileSync(f.input, priceSource);
+    writeFileSync(f.input, source);
     return f;
   }
   it("distinguishes a single bid against a budget from comparing prices with a fee exclusion", () => {
@@ -2290,12 +2291,12 @@ describe("vendor memo final review", () => {
     return ["Select Birch subject to the director's approval.", "```vendor-costs", JSON.stringify({ currency: "USD", suppliers }), "```"].join("\n");
   }
 
-  function costDraft(ruleSource = "$goal") {
+  function costDraft(ruleSource = "$goal", legacy = false) {
     const suppliers = [
-      { name: "Amber", source: "source.csv", terms: [], items: [{ label: "Room and cleaning", covers: ["room", "cleaning"], amount: "150.00", quote: amberPrice }] },
-      { name: "Birch", source: "source.csv", terms: [], items: [
-        { label: "Room", covers: ["room"], amount: "123.25", quote: birchRoom },
-        { label: "Cleaning", covers: ["cleaning"], amount: "20.50", quote: birchCleaning },
+      { name: "Amber", source: "source.csv", ...(legacy ? {} : { headingLine: 1 }), terms: [], items: [{ label: "Room and cleaning", covers: ["room", "cleaning"], amount: "150.00", ...(legacy ? { quote: amberPrice } : { line: 2 }) }] },
+      { name: "Birch", source: "source.csv", ...(legacy ? {} : { headingLine: 4 }), terms: [], items: [
+        { label: "Room", covers: ["room"], amount: "123.25", ...(legacy ? { quote: birchRoom } : { line: 5 }) },
+        { label: "Cleaning", covers: ["cleaning"], amount: "20.50", ...(legacy ? { quote: birchCleaning } : { line: 6 }) },
       ] },
     ];
     return ["For the purchasing director.", "```vendor-costs", JSON.stringify({
@@ -2312,6 +2313,10 @@ describe("vendor memo final review", () => {
     f.controller.start(task.id); await f.controller.wait(task.id);
     const runner = f.executions[0]!;
     expect(runner.contract.goal).toContain("vendor-costs");
+    expect(runner.contract.goal).toContain("nl -ba");
+    // The first bid cannot borrow the second bid's priced row.
+    const misplaced = costDraft().replace('"line":2', '"line":5');
+    expect(await runner.vendorMemoFeedback!(Buffer.from(misplaced))).toMatch(/suppliers\[0\]\.items\[0\].*line/iu);
     expect(await runner.vendorMemoFeedback!(Buffer.from("Unreconciled freehand totals."))).toContain("vendor_cost_");
     const snapshot = f.controller.get(task.id);
     expect(snapshot).toMatchObject({ status: "submitted", artifacts: [{ path: "output/vendor-memo.txt" }] });
@@ -2349,8 +2354,10 @@ describe("vendor memo final review", () => {
       data.suppliers.reverse();
       const changed = original.replace(ledger, JSON.stringify(data) + "\n```");
       expect(await check(Buffer.from(changed))).toContain("vendor_cost_page_repair_changed");
-      expect(await check(Buffer.from(original))).toBeUndefined();
-      f.report = same ? original : changed;
+      // A different reference spelling for the same immutable line is an equivalent repair.
+      const equivalent = original.replace('"line":2', '"quote":' + JSON.stringify(amberPrice));
+      expect(await check(Buffer.from(equivalent))).toBeUndefined();
+      f.report = same ? equivalent : changed;
     } finally { f.release(); }
     await f.controller.wait(task.id);
     const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
@@ -2367,7 +2374,7 @@ describe("vendor memo final review", () => {
   it("allows a compact comparison when the original projection alone overflows the requested page", async () => {
     const f = costFixture();
     const extra = "Dashboard graphs are available on request.";
-    writeFileSync(f.input, priceSource + "\n" + extra);
+    writeFileSync(f.input, priceSource.replace("\n\n", "\n" + extra + "\n"));
     f.options.checkVendorMemoPage = async (_goal, text) => {
       if (text.includes(extra)) throw new Error("vendor_page_overflow");
     };
@@ -2408,26 +2415,31 @@ describe("vendor memo final review", () => {
     expect(page).not.toHaveBeenCalled();
   });
 
-  it("replays a version-nine writing contract, exact legacy output and saved export receipt", async () => {
-    const f = fixture();
+  it.each([
+    { version: 9, phase: "2b0e15e5b091c5a0d02c8ca08689b9b7da27388d8228055500916582c50edf09",
+      config: "60165f1bfa0e3c73490f9a834b4c97706a97ed708cf0ea58f05107a679371cf9", attestation: "733dfda55445196867bd95f4b89b40bf3a866babb71831e554770d1dabdc2a51",
+      sha256: "387634338611142247ed5635494482e5114524803d3d1ac1a5d73dcca9842525", bytes: 382 },
+    { version: 10, phase: "e3a1eef6525bd09984bb15ea042d756da47321f4ecdb71e60dea5a87c7c8354e",
+      config: "04c32ddb79dbd56fba8976e25b19e007d506daa1a6b0096c0aae5d9f42cb15a0", attestation: "42e71b5e5163eb7e77c9cb4cfa2d5834dfee556967388e29f70b96cad95c67f0",
+      sha256: "1948eccbdff64a77bb32c50c2a188facfe5e757ef9d56bb0552febb625420e27", bytes: 391 },
+  ])("replays persisted purchasing version $version with its exact original export and receipt", async frozen => {
+    const older = frozen.version === 9;
+    const f = older ? fixture() : costFixture(legacyPriceSource);
     f.options.checkVendorMemoPage = async () => {};
-    f.report = legacyCostDraft();
-    const task = f.controller.create({ goal: legacyPricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+    f.report = older ? legacyCostDraft() : costDraft("$goal", true);
+    const task = f.controller.create({ goal: older ? legacyPricedGoal : pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
       publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
     const original = JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(task.id) as { value: string }).value);
-    expect(original.version).toBe(10);
-    // Frozen on the version-nine host with this exact fixture and writing phase.
-    const legacy = { ...original, version: 9,
-      phaseIdentity: "2b0e15e5b091c5a0d02c8ca08689b9b7da27388d8228055500916582c50edf09",
-      configurationIdentity: "60165f1bfa0e3c73490f9a834b4c97706a97ed708cf0ea58f05107a679371cf9",
-      attestationIdentity: "733dfda55445196867bd95f4b89b40bf3a866babb71831e554770d1dabdc2a51",
-    };
+    expect(original.version).toBe(11);
+    // Captured independently on each original host with the same selected files and pinned runtime.
+    const legacy = { ...original, version: frozen.version, phaseIdentity: frozen.phase,
+      configurationIdentity: frozen.config, attestationIdentity: frozen.attestation };
     f.db.prepare("UPDATE general_tasks SET value=? WHERE id=?").run(canonical(legacy), task.id);
     f.controller.start(task.id); await f.controller.wait(task.id);
-    const sha256 = "387634338611142247ed5635494482e5114524803d3d1ac1a5d73dcca9842525";
+    const { sha256 } = frozen;
     const ref = { id: task.id, path: "output/vendor-memo.txt", sha256 };
     const file = f.controller.artifact(ref);
-    expect(file.bytes).toHaveLength(382);
+    expect(file.bytes).toHaveLength(frozen.bytes);
     f.controller.recordArtifactExport(ref, file.bytes);
     f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 2, interventions: 0, exportedThroughApp: true,
       participant: "proxy_agent", editMinutes: 0, estimatedMinutesSaved: 8 });
@@ -2436,6 +2448,29 @@ describe("vendor memo final review", () => {
     expect(reopened.artifact(ref).bytes).toEqual(file.bytes);
     expect(reopened.verdictReceipt(task.id).bytes).toEqual(receipt);
     expect(JSON.parse(receipt.toString())).toMatchObject({ version: 3, vendorMemo: { originalSha256: sha256, exportedSha256: sha256 } });
+  });
+
+  it("requires the purchase action itself to tell operations the documented fallback fee", async () => {
+    const f = fixture();
+    const goal = "If neither supplier qualifies, tell operations what to reserve.";
+    writeFileSync(f.input, "Contingency plan\nThe standby room can be hired for a fixed GBP 90. The site lead must reserve it by Friday.");
+    const bad = "Site lead: reserve the standby room by Friday at the fixed rate.";
+    const fixed = "Site lead: reserve the standby room for GBP 90 by Friday.";
+    const submit = async (memo: string) => {
+      f.report = memo;
+      const task = f.controller.create({ goal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+        publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      return f.controller.get(task.id);
+    };
+    expect(await submit(bad)).toMatchObject({ status: "incomplete", artifacts: [] });
+    const check = f.executions[0]!.vendorMemoFeedback!;
+    expect(await check(Buffer.from(bad))).toContain("vendor_cost_action_amount_missing");
+    expect(await check(Buffer.from(fixed.replace("GBP 90", "GBP 95")))).toContain("vendor_cost_action_amount_missing");
+    expect(await check(Buffer.from(fixed))).toBeUndefined();
+    const result = await submit(fixed);
+    const file = result.artifacts[0]!;
+    expect(f.controller.artifact({ id: result.id, path: file.path, sha256: file.sha256 }).bytes.toString()).toBe(fixed);
   });
 
   it("reopens a version-eight purchase with its original writing contract and exact legacy export", async () => {
@@ -2504,11 +2539,11 @@ describe("vendor memo final review", () => {
     expect(await f.executions[0]!.vendorMemoFeedback!(Buffer.from(draft))).toContain(issue === "missing comparison" ? "vendor_cost_" : "vendor_page_");
   });
 
-  async function vendorFixture(advice: string, original = "The quote is 12 units. The director has signed.", goal = "Compare the quote and identify purchasing authority.") {
+  async function vendorFixture(advice: string, original = "The quote is 12 units. The director has signed.", goal = "Compare the quote and identify purchasing authority.", sourceOverride?: string) {
     const f = fixture();
     f.options.checkVendorMemoPage = async () => {};
     f.report = original;
-    writeFileSync(f.input, goal === pricedGoal ? priceSource : "Quoted quantity is 12 units. The director must sign.");
+    writeFileSync(f.input, sourceOverride ?? (goal === pricedGoal ? priceSource : "Quoted quantity is 12 units. The director must sign."));
     const policy = join(f.root, "scan-policy.json");
     writeFileSync(policy, JSON.stringify({ ownerNames: ["Reserved Test Owner"], endpointHosts: ["synthetic-box.invalid"], materialRoots: [f.root] }), { mode: 0o600 });
     vi.stubEnv("SOAR_E5_SCAN_POLICY_FILE", policy);
@@ -2572,14 +2607,30 @@ describe("vendor memo final review", () => {
   });
 
   it("withholds a source-supported cloud edit that changes the protected decision evidence", async () => {
-    const advice = JSON.stringify({ edits: [{ before: "Buyer rule [request]: " + expenseRule, after: expenseRule,
-      sourceQuote: expenseRule, sourceId: "brief" }], flags: [] });
-    const { f, task, ref } = await vendorFixture(advice, costDraft(), pricedGoal);
+    const alternative = "Rule 2 permits USD 160.";
+    const sources = priceSource + "\n" + alternative;
+    const advice = JSON.stringify({ edits: [{ before: "Buyer rule [request L2]: " + expenseRule, after: alternative,
+      sourceQuote: alternative, sourceId: "source-1" }], flags: [] });
+    const { f, task, ref } = await vendorFixture(advice, costDraft(), pricedGoal, sources);
     const preview = f.controller.previewConsultation(ref);
     const approved = JSON.parse(JSON.parse(JSON.parse(preview.packet).body).messages[1].content).memo;
-    expect(applyVendorReview(pricedGoal, [priceSource], approved, advice).toString()).not.toBe(approved);
+    expect(applyVendorReview(pricedGoal, [sources], approved, advice).toString()).not.toBe(approved);
     f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
     expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [] });
+  });
+
+  it("withholds a reviewed fallback when its price is reassigned to an unrelated statement", async () => {
+    const goal = "If neither supplier qualifies, tell operations what to reserve.";
+    const original = "Site lead: reserve the standby room for GBP 90 by Friday.";
+    const unrelated = "The old inventory estimate was GBP 90.";
+    const input = "Contingency plan\nThe standby room can be hired for a fixed GBP 90. The site lead must reserve it by Friday.\n\n" + unrelated;
+    const advice = JSON.stringify({ edits: [{ before: original, after: unrelated, sourceQuote: unrelated, sourceId: "source-1" }], flags: [] });
+    expect(applyVendorReview(goal, [input], original, advice).toString()).toBe(unrelated);
+    const { f, task, ref } = await vendorFixture(advice, original, goal, input);
+    f.controller.previewConsultation(ref);
+    f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [], canResume: false,
+      reason: expect.stringContaining("fallback instruction") });
   });
 
   it("admits the rendered review memo despite a larger unsent writer ledger", async () => {

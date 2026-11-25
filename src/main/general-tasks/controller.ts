@@ -37,7 +37,9 @@ import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, GENERAL_TASK_BUDGETS
 import { CLAIMS_LEDGER_CHECK_ID, CLAIMS_LEDGER_PATH, claimsInstructions, claimsLedgerCheck, isEntailmentDispatch } from "../private-agent/claims";
 import { INDEXED_SUBMISSION_REVIEW, reviewableHtml, SUBMISSION_REVIEW, WRITER_REVIEW_INSTRUCTIONS } from "../private-agent/submission-review";
 import { VENDOR_MEMO_NAME, VENDOR_MEMO_PATH, VENDOR_REVIEW_QUESTION, VENDOR_REVIEW_FEE_LIMIT, applyVendorReview, vendorMemoRequirements, vendorReviewMessages, vendorReviewerAvailable, vendorSourceManifest, vendorText } from "./vendor-memo";
-import { hasVendorCostBlock, renderVendorCostMemo, renderVendorDecisionCostMemo, vendorCostInstructions, vendorDecisionCostInstructions } from "./vendor-cost-table";
+import { hasVendorCostBlock, renderVendorCostMemo, renderVendorDecisionCostMemo, renderVendorSourceLineMemo, vendorCostInstructions, vendorDecisionCostInstructions, vendorSourceLineInstructions } from "./vendor-cost-table";
+import { vendorSourceReferenceFeedback } from "./vendor-source-reference";
+import { assertVendorActionEvidence, vendorActionFeedback, vendorActionInstructions } from "./vendor-action";
 import { assertVendorMemoPageFits, requiresOnePageVendorMemo, vendorPageInstructions } from "./vendor-page";
 import { scanVendorMaterial } from "./vendor-privacy";
 import { capacityReportFile, capacityReportGuidance } from "./capacity-report";
@@ -65,13 +67,39 @@ function vendorHoldReason(error: unknown): string {
   const code = error instanceof Error ? error.message : "";
   if (code === "general_task_deadline" || code === "consultation_deadline_or_cancelled") return "deadline";
   if (code === "general_task_configuration_changed") return "configuration_changed";
+  if (code.startsWith("vendor_cost_source_ref:")) return "vendor_source_reference_held";
+  if (code.startsWith("vendor_cost_action_")) return "vendor_action_held";
   if (code.startsWith("vendor_cost_")) return "vendor_cost_held";
   if (code.startsWith("vendor_page_")) return "vendor_page_held";
   return "vendor_review_held";
 }
 
-function vendorRepairFeedback(error: unknown): string {
+function vendorWritingInstructions(version: TaskRecord["version"], request: ReturnType<typeof vendorMemoRequirements>): string {
+  if (version === 11) {
+    return [
+      request.costs ? vendorSourceLineInstructions : "Write the qualitative decision in ordinary prose, using the buyer’s requested scope.",
+      request.costs ? 'Read the selected quotes with their supplier headings. In execute, use: for f in input/*; do echo "$f"; nl -ba -w1 -- "$f"; done. Blank lines count. Line 1 of $goal is the first line of the user’s original goal.' : "",
+      vendorActionInstructions,
+      vendorPageInstructions(request.pageGoal),
+    ].filter(Boolean).join("\n");
+  }
+  // These instructions form part of each older task's persisted phase identity.
+  const costs = version === 10 ? vendorDecisionCostInstructions : vendorCostInstructions;
+  return [
+    request.costs ? costs : "Write ordinary prose for a qualitative memo. If the buyer requests a financial comparison in the attached brief, use the following format for that comparison only.\n" + costs,
+    vendorPageInstructions(request.pageGoal),
+    version === 10 && request.costs
+      ? "Use the protected comparison for the decision evidence, terms and figures. Keep any accompanying prose brief. On an overflow, follow the host feedback: it checks whether the protected comparison fits by itself."
+      : "Keep decision, conditions, actors and deadlines in the memo prose. Give each action to the person assigned it by its source.",
+  ].filter(Boolean).join("\n");
+}
+
+function vendorRepairFeedback(error: unknown, version: TaskRecord["version"]): string {
   const code = error instanceof Error ? error.message : "";
+  if (version === 11) {
+    const detail = vendorSourceReferenceFeedback(code) ?? vendorActionFeedback(code);
+    if (detail) return detail;
+  }
   if (code === "vendor_cost_invalid_decision_ledger") return `${code}. In the single vendor-costs JSON block include currency, suppliers with their items, and decision.rules. Follow the writer contract's field names and types.`;
   if (code === "vendor_cost_fee_label_source") return `${code}. Use the exact fee description from the selected quote and its original filename. Include the complete source line when the wording appears more than once.`;
   if (code === "vendor_cost_decision_source_quote") return `${code}. Verify the source filename and copy its complete original line or consecutive lines, including qualifications. Use $goal only for the buyer's typed request.`;
@@ -81,6 +109,8 @@ function vendorRepairFeedback(error: unknown): string {
 }
 
 const fixedReasons: Record<string, string> = {
+  vendor_source_reference_held: "The purchasing memo was withheld because the desktop could not match a financial entry to the supplier's source.",
+  vendor_action_held: "The purchasing memo was withheld because its fallback instruction could not be verified against the buyer's terms.",
   vendor_cost_held: "The purchasing memo was withheld because its cost breakdown could not be reconciled.",
   vendor_page_held: "The purchasing memo was withheld because its requested page layout could not be verified.",
   vendor_review_held: "The vendor memo was withheld. The source packet, complete review or final text could not be verified.",
@@ -331,7 +361,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
   startedAt: number | null; checks: { id: string; passed: boolean }[];
@@ -448,7 +478,7 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
         record.version === 3 && (record.routing !== "ask_before_consulting" || !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "")) ||
         record.version !== 3 && (record.routing !== undefined || record.vendorMemo !== "reviewed" && record.consultantIdentity !== undefined) ||
@@ -633,14 +663,7 @@ export class GeneralTaskController {
     const vendorWriter = record.version >= 9;
     const structureCheck = vendorWriter ? VENDOR_MEMO_RELEASE_CHECK : "desktop_artifact_structure";
     const vendorRequest = vendorWriter ? vendorMemoRequirements(record.goal, files.map(file => file.path), files.map(file => vendorText(file.bytes))) : undefined;
-    const costInstructions = record.version === 10 ? vendorDecisionCostInstructions : vendorCostInstructions;
-    const vendorInstructions = vendorRequest ? [
-      vendorRequest.costs ? costInstructions : "Write ordinary prose for a qualitative memo. If the buyer requests a financial comparison in the attached brief, use the following format for that comparison only.\n" + costInstructions,
-      vendorPageInstructions(vendorRequest.pageGoal),
-      record.version === 10 && vendorRequest.costs
-        ? "Use the protected comparison for the decision evidence, terms and figures. Keep any accompanying prose brief. On an overflow, follow the host feedback: it checks whether the protected comparison fits by itself."
-        : "Keep decision, conditions, actors and deadlines in the memo prose. Give each action to the person assigned it by its source.",
-    ].filter(Boolean).join("\n") : "";
+    const vendorInstructions = vendorRequest ? vendorWritingInstructions(record.version, vendorRequest) : "";
     const phase: SessionPhase = { contract: { version: 1, goal: `${record.goal}\nPreserve every provided input file byte-for-byte. Write the required deliverable to ${JSON.stringify(target)}.${publicInstructions}${ledger?.instructions ?? ""}${reviewInstructions}${vendorWriter ? "\n" + vendorInstructions : ""}`,
       ...(reviewVersion ? { submissionReview: { version: reviewVersion, task: record.goal } } : {}),
       requiredArtifacts: [{ path: target, description: "The user's requested deliverable." }, ...(ledger ? [{ path: CLAIMS_LEDGER_PATH, description: "Claims ledger: one verbatim source quote per material claim." }] : [])],
@@ -729,7 +752,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.vendorMemo ? 10 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.vendorMemo ? 11 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
@@ -962,7 +985,9 @@ export class GeneralTaskController {
     const paths = record.inputSnapshot.map(file => file.path);
     const { costs, pageGoal } = vendorMemoRequirements(record.goal, paths, sources);
     if (record.version === 9) return hasVendorCostBlock(text) || costs ? { ...renderVendorCostMemo(text, paths, sources), pageGoal } : { text, pageGoal };
-    const projection = hasVendorCostBlock(text) || costs ? renderVendorDecisionCostMemo(text, paths, sources, record.goal) : { text, table: undefined };
+    const render = record.version === 11 ? renderVendorSourceLineMemo : renderVendorDecisionCostMemo;
+    const projection = hasVendorCostBlock(text) || costs ? render(text, paths, sources, record.goal) : { text, table: undefined };
+    if (record.version === 11) assertVendorActionEvidence(projection.text, record.goal, paths, sources, projection.table);
     const lock = this.runtime.events(record.id).find(event => event.type === "vendor_page_repair_projection");
     if (lock && (!projection.table || digest(projection.table) !== lock.sha256)) throw new Error("vendor_cost_page_repair_changed");
     return { ...projection, pageGoal };
@@ -975,8 +1000,8 @@ export class GeneralTaskController {
       await this.checkVendorPage(projection.pageGoal, projection.text);
       return undefined;
     } catch (error) {
-      if (record.version !== 10 || !projection?.table || !(error instanceof Error) || error.message !== "vendor_page_overflow")
-        return vendorRepairFeedback(error);
+      if (record.version < 10 || !projection?.table || !(error instanceof Error) || error.message !== "vendor_page_overflow")
+        return vendorRepairFeedback(error, record.version);
     }
     const table = projection.table;
     // A comparison that overflows on its own cannot be repaired by shortening the introduction.
@@ -985,7 +1010,7 @@ export class GeneralTaskController {
     } catch (error) {
       if (error instanceof Error && error.message === "vendor_page_overflow")
         return "vendor_page_projection_overflow. The protected comparison alone exceeds one page. Remove duplicate or optional detail and use concise source-backed labels. Keep all bids, amounts, selection rules, and material conditions. The desktop will recheck the complete memo.";
-      return vendorRepairFeedback(error);
+      return vendorRepairFeedback(error, record.version);
     }
     if (!this.runtime.events(record.id).some(event => event.type === "vendor_page_repair_projection"))
       this.runtime.append(record.id, { type: "vendor_page_repair_projection", sha256: digest(table) });
@@ -1026,7 +1051,9 @@ export class GeneralTaskController {
     const response = this.checkpoints(record.id).load(stored.files)[0]!.bytes;
     if (!stored.usage || digest(response) !== stored.contentSha256) throw new Error("general_task_vendor_review_unverified");
     const bytes = applyVendorReview(record.goal, source.sources, source.originalText, vendorText(response));
-    if (source.table && vendorText(bytes).split(source.table).length !== 2) throw new Error("general_task_vendor_review_unverified");
+    const reviewed = vendorText(bytes);
+    if (source.table && reviewed.split(source.table).length !== 2) throw new Error("general_task_vendor_review_unverified");
+    if (record.version === 11) assertVendorActionEvidence(reviewed, record.goal, record.inputSnapshot.map(file => file.path), source.sources, source.table);
     const evidence = { sourceManifestSha256: vendorSourceManifest(record.goal, record.inputSnapshot), originalSha256: source.original.sha256,
       approvedPacketSha256: view.packetSha256, reviewResponseSha256: stored.responseSha256, reviewedSha256: digest(bytes),
       reviewUsage: { inputTokens: stored.usage.promptTokens, cachedInputTokens: stored.usage.cachedInputTokens, outputTokens: stored.usage.completionTokens,

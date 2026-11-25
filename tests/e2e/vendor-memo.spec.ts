@@ -17,6 +17,13 @@ const goal = "Compare the two synthetic framing quotes and identify who can plac
 const source = "The Pine quote is 12 tokens. The Oak quote is 19 tokens. Only the director can sign.";
 const original = "Select Pine at 12 tokens. Oak costs 19 tokens. The buyer can sign.\n";
 const corrected = original.replace("The buyer can sign.", "Only the director can sign.");
+const sourceLineGoal = "Compare Pine and Oak prices in a one-page purchasing memo.";
+const sourceLineQuotes = ["## Pine", "Framing fee: USD 14.00.", "", "## Oak", "Framing fee: USD 18.00."].join("\n");
+const sourceLineDraft = ["Recommend Pine at USD 14.00.", "```vendor-costs", JSON.stringify({ currency: "USD", decision: { rules: [] },
+  suppliers: [
+    { name: "Pine", source: "source.txt", headingLine: 1, items: [{ label: "Framing fee", covers: ["framing"], amount: "14.00", line: 2 }] },
+    { name: "Oak", source: "source.txt", headingLine: 4, items: [{ label: "Framing fee", covers: ["framing"], amount: "18.00", line: 5 }] },
+  ] }), "```"].join("\n");
 const scopedEdit = { before: "The buyer can sign.", after: "Only the director can sign.", sourceId: "source-1", sourceQuote: "Only the director can sign." };
 const badEdit = { before: "12 tokens", after: "28 tokens", sourceId: "source-1", sourceQuote: "The Pine quote is 12 tokens." };
 
@@ -24,19 +31,20 @@ test.describe("vendor memo through the normal desktop", () => {
   test.skip(process.env.SOAR_RUN_GENERAL_TASK_E2E !== "true" || process.env.SOAR_GENERAL_TASK_IMAGE_ID !== QUALIFIED_IMAGE,
     "Uses a pinned build with an installed immutable Docker image and loopback responders.");
   test.setTimeout(100_000);
-  for (const scenario of ["local", "reviewed", "declined", "unsafe_edit"] as const) {
+  for (const scenario of ["local", "numbered_quotes", "reviewed", "declined", "unsafe_edit"] as const) {
     test(scenario, async ({}, info) => {
       const root = await realpath(await mkdtemp(path.join(tmpdir(), "soar-vendor-e2e-")));
       const freshSource = path.join(root, "source.txt"), policyFile = path.join(root, "policy.json");
       const local = await generalTaskModelFixture();
       const consultant = await generalTaskConsultantFixture(false, JSON.stringify({ edits: [scenario === "unsafe_edit" ? badEdit : scopedEdit], flags: [] }));
-      const arm = scenario === "local" ? "local" : "reviewed";
+      const numbered = scenario === "numbered_quotes";
+      const arm = scenario === "local" || numbered ? "local" : "reviewed";
       let app: ElectronApplication | undefined, taskId: string | undefined;
       const evidence: Record<string, unknown> = { scenario, publicSyntheticFixture: true, actualProviderUsd: 0, countedStarts: 0 };
       try {
-        await writeFile(freshSource, source, { mode: 0o600 });
+        await writeFile(freshSource, numbered ? sourceLineQuotes : source, { mode: 0o600 });
         await writeFile(policyFile, JSON.stringify({ ownerNames: ["Fixture Blocked Person"], endpointHosts: ["test-endpoint.invalid"], materialRoots: [root] }), { mode: 0o600 });
-        const command = `python3 -c 'from pathlib import Path; import base64; Path("output").mkdir(exist_ok=True); Path("output/vendor-memo.txt").write_bytes(base64.b64decode("${Buffer.from(original).toString("base64")}"))'`;
+        const command = `python3 -c 'from pathlib import Path; import base64; Path("output").mkdir(exist_ok=True); Path("output/vendor-memo.txt").write_bytes(base64.b64decode("${Buffer.from(numbered ? sourceLineDraft : original).toString("base64")}"))'`;
         local.actions.push({ name: "execute", arguments: { command } }, { name: "finish", arguments: { summary: "The purchasing memo is ready." } });
         const env = { ...consultationDesktopEnvironment(root, local.origin, consultant.origin, QUALIFIED_IMAGE), SOAR_E5_SCAN_POLICY_FILE: policyFile };
         app = await electron.launch({ cwd: project, args: [`--user-data-dir=${path.join(root, "browser")}`, project], env });
@@ -50,7 +58,7 @@ test.describe("vendor memo through the normal desktop", () => {
         await page.getByRole("combobox", { name: "Deliverable" }).selectOption("vendor");
         await expect(page.getByRole("combobox", { name: "Memo review" })).toHaveValue("local");
         await page.getByRole("combobox", { name: "Memo review" }).selectOption(arm);
-        await page.getByRole("textbox", { name: "Task goal" }).fill(goal);
+        await page.getByRole("textbox", { name: "Task goal" }).fill(numbered ? sourceLineGoal : goal);
         await button("Choose files").click();
         await expect(page.getByRole("list", { name: "Selected input files" })).toContainText("source.txt");
         await page.getByRole("checkbox", { name: /^I confirm that my task goal/u }).check();
@@ -92,15 +100,23 @@ test.describe("vendor memo through the normal desktop", () => {
           expect(task.canResume).toBe(false);
           await expect(button("Export output/vendor-memo.txt")).toHaveCount(0);
         } else {
-          const delivered = arm === "local" ? original : corrected;
-          const ref = { id: task.id, path: `output/${filename}`, sha256: digest(delivered) };
-          expect(task.artifacts).toEqual([{ path: ref.path, bytes: Buffer.byteLength(delivered), sha256: ref.sha256 }]);
+          const delivered = numbered ? undefined : arm === "local" ? original : corrected;
+          const ref = { id: task.id, path: `output/${filename}`, sha256: delivered === undefined ? task.artifacts[0]!.sha256 : digest(delivered) };
+          expect(task.artifacts).toHaveLength(1);
+          expect(task.artifacts[0]).toMatchObject({ path: ref.path, sha256: ref.sha256 });
           const output = info.outputPath(filename), verdict = info.outputPath("receipt.json");
           const dialogFile = (file: string) => app!.evaluate(({ dialog }, saved) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: saved }); }, file);
           await dialogFile(output);
           await button(`Export ${ref.path}`).click();
           await expect(page.getByText("Artifact exported.", { exact: true })).toBeVisible();
-          expect(await readFile(output, "utf8")).toBe(delivered);
+          const saved = await readFile(output, "utf8");
+          expect(digest(saved)).toBe(ref.sha256);
+          expect(task.artifacts[0]!.bytes).toBe(Buffer.byteLength(saved));
+          if (numbered) {
+            expect(saved).toContain("Recommend Pine at USD 14.00.");
+            expect(saved).toMatch(/Total expense\s+14\.00\s+18\.00/u);
+            expect(saved).not.toContain("vendor-costs");
+          } else expect(saved).toBe(delivered);
           await page.getByRole("combobox", { name: "Verdict by" }).selectOption("proxy_agent");
           await page.getByRole("radio", { name: "Reject", exact: true }).check();
           await page.getByLabel("Participant review and edit minutes").fill("1");
@@ -112,7 +128,7 @@ test.describe("vendor memo through the normal desktop", () => {
           await button("Export verdict receipt").click();
           await expect(page.getByText("Verdict receipt exported.", { exact: true })).toBeVisible();
           const receiptRaw = await readFile(verdict), receipt = JSON.parse(receiptRaw.toString());
-          expect(receipt).toMatchObject({ version: 3, vendorMemo: { originalSha256: digest(original), exportedSha256: ref.sha256,
+          expect(receipt).toMatchObject({ version: 3, vendorMemo: { originalSha256: numbered ? ref.sha256 : digest(original), exportedSha256: ref.sha256,
             approvedPacketSha256: evidence.approvedPacketSha256 ?? null, reviewedSha256: arm === "reviewed" ? ref.sha256 : null, participant: "proxy_agent" } });
           expect(receipt.vendorMemo.reviewResponseSha256).toEqual(arm === "reviewed" ? expect.stringMatching(/^[a-f0-9]{64}$/u) : null);
           evidence.receiptSha256 = digest(receiptRaw);

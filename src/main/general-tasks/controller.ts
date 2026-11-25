@@ -63,6 +63,8 @@ function consultationState(view: ConsultationView, active: boolean): NonNullable
 }
 function vendorHoldReason(error: unknown): string {
   const code = error instanceof Error ? error.message : "";
+  if (code === "general_task_deadline" || code === "consultation_deadline_or_cancelled") return "deadline";
+  if (code === "general_task_configuration_changed") return "configuration_changed";
   if (code.startsWith("vendor_cost_")) return "vendor_cost_held";
   if (code.startsWith("vendor_page_")) return "vendor_page_held";
   return "vendor_review_held";
@@ -1010,7 +1012,10 @@ export class GeneralTaskController {
     if (!generalTaskConsultationFilesFit([...record.inputSnapshot, source.original])) throw new Error("general_task_vendor_review_source_limit");
     const manager = this.consultationManager(record, contextId);
     manager.propose({ question: VENDOR_REVIEW_QUESTION, artifactPaths: [...record.inputSnapshot.map(file => file.path), VENDOR_MEMO_PATH] },
-      record.snapshot, source.messages);
+      record.snapshot, source.table ? {
+        projectedFile: { path: VENDOR_MEMO_PATH, text: source.originalText },
+        messages: files => vendorReviewMessages(record.goal, files.slice(0, -1).map(file => file.text), files.at(-1)!.text),
+      } : source.messages);
     record.status = "paused";
     record.reason = "consultation_pending";
   }
@@ -1032,16 +1037,17 @@ export class GeneralTaskController {
       const output = this.checkpoints(record.id).save([{ path: VENDOR_MEMO_PATH, bytes: final.bytes }])[0]!;
       this.runtime.atomic(() => {
         const latest = this.record(record.id);
-        if (active.cancelRequested || active.abort.signal.aborted || latest.status !== "running" ||
+        if (active.cancelRequested || latest.status !== "running" ||
             this.configurationIdentity(latest) !== record.configurationIdentity || readConsultation(this.runtime, record.id)?.status !== "settled")
           throw new Error("general_task_vendor_review_unverified");
         latest.vendorDelivery = output;
         latest.status = "submitted"; latest.reason = "submitted"; this.save(latest);
       });
-    } catch {
+    } catch (error) {
       const latest = this.record(record.id);
-      latest.status = active.cancelRequested ? "cancelled" : "incomplete";
-      latest.reason = active.cancelRequested ? "cancelled" : "vendor_review_held";
+      const cancelled = active.cancelRequested || latest.status === "cancelled";
+      latest.status = cancelled ? "cancelled" : "incomplete";
+      latest.reason = cancelled ? "cancelled" : vendorHoldReason(error);
       this.save(latest);
     }
   }
@@ -1182,15 +1188,20 @@ export class GeneralTaskController {
           const source = this.vendorOriginal(next);
           if (next.version === 9) await this.checkVendorPage(source.pageGoal, source.originalText);
           this.runtime.atomic(() => {
-            if (active.cancelRequested || active.abort.signal.aborted || this.record(id).status === "cancelled") throw new Error("cancelled");
+            const current = this.record(id);
+            if (active.cancelRequested || current.status === "cancelled") throw new Error("cancelled");
+            if (next.configurationIdentity !== this.configurationIdentity(current)) throw new Error("general_task_configuration_changed");
+            // The session already submitted. A deadline cannot revoke local finalization.
+            // A new review proposal still requires live time and authority in its manager.
             if (next.vendorMemo === "reviewed") this.prepareVendorReview(next, this.contextId(id)!, source);
             else if (next.version === 9) next.vendorDelivery = source.table
               ? this.checkpoints(id).save([{ path: VENDOR_MEMO_PATH, bytes: Buffer.from(source.originalText) }])[0]! : source.original;
             this.save(next);
           });
         } catch (error) {
-          next.status = active.cancelRequested ? "cancelled" : "incomplete";
-          next.reason = active.cancelRequested ? "cancelled" : vendorHoldReason(error);
+          const cancelled = active.cancelRequested || this.record(id).status === "cancelled";
+          next.status = cancelled ? "cancelled" : "incomplete";
+          next.reason = cancelled ? "cancelled" : vendorHoldReason(error);
           this.save(next);
         }
       } else this.save(next);

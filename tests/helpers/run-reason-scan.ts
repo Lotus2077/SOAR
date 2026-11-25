@@ -170,7 +170,12 @@ export function scanRunReasons(): RunReasonSite[] {
   const caught = [...new Set([...walk(caughtFunction.body)].filter(node => node.type === "ReturnStatement" && (node.argument as Node | undefined)?.type === "StringLiteral")
     .map(node => String((node.argument as Node).value)))];
   const controller = "src/main/general-tasks/controller.ts", controllerTree = tree(controller);
-  const controllerComputed = { "next.status": STATUSES, "record.status": STATUSES, "storedRunReason()": ["incomplete"], "caughtRunReason()": [...caught, ...RUNNER_CONTRACT_ERRORS] };
+  const vendorHold = [...walk(controllerTree)].find(n => n.type === "FunctionDeclaration" && (n.id as Node).name === "vendorHoldReason");
+  if (!vendorHold) throw new Error("run_reason_scan_helper: the controller needs vendorHoldReason");
+  const holdCodes = [...walk(vendorHold.body)].filter(n => n.type === "ReturnStatement")
+    .flatMap(n => values(n.argument as Node, controller, constants, {}, new Map()));
+  const controllerComputed = { "next.status": STATUSES, "record.status": STATUSES, "storedRunReason()": ["incomplete"],
+    "caughtRunReason()": [...caught, ...RUNNER_CONTRACT_ERRORS], "vendorHoldReason()": holdCodes };
   const snapshot = [...walk(controllerTree)].filter(node => node.type === "ClassMethod" && (node.key as Node).name === "get").map(node => [node.start!, node.end!] as [number, number]);
   for (const node of walk(controllerTree)) {
     if (node.type !== "AssignmentExpression" || node.operator !== "=" || (node.left as Node).type !== "MemberExpression") continue;

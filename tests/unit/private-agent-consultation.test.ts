@@ -69,6 +69,46 @@ describe("one durable exact-packet consultation", () => {
     const f = fixture(), p = f.propose([]); expect(p.selected).toEqual([]); expect(p.omitted).toHaveLength(2);
     expect(p.packetText).not.toContain("AUTHORED-SYNTHETIC-INPUT"); expect(p.packetText).not.toContain("OMITTED-CONTENT-CANARY");
   });
+  it("sizes and approves a host-rendered memo while binding the complete original checkpoint", async () => {
+    const f = fixture(), path = "output/vendor-memo.txt";
+    const raw = f.checkpoints.save([{ path, bytes: Buffer.from("RAW-WRITER-LEDGER" + " ".repeat(33 * 1024)) }]);
+    const snapshot = [...f.snapshot, ...raw], checkpointSha256 = f.checkpoints.fingerprint(snapshot);
+    f.store.append(f.jobId, { type: "checkpoint", contextId: f.contextId, snapshot, sha256: checkpointSha256 });
+    const request = { question: "Check the rendered memo.", artifactPaths: ["other.txt", "input.txt", path] };
+    const projectedFile = { path, text: "Total expense: USD 15.00." };
+    expect(() => f.manager.propose(request, snapshot)).toThrow("consultation_packet_too_large");
+    expect(() => f.manager.propose({ ...request, projectedFile } as typeof request, snapshot)).toThrow();
+    expect(f.manager.view()).toBeNull();
+
+    const p = f.manager.propose(request, snapshot, { projectedFile, messages: files => [{ role: "user", content: canonical(files) }] });
+    expect(p.checkpointSha256).toBe(checkpointSha256);
+    expect(p.selected).toEqual([f.snapshot[1], f.snapshot[0], { path, bytes: Buffer.byteLength(projectedFile.text), sha256: digest(projectedFile.text) }]);
+    expect(p.packetText).not.toContain("RAW-WRITER-LEDGER");
+    expect(JSON.parse(JSON.parse(JSON.parse(p.packetText).body).messages[0].content)).toEqual([
+      { path: "other.txt", text: "OMITTED-CONTENT-CANARY" }, { path: "input.txt", text: "AUTHORED-SYNTHETIC-INPUT" }, projectedFile,
+    ]);
+    f.approve();
+    await f.manager.resume(signal());
+    expect(f.request).toHaveBeenCalledTimes(1);
+    expect(f.store.dispatches(f.jobId)[0]?.packetSha256).toBe(p.packetSha256);
+  });
+  it("refuses an oversized or unselected host projection and still checks every other selected file", () => {
+    const f = fixture(), path = "output/vendor-memo.txt";
+    const raw = f.checkpoints.save([{ path, bytes: Buffer.from("draft") }, { path: "large.txt", bytes: Buffer.alloc(33 * 1024, 65) },
+      { path: "full.txt", bytes: Buffer.alloc(32 * 1024, 65) }]);
+    const snapshot = [...f.snapshot, ...raw];
+    f.store.append(f.jobId, { type: "checkpoint", contextId: f.contextId, snapshot, sha256: f.checkpoints.fingerprint(snapshot) });
+    const propose = (artifactPaths: string[], text: string) => f.manager.propose({ question: "Check", artifactPaths }, snapshot, {
+      projectedFile: { path, text }, messages: files => [{ role: "user", content: canonical(files) }],
+    });
+    expect(() => propose(["input.txt", path], "界".repeat(11 * 1024))).toThrow("consultation_packet_too_large");
+    expect(() => propose(["large.txt", path], "Short memo.")).toThrow("consultation_packet_too_large");
+    expect(() => propose(["full.txt", "input.txt", path], "A".repeat(32 * 1024))).toThrow("consultation_packet_too_large");
+    expect(() => propose(["input.txt"], "Short memo.")).toThrow("consultation_selection_missing");
+    expect(f.manager.view()).toBeNull();
+    expect(f.store.context(f.contextId).sources).toHaveLength(1);
+    expect(f.request).not.toHaveBeenCalled();
+  });
   it.each(["missing", "duplicate", "invalid_utf8", "oversize"])("rejects %s selection atomically without a partial proposal or context addition", mutation => {
     const f = fixture(); let snapshot = f.snapshot, paths = ["missing.txt"];
     if (mutation === "duplicate") paths = ["input.txt", "input.txt"];

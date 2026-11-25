@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { requiresOnePageVendorMemo } from "./vendor-page";
 import { GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME } from "../../shared/general-task-contracts";
 import { canonical, digest, exactText } from "../private-agent/contracts";
 import type { ConsultantProfile } from "./consultant-config";
@@ -9,17 +10,30 @@ export const VENDOR_REVIEW_QUESTION = "Review this vendor decision memo against 
 export const VENDOR_REVIEW_FEE_LIMIT = 750_000;
 
 function excludesCosts(text: string): boolean {
-  return /\b(?:ignor(?:e|ing)|exclud(?:e|ing)|omit|disregard|without)\s+(?:(?:all|the|their|any)\s+)?(?:cost|pric|fee|budget)|\b(?:qualitative.only|non.financial.only|non.price.only)\b/iu.test(text) ||
-    /\b(?:do not|don't)\s+(?:compare|include|discuss|consider|show)\s+(?:the\s+)?(?:cost|pric|fee|budget)/iu.test(text);
+  // Waiving the financial comparison is different from excluding a specific charge.
+  return /\b(?:ignor(?:e|ing)|exclud(?:e|ing)|omit|disregard|without|do not (?:compare|include|discuss|consider|show)|don't (?:compare|include|discuss|consider|show))\s+(?:(?:all|the|their|any)\s+)?(?:costs?|prices?|pricing)\b(?!\s+(?:of|for|related to))|\b(?:qualitative.only|non.financial.only|non.price.only)\b/iu.test(text);
 }
 
-function requestsCostComparison(goal: string, sources: readonly string[]): boolean {
-  const comparison = /\b(?:compar(?:e|ison|ing)|side.by.side|rank|weigh|bids|quotes|offers|proposals|suppliers|vendors|options|alternatives)\b/iu.test(goal);
-  if (!comparison || excludesCosts(goal)) return false;
-  if (/\b(?:costs?|pric(?:e|es|ing)|expens(?:e|es)|cash|fees?|totals?|invoices?|afford(?:able|ability)|budget|cheap(?:er|est)?)\b|\b(?:least|most|more|less)\s+(?:expensive|costly)/iu.test(goal)) return true;
-  // A request to pick a bid may leave every actual price in the attachments.
-  const awards = /\b(?:award|purchase|choose|select|recommend|which|buy)\b/iu.test(goal);
-  return awards && sources.filter(text => /(?:[$£€]\s*\d|\b(?:USD|CAD|AUD|GBP|EUR)\s*\d|\d\s*(?:dollars|euros|pounds)\b)/iu.test(text)).length >= 2;
+function requestsCostComparison(goal: string, offerSources: readonly string[]): boolean {
+  if (excludesCosts(goal)) return false;
+  const multipleOffers = /\b(?:bids|quotes|offers|proposals|suppliers|vendors|options|alternatives|bidders|competitors)\b/iu.test(goal);
+  const budgetCheck = /\b(?:this|the|one|single|sole)\s+(?:(?:single|sole|supplier|vendor)\s+)?(?:quote|bid|offer|proposal)\s+(?:against|with|to|versus|vs\.?)\s+(?:(?:the|our|my|approved)\s+)*(?:budget|limit|cap)\b/iu.test(goal);
+  if (!multipleOffers && budgetCheck) return false;
+  const compare = /\b(?:compar(?:e|ison|ing)|side.by.side|rank|weigh|award|purchase|choose|select|recommend|which|buy)\b/iu.test(goal);
+  const pricedOffers = offerSources.filter(text => /(?:[$£€]\s*\d|\b(?:USD|CAD|AUD|GBP|EUR)\s*\d|\d\s*(?:dollars|euros|pounds)\b)/iu.test(text)).length;
+  // A single quote against a budget has no second supplier to put in the comparison.
+  if (!multipleOffers && !(compare && pricedOffers >= 2)) return false;
+  const money = /\b(?:costs?|pric(?:e|es|ing)|expens(?:e|es)|cash|fees?|totals?|invoices?|afford(?:able|ability)|budget|cheap(?:er|est)?)\b|\b(?:least|most|more|less)\s+(?:expensive|costly)/iu.test(goal);
+  return money || compare && pricedOffers >= 2;
+}
+
+function overridesPageLimit(goal: string): boolean {
+  if (requiresOnePageVendorMemo(goal)) return true;
+  // These describe the output or waive a limit. A mention of an input page is not a layout decision.
+  const output = goal.replace(/\b(?:one|single|two|three|four|five|\d+)[- ]page\s+(?:quotes?|bids?|attachments?|sources?)\b/giu, "");
+  const multiPage = /\b(?:use|allow|take|fit|within|up to|limit (?:it|the (?:memo|report|summary)) to)\s+(?:up to\s+)?(?:two|three|four|five|[2-9]\d*)\s+pages\b|\b(?:two|three|four|five|[2-9]\d*)[-\s]+page\s+(?:memo|report|summary|deliverable)\b/iu;
+  const waived = /\b(?:no|without (?:a|any)|ignore (?:the|any))\s+(?:(?:one|single|1)[- ]page\s+)?(?:length|page|size)?\s*(?:limit|restriction|requirement)\b|\b(?:not|never|needn't|don't|ignore)[^.!?;\n]{0,60}\b(?:one|single|1)[- ]page\b|\b(?:one|single|1)[- ]page\s+(?:memo|summary|limit|brief|report)\s+(?:is not|isn't)/iu;
+  return multiPage.test(output) || waived.test(output);
 }
 
 /** Only a named buyer brief supplements the explicit goal. A supplier's own layout instructions are not the buyer's request. */
@@ -27,10 +41,9 @@ export function vendorMemoRequirements(goal: string, paths: readonly string[], s
   const buyerBrief = paths.findIndex(path => /^(?:input\/\d{2}-)?(?:(?:buyer|customer|purchasing|purchase|decision)[- _])?brief\.(?:txt|md)$/iu.test(path));
   const brief = buyerBrief < 0 ? "" : sources[buyerBrief];
   const combined = brief && brief.trim() !== goal.trim() ? `${goal}\n${brief}` : goal;
-  // An explicit page instruction in the goal takes precedence over one in the attachment, including a different limit.
-  const pageGoal = /\b(?:pages?|one.pager|length limit)\b|(?:页|頁)/iu.test(goal) ? goal : combined;
-  const costs = requestsCostComparison(goal, sources) || (!excludesCosts(goal) && requestsCostComparison(combined, sources));
-  return { costs, pageGoal };
+  const offers = sources.filter((_, index) => index !== buyerBrief);
+  return { costs: requestsCostComparison(goal, offers) || (!excludesCosts(goal) && requestsCostComparison(combined, offers)),
+    pageGoal: overridesPageLimit(goal) ? goal : combined };
 }
 
 export function vendorReviewerAvailable(profile?: ConsultantProfile): profile is ConsultantProfile {

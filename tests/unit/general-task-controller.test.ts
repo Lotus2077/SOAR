@@ -20,7 +20,8 @@ import { flashNextAdmissionFixture } from "../helpers/flash-next-admission-fixtu
 import { workspaceListing } from "../helpers/workspace-listing";
 import { retainPublicSource } from "../../src/main/private-agent/public-sources";
 import { resolveConsultantProfile } from "../../src/main/general-tasks/consultant-config";
-import { applyVendorReview } from "../../src/main/general-tasks/vendor-memo";
+import { applyVendorReview, vendorMemoRequirements } from "../../src/main/general-tasks/vendor-memo";
+import { requiresOnePageVendorMemo } from "../../src/main/general-tasks/vendor-page";
 import { generalTaskConsultantFixture, consultationDesktopEnvironment } from "../helpers/general-task-consultation-fixture";
 import { PrivateAgentStore } from "../../src/main/private-agent/store";
 import { generalTaskConsultationFilesFit, type GeneralTaskCreateInput } from "../../src/shared/general-task-contracts";
@@ -2251,6 +2252,22 @@ describe("vendor memo final review", () => {
   });
 
   const pricedGoal = "Compare both suppliers' prices on one printed page.";
+  it("distinguishes a single bid against a budget from comparing prices with a fee exclusion", () => {
+    const sources = ["Ballroom price USD 150.", "The approved maximum is USD 200."];
+    const paths = ["input/01-quote.txt", "input/02-policy.txt"];
+    expect(vendorMemoRequirements("Compare this single quote against our budget.", paths, sources).costs).toBe(false);
+    expect(vendorMemoRequirements("Compare both suppliers’ prices excluding fees.", paths, sources).costs).toBe(true);
+    expect(vendorMemoRequirements("Compare both suppliers, ignoring prices.", paths, sources).costs).toBe(false);
+  });
+
+  it("uses the buyer's layout when the explicit goal describes the length of the quotes", () => {
+    const paths = ["input/01-buyer-brief.md", "input/02-offer.txt"];
+    const sources = ["Produce the complete memo on one printed page (A4).", "Our terms occupy two pages."];
+    const request = vendorMemoRequirements("Use the one-page quotes as inputs. See the buyer brief.", paths, sources);
+    expect(requiresOnePageVendorMemo(request.pageGoal)).toBe(true);
+    expect(request.pageGoal).toContain("A4");
+    expect(requiresOnePageVendorMemo(vendorMemoRequirements("Use the one-page quotes to write a two-page memo.", paths, sources).pageGoal)).toBe(false);
+  });
   function costDraft() {
     const suppliers = [
       { name: "Amber", source: "source.csv", items: [{ label: "Room and cleaning", covers: ["room", "cleaning"], amount: "150.00" }] },
@@ -2328,6 +2345,25 @@ describe("vendor memo final review", () => {
     const file = reopened.get(task.id).artifacts[0]!;
     expect(reopened.artifact({ id: task.id, path: file.path, sha256: file.sha256 }).bytes.toString()).toBe(legacy);
     expect(f.executions[0]!.vendorMemoFeedback).toBeUndefined();
+  });
+
+  it.each(["deadline", "owner cancellation"] as const)("handles %s during the final page measurement after durable submission", async stop => {
+    const f = fixture(); f.report = costDraft();
+    const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let submittedBeforeCheck = false;
+      f.options.checkVendorMemoPage = async () => {
+        submittedBeforeCheck = f.executions[0]!.store.events(task.id).some(event => event.type === "session_submitted");
+        await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+        if (stop === "owner cancellation") f.controller.cancel(task.id);
+      };
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      expect(submittedBeforeCheck).toBe(true);
+      expect(f.controller.get(task.id).status).toBe(stop === "deadline" ? "submitted" : "cancelled");
+      expect(f.controller.get(task.id).artifacts).toHaveLength(stop === "deadline" ? 1 : 0);
+    } finally { vi.useRealTimers(); }
   });
 
   it("keeps a qualitative comparison in plain text despite a supplier's cost and page instructions", async () => {
@@ -2419,6 +2455,36 @@ describe("vendor memo final review", () => {
     f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
     expect(checkPage).toHaveBeenCalledWith(pricedGoal, approved);
     expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [] });
+  });
+
+  it("admits the rendered review memo despite a larger unsent writer ledger", async () => {
+    const raw = costDraft().replace('"currency"', ' '.repeat(40 * 1024) + '"currency"');
+    const { f, task, ref, consultant } = await vendorFixture(JSON.stringify({ edits: [], flags: [] }), raw, pricedGoal);
+    const preview = f.controller.previewConsultation(ref);
+    const approved = JSON.parse(JSON.parse(JSON.parse(preview.packet).body).messages[1].content).memo;
+    expect(approved).toContain("Total expense");
+    expect(Buffer.byteLength(approved)).toBeLessThan(32 * 1024);
+    const run = f.executions[0]!;
+    const last = run.store.events(task.id).filter(event => event.type === "checkpoint").at(-1);
+    expect(last?.sha256).toBe(preview.checkpointSha256);
+    expect(last?.snapshot).toContainEqual({ path: "output/vendor-memo.txt", bytes: Buffer.byteLength(raw), sha256: digest(raw) });
+    f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
+    expect(consultant.requests).toHaveLength(1);
+    const file = f.controller.get(task.id).artifacts[0]!;
+    expect(f.controller.artifact({ id: task.id, path: file.path, sha256: file.sha256 }).bytes.toString()).toBe(approved);
+  });
+
+  it("records a true deadline when the writer submitted but there is no time to propose the required review", async () => {
+    const { f, consultant, ref } = await vendorFixture(JSON.stringify({ edits: [], flags: [] }));
+    f.controller.decideConsultation({ ...ref, decision: "decline" });
+    f.report = costDraft();
+    const task = f.controller.create({ goal: pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "reviewed",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    f.options.checkVendorMemoPage = async () => { vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60_000); };
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", reason: "The task reached its time limit.", artifacts: [] });
+    expect(f.controller.get(task.id).consultation).toBeUndefined();
+    expect(consultant.requests).toHaveLength(0);
   });
 
   it("finishes a settled review after a crash without a second send, even after the original approval expires", async () => {

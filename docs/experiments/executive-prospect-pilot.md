@@ -57,6 +57,12 @@ The reader records their decision in a local JSON file.
 
 The operator may reserve up to USD 1.50 for each review and USD 3.00 across these two reviews, within the shared USD 8 per-task and USD 300 program limits. Use the established prepaid rate of USD 0.04 per credit, confirm the day's prices and current ledger, reserve before dispatch and reconcile actual usage after it. Use a distinct supplementary batch for the metered run record. A missing participant, withheld export or failed preflight gives no authority to send substitute material.
 
+### Desktop purchasing comparisons
+
+For a financial comparison, the desktop writer supplies each offer's component charges, the selected source filenames, and the contents of any bundle. The app calculates the displayed expense totals. Deposits and advances appear separately. An unknown required price leaves that supplier's total unknown. A recorded whole-order quote total provides a further check when its basis and wording can be verified.
+
+The normal export is plain text. For a one-page memo the desktop measures the delivered text in Chromium, using portrait US Letter by default or A4 when requested, 0.75-inch margins, and an unscaled 11-point monospace font with 1.25 line spacing. These are the settings for reproducing the checked page. The participant and blind reader still check whether the writer extracted every relevant charge and chose the right action. [Implementation and regression evidence](../build-log/BL-20261125-1643-vendor-cost-table-page-fit.md)
+
 ### Offline purchasing memo
 
 For the two-bid, two-month case with one pending clearance, give two independent readers the four original text files. Have a third reader independently audit the complete packet, including any extra fees, deadlines, award conditions and signing limit. Keep the answer and rubric with the judges. The command uses the third reading to interpret the source language. Unsupported terms or disagreeing readings can leave a case without a memo.

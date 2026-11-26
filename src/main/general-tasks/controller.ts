@@ -432,6 +432,8 @@ export interface GeneralTaskControllerOptions {
   onActivity?: (active: boolean) => void;
   /** Host-only test dependencies. Never accepted through IPC. */
   testing?: { readiness?: (imageId: string) => Promise<void>; runnerFactory?: GeneralSessionOptions["trustedHostRunnerFactory"];
+    /** A paired experiment can exercise the existing v2 writer with the same Heavy HTML inputs and output name. Host-only. */
+    plainHeavyHtml?: true;
     /** Tests only: the research write bound E2 may choose, in place of the shipped DESKTOP_RESEARCH_WRITE_BOUND (requirement B). */
     researchWriteBound?: DesktopResearchWriteBound };
 }
@@ -779,7 +781,7 @@ export class GeneralTaskController {
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
     const version = input.vendorMemo ? 12 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
-      reviewableHtml(task.outputName, selection.files) ? 7 : 2;
+      !this.options.testing?.plainHeavyHtml && reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
     const record: TaskRecord = { version, id, goal: input.goal, outputName: input.outputName, createdAt: now, updatedAt: now, revision: 0, status: "queued", reason: "queued",

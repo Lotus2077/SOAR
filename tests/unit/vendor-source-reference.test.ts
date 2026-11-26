@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderVendorDecisionCostMemo, renderVendorSourceLineMemo } from "../../src/main/general-tasks/vendor-cost-table";
+import { renderVendorDecisionCostMemo, renderVendorSourceLineMemo, vendorLedgerFieldFeedback } from "../../src/main/general-tasks/vendor-cost-table";
 import { vendorSourceReferenceFeedback } from "../../src/main/general-tasks/vendor-source-reference";
 
 const files = ["input/01-offers.txt", "input/02-brief.txt"];
@@ -172,5 +172,113 @@ describe("v12 supplier ownership on the structured route", () => {
     const unrelated = source.replace("Director | purchasing decision", "Director | internal calendar");
     expect(() => renderVendorSourceLineMemo(draft(bad), files, [unrelated, policy], "", 12))
       .toThrow("vendor_cost_source_ref:supplier:suppliers[1].terms[0]:11");
+  });
+});
+
+describe("v13 purchasing source ownership and repair", () => {
+  const lines = [
+    "Buyer brief with offer | Maplecove Tools | quote M-8", "Buyer needs the kits this week.", "",
+    "Maplecove quote for 20:", "Kits: EUR 95.",
+    "Offer | Hillport Supply | quote H-2", "Kits: EUR 105.",
+  ];
+  const data = () => ({
+    currency: "EUR", decision: {rules: [{source: "offers.txt", line: 2}]},
+    suppliers: ["Maplecove Tools", "Hillport Supply"].map((name, i) => ({
+      name, source: "offers.txt", headingLine: i === 0 ? 4 : 6,
+      items: [{label:"Kits",covers:["kits"],amount:i === 0 ? "95" : "105",line:i === 0 ? 5 : 7}],
+    })),
+  });
+  const project = (ledger: unknown, source: string[], version: 12 | 13 = 13) =>
+    renderVendorSourceLineMemo(draft(ledger), files, [source.join("\n"),policy], "", version);
+
+  it("binds a source-anchored short title and a role/name/quote heading, preserving historical ownership", () => {
+    expect(project(data(), lines).table).toContain("105.00 [L7]");
+    expect(() => project(data(), lines, 12)).toThrow("vendor_cost_source_ref:supplier:suppliers[0].headingLine:4");
+    const wrong = data();
+    wrong.suppliers[0].items[0].line = 7;
+    expect(() => project(wrong, lines)).toThrow("vendor_cost_source_ref:supplier:suppliers[0].items[0]:7");
+  });
+
+  it("requires an unambiguous preceding source identity and refuses prose or competitor mentions as headings", () => {
+    for (const [changedLine, replacement] of [
+      [0, "A buyer spoke with Maplecove Tools."],
+      [3, "Maple quote for 20:"],
+      [3, "The comparison favors Maplecove Tools for the order."],
+      [3, "Hillport quote for 20:"],
+      [3, "Maplecove quote for 20 if the director approves:"],
+      [3, "Maplecove or Hillport quote for 20:"],
+    ] as const) {
+      const source = [...lines]; source[changedLine] = replacement;
+      expect(() => project(data(), source)).toThrow("vendor_cost_source_ref:supplier:suppliers[0].headingLine:4");
+    }
+    const ambiguous = data(); ambiguous.suppliers[1].name = "Maplecove Supply";
+    const samePrefix = [...lines];samePrefix[5]="Offer | Maplecove Supply | quote S-2";
+    expect(() => project(ambiguous, samePrefix)).toThrow("vendor_cost_source_ref:supplier:suppliers[0].headingLine:4");
+  });
+
+  it("ends line ownership on an unknown offer, including in a file assigned to just one ledger supplier", () => {
+    const ledger = data(); ledger.suppliers[1].source = "brief.txt";
+    ledger.suppliers[0].items[0].line = 7;
+    const second = ["", "", "", "", "", "Hillport Supply", "Kits: EUR 105."].join("\n");
+    const foreign = [...lines]; foreign[5]="Offer | Unrepresented Bidder | quote Z-12";
+    expect(() => renderVendorSourceLineMemo(draft(ledger),files,[foreign.join("\n"),second],"",13))
+      .toThrow("vendor_cost_source_ref:supplier:suppliers[0].items[0]:7");
+  });
+
+  it("asks for a separately priced mandatory component at its physical line and recognizes complete rows", () => {
+    const source = [...lines];
+    source[4] = "Kits: EUR 95. One ground freight charge EUR 12 per shipment.";
+    source[6] = "Kits: EUR 105. One ground freight charge EUR 10 per shipment.";
+    const message = "vendor_cost_source_ref:omitted_charge:suppliers[0].items[0]:5";
+    expect(() => project(data(), source)).toThrow(message);
+    expect(vendorSourceReferenceFeedback(message)).toContain("Add or correct its expense row");
+    const ledger = data();
+    ledger.suppliers.forEach((supplier,i) => supplier.items.push({label:"ground freight charge", covers:["shipping"], amount:i ? "10" : "12",line:i ? 7 : 5}));
+    expect(project(ledger, source).table).toContain("107.00");
+  });
+
+  it("requires a source-matched positive charge even when the base or an unrelated option names a component", () => {
+    const source = [...lines];
+    source[4] = "Kits: EUR 95. Ground handling fee: EUR 8 per booking. Optional reusable bags are available. Priority handling is optional.";
+    source[6] = "Kits: EUR 105. Handling fee: EUR 8 per booking. Handling is optional for Hillport.";
+    const err = "vendor_cost_source_ref:omitted_charge:suppliers[0].items[0]:5";
+    const bundled = data(); bundled.suppliers.forEach(b => b.items[0].covers.push("handling"));
+    expect(() => project(bundled,source)).toThrow(err);
+    for (const amount of ["included","0","6","9","unknown"]) {
+      const ledger = data();
+      ledger.suppliers.forEach((b,i) => b.items.push({label:i ? "Handling fee" : "Ground handling fee", covers:["handling"], amount, line:i ? 7 : 5}));
+      expect(() => project(ledger,source)).toThrow(err);
+    }
+    const extended = data();
+    source[1] = "Buyer requires two bookings.";
+    extended.suppliers.forEach((b,i) => b.items.push({label:i ? "Handling fee" : "Ground handling fee", covers:["handling"], amount:i ? "0" : "16", line:i ? 7 : 5}));
+    expect(project(extended,source).table).toContain("111.00");
+  });
+
+  it.each([
+    "One optional freight charge EUR 12 per shipment.",
+    "One freight charge EUR 12 per shipment if expedited.",
+    "One freight charge EUR 12 per shipment. Waived for this order.",
+    "One freight charge EUR 12 per shipment.\nWaived for this order.",
+    "One freight charge EUR 12 per shipment. Included in the kit total.",
+    "One freight charge EUR 0 per shipment.",
+  ])("does not add an expense for an optional, waived, included or zero charge: %s", clause => {
+    const source=[...lines];source[4] += " " + clause;
+    const ledger = data();
+    if (clause.includes("\n")) { ledger.suppliers[1].headingLine++; ledger.suppliers[1].items[0].line++; }
+    expect(project(ledger,source).table).toContain("95.00");
+  });
+
+  it("names the first invalid field and withholds arbitrary keys and values in repair feedback", () => {
+    const invalid = data(); invalid.suppliers[0].items[0].covers = ["private supplied value"];
+    const expected = "vendor_cost_ledger_field:value:suppliers[0].items[0].covers[0]";
+    expect(() => project(invalid, lines)).toThrow(expected);
+    expect(vendorLedgerFieldFeedback(expected)).toContain("without spaces");
+    const extra = data();Object.assign(extra.decision.rules[0], {"untrusted key":"untrusted value"});
+    const badKey = "vendor_cost_ledger_field:unknown_keys:decision.rules[0]";
+    expect(() => project(extra,lines)).toThrow(badKey);
+    expect(vendorLedgerFieldFeedback(badKey)).toContain("Remove keys outside");
+    expect(vendorLedgerFieldFeedback("vendor_cost_ledger_field:unknown_keys:decision.private")).toBeUndefined();
+    expect(() => project(invalid,lines,12)).toThrow("vendor_cost_invalid_decision_ledger");
   });
 });

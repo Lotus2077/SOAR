@@ -60,6 +60,22 @@ export const vendorSourceLineInstructions = [
   "Put one fenced vendor-costs JSON block where the desktop should print the decision evidence and cost comparison. Give your concise recommendation and next action outside it.",
   ...vendorCostInstructions.split("\n").slice(1, 4), sourceLineWriterInstructions,
 ].join("\n");
+
+// Zod's schema supplies the field path. Raw keys from the submitted JSON and
+// raw Zod messages must never cross the repair boundary.
+const ledgerPath = /^(?:ledger|currency|decision|suppliers)(?:\[\d{1,2}\]|\.(?:rules|name|source|items|terms|signing|quotedExpenseTotal|headingLine|label|amount|kind|line|endLine|quote|covers)){0,6}$/u;
+
+export function vendorLedgerFieldFeedback(code: string): string | undefined {
+  const match = /^vendor_cost_ledger_field:(unknown_keys|value):([A-Za-z0-9.[\]]+)$/u.exec(code);
+  if (!match || !ledgerPath.test(match[2])) return;
+  const path = match[2];
+  let repair = "Check the required type and fields against the cost-block example.";
+  if (match[1] === "unknown_keys") repair = "Remove keys outside the documented schema at this object. Keep explanations in the memo prose.";
+  else if (/\.covers(?:\[\d+\])?$/u.test(path)) repair = "Use an array of lowercase component identifiers. Each starts with a letter and uses letters, digits, hyphens or underscores, without spaces.";
+  else if (path.endsWith(".amount")) repair = "Supply a decimal string for the extended amount. For item amounts use a documented special value only when it applies.";
+  else if (/\.(?:line|endLine|headingLine)$/u.test(path)) repair = "Supply a 1-based physical source line as an integer.";
+  return `${code}. Fix ${path}. ${repair}`;
+}
 type Ledger = z.infer<typeof ledgerSchema>;
 type Supplier = Ledger["suppliers"][number];
 type Row = { label: string; values: string[] };
@@ -228,17 +244,24 @@ export function renderVendorDecisionCostMemo(draft: string, inputNames: readonly
 }
 
 /** A v11 reference is resolved against the frozen source bytes before projection. */
-export function renderVendorSourceLineMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string, version: 11 | 12 = 11): { text: string; table: string } {
+export function renderVendorSourceLineMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string, version: 11 | 12 | 13 = 11): { text: string; table: string } {
   return projectCostBlock(draft, value => {
     const parsed = referencedLedger.safeParse(value);
-    if (!parsed.success) fail("invalid_decision_ledger");
+    if (!parsed.success) {
+      if (version === 13) {
+        const issue = parsed.error.issues[0];
+        const path = issue.path.map((key, i) => typeof key === "number" ? `[${key}]` : (i ? "." : "") + String(key)).join("") || "ledger";
+        if (ledgerPath.test(path)) fail(`ledger_field:${issue.code === "unrecognized_keys" ? "unknown_keys" : "value"}:${path}`);
+      }
+      fail("invalid_decision_ledger");
+    }
     const data = parsed.data, resolve = (name: string) => selectedSource(name, inputNames);
     // A reference repair cannot reconcile unequal business scopes. Surface that
     // actionable structural error before asking the writer to select citations.
     const scopes = data.suppliers.map(bid => bid.items.filter(row => row.kind !== "deposit")
       .flatMap(row => row.covers.map(key => key.replace(/_/gu, "-"))).sort().join(" "));
     if (scopes.some(scope => scope !== scopes[0])) fail("missing_component");
-    const refs = resolveVendorSourceLines(data.suppliers, data.decision.rules, inputNames, sourceTexts, goal, resolve, labelMatcher, version);
+    const refs = resolveVendorSourceLines(data.suppliers, data.decision.rules, inputNames, sourceTexts, goal, resolve, labelMatcher, version, data.currency);
     const resolved = <T extends { quote?: string }>(ref: T) => {
       if (!ref.quote) fail("source_ref_missing");
       return { ...ref, quote: ref.quote };

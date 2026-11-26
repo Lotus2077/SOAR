@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { explicitQuoteCharge, pricedChargeAccountedFor, chargeExceptions } from "./vendor-itemized-charge";
 
 export const lineFields = {
   line: z.number().int().optional(),
@@ -6,16 +7,16 @@ export const lineFields = {
   quote: z.string().min(1).max(8192).optional(),
 };
 type Selection = { source?: string; line?: number; endLine?: number; quote?: string };
-type Item = Selection & { label: string; amount: string };
+type Item = Selection & { label: string; amount: string; kind?: string };
 type Bid = {
   name: string; source: string; headingLine?: number; items: Item[]; terms: Selection[];
   signing?: Selection; quotedExpenseTotal?: Selection;
 };
 type Source = { index: number; name: string };
 type Resolve = (name: string) => Source;
-type Doc = Source & { lines: string[]; owners: (number | undefined)[]; headings: (number | undefined)[]; shared: number[] };
+type Doc = Source & { lines: string[]; owners: (number | undefined)[]; headings: (number | undefined)[]; unresolved: Set<number>; buyerCovers: Set<number>; shared: number[] };
 type Span = { start: number; end: number; text: string; doc: Doc };
-type Reason = "ambiguous" | "missing" | "range" | "supplier" | "text" | "label" | "source";
+type Reason = "ambiguous" | "missing" | "range" | "supplier" | "text" | "label" | "source" | "omitted_charge";
 type Match = { doc: Doc; line: number };
 
 export const sourceLineWriterInstructions = [
@@ -29,7 +30,7 @@ function fail(reason: Reason, path: string, lines: number[] = []): never {
   throw new Error(`vendor_cost_source_ref:${reason}:${path}:${[...new Set(lines)].slice(0, 6).join(",")}`);
 }
 export function vendorSourceReferenceFeedback(code: string): string | undefined {
-  const match = /^vendor_cost_source_ref:(ambiguous|missing|range|supplier|text|label|source):(decision\.rules\[\d{1,2}\]|suppliers\[\d{1,2}\](?:\.(?:headingLine|signing|quotedExpenseTotal|(?:items|terms)\[\d{1,2}\]))?):((?:\d{1,7}(?:,\d{1,7}){0,5})?)$/u.exec(code);
+  const match = /^vendor_cost_source_ref:(ambiguous|missing|range|supplier|text|label|source|omitted_charge):(decision\.rules\[\d{1,2}\]|suppliers\[\d{1,2}\](?:\.(?:headingLine|signing|quotedExpenseTotal|(?:items|terms)\[\d{1,2}\]))?):((?:\d{1,7}(?:,\d{1,7}){0,5})?)$/u.exec(code);
   if (!match) return;
   const descriptions: Record<Reason, string> = {
     ambiguous: "Several source lines match. Select the correct supplier section and line.",
@@ -38,6 +39,7 @@ export function vendorSourceReferenceFeedback(code: string): string | undefined 
     supplier: "This line is outside the supplier's identified section. Inspect the source heading and choose its own or explicitly shared terms.",
     text: "The quoted excerpt does not occur in the selected source range. Supply the exact line number.",
     label: "The fee label must occur verbatim within its cited charge line, including any negative prefix.",
+    omitted_charge: "This passage separately prices a mandatory charge outside the ledger rows. Add or correct its expense row with the original fee label, amount and line, then reconcile the other bids' coverage.",
     source: "Choose the actual selected input filename, or use $goal for a buyer rule.",
   };
   return `${code}. Fix ${match[2]}. ${descriptions[match[1] as Reason]}${match[3] ? ` Inspect line(s) ${match[3]}.` : ""}`;
@@ -70,43 +72,83 @@ export function vendorTableRow(text: string) {
   return { delimiter, cells, partyColumn };
 }
 
-function ownership(doc: Doc, bids: Bid[], version: 11 | 12): void {
+type Party = { index: number; name: string; raw: string };
+type OfferHeading = { party?: Party; buyerCover?: boolean };
+
+// An abbreviated subheading may continue an identified offer. The supplier list alone
+// cannot establish that a short name in the source belongs to a longer name in a draft.
+function offerHeading(text: string, cells: string[], parties: Party[], preceding?: Party): OfferHeading | undefined {
+  if (text.length > 160) return;
+  if (cells.length >= 2 && text.includes("|")) {
+    const role = words(cells[0]);
+    const buyerCover = /^buyer (?:request|brief) (?:with|and) (?:offer|bid|quote|proposal)$/u.test(role);
+    if (buyerCover || /^(?:offer|bid|quote|proposal|quotation)$/u.test(role)) {
+      const candidates = parties.filter(p => p.name === words(cells[1]));
+      const metadata = cells.length === 2 || cells.length === 3 &&
+        /^(?:quote|bid|offer|ref(?:erence)?)(?:\s+(?:id|no\.?|number))?[\s:#]+[\p{L}\d]+(?:[./-][\p{L}\d]+)*$/iu.test(cells[2]);
+      return { party: metadata && candidates.length === 1 ? candidates[0] : undefined, buyerCover };
+    }
+  }
+  const short = /^(?:#{1,6}\s+)?([\p{L}\d][\p{L}\d &'’.-]{0,80}?)\s+(?:quote|bid|offer|quotation|proposal)(?:\s+for\s+\d+(?:,\d{3})*(?:\s+units?)?)?\s*:?$/iu.exec(text);
+  if (!short) return;
+  const name = words(short[1]);
+  const candidates = parties.filter(p => p.name === name || p.name.startsWith(name + " "));
+  if (candidates.length === 1 && (candidates[0].name === name || preceding === candidates[0])) return { party: candidates[0] };
+  return {};
+}
+
+function ownership(doc: Doc, bids: Bid[], version: 11 | 12 | 13): void {
   let current: number | undefined, section: number | undefined;
   let tableDelimiter: string | undefined, partyColumn = -1;
+  let preceding: Party | undefined;
   const identities = bids.map((bid, index) => ({ index, name: words(bid.name), raw: bid.name }));
   for (const [i, text] of doc.lines.entries()) {
     const normalized = " " + words(text) + " ";
     const named = identities.filter(id => normalized.includes(" " + id.name + " "));
-    let title = named.length === 1 && namedHeading(normalized, named[0].name);
+    let title = named.length === 1 && namedHeading(normalized, named[0].name) ? named[0] : undefined;
     // A CSV or other row-per-bid table can identify the vendor on each row.
     let row = named.filter(id => new RegExp(`^["']?${escaped(id.raw)}["']?\\s*[,|:;\\t]`, "iu").test(text));
     let otherSection = false;
-    if (version === 12) {
+    let cover: Party | undefined;
+    if (version >= 12) {
       const table = vendorTableRow(text);
-      if (table.partyColumn >= 0) {
+      const offer = version === 13 && !(tableDelimiter && table.delimiter === tableDelimiter && table.partyColumn < 0)
+        ? offerHeading(text, table.cells, identities, preceding) : undefined;
+      if (offer) {
+        tableDelimiter = undefined;
+        title = offer.buyerCover ? undefined : offer.party;
+        cover = offer.buyerCover ? offer.party : undefined;
+        // The cover introduces the supplier, but it and the buyer instructions
+        // below it are common terms. Neither is a supplier-specific price list.
+        if (cover) row = [];
+        if (cover) doc.buyerCovers.add(i + 1);
+        otherSection = true;
+        if (!offer.party || offer.buyerCover) doc.unresolved.add(i + 1);
+      } else if (table.partyColumn >= 0) {
         tableDelimiter = table.delimiter;
         partyColumn = table.partyColumn;
         otherSection = true;
       } else if (table.delimiter && table.delimiter === tableDelimiter) {
         row = identities.filter(id => words(table.cells[partyColumn] ?? "") === id.name);
         // Table cells identify only this row, even if they name a single supplier.
-        title = false;
+        title = undefined;
       } else {
         tableDelimiter = undefined;
         // A short "Company | quote ID / validity" title owns following lines, while
         // a row with a monetary amount owns only itself. A later policy title ends that section.
         if (table.delimiter === "|" && table.cells.length === 2 && text.length <= 160 &&
             !/[$£€¥₹]|\b(?:USD|CAD|AUD|GBP|EUR|JPY|INR)\b|[.!?;]$/iu.test(table.cells[1])) {
-          title = named.length === 1 && words(table.cells[0]) === named[0].name;
+          title = named.length === 1 && words(table.cells[0]) === named[0].name ? named[0] : undefined;
           otherSection = !title;
         }
       }
     }
     const explicit = identities.filter(id => doc.shared.includes(id.index) && bids[id.index].headingLine === i + 1);
-    if (explicit.length && (explicit.length !== 1 || !title || named[0].index !== explicit[0].index || text.length > 160))
+    if (explicit.length && (explicit.length !== 1 || title?.index !== explicit[0].index || text.length > 160))
       fail("supplier", `suppliers[${explicit[0].index}].headingLine`, [i + 1]);
-    if (title || otherSection || heading(text, doc.lines[i - 1] ?? "")) {
-      current = title ? named[0].index : undefined;
+    if (title || otherSection || (version < 13 || text) && heading(text, doc.lines[i - 1] ?? "")) {
+      current = title?.index;
+      preceding = cover ?? title;
       section = i + 1;
     }
     doc.owners.push(row.length === 1 ? row[0].index : current);
@@ -140,9 +182,9 @@ function sharedPolicy(doc: Doc, line: number): boolean {
 }
 
 export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputNames: readonly string[], inputs: readonly string[], goal: string,
-  resolve: Resolve, labelMatcher: (label: string) => RegExp, version: 11 | 12 = 11) {
+  resolve: Resolve, labelMatcher: (label: string) => RegExp, version: 11 | 12 | 13 = 11, currency?: string) {
   function doc(source: Source, text: string): Doc {
-    return { ...source, lines: text.split(/\r\n?|\n/u).map(s => s.trim()), owners: [], headings: [], shared: [] };
+    return { ...source, lines: text.split(/\r\n?|\n/u).map(s => s.trim()), owners: [], headings: [], unresolved: new Set(), buyerCovers: new Set(), shared: [] };
   }
   const documents = inputNames.map((name, i) => doc(resolve(name), inputs[i] ?? ""));
   const request = doc({ index: -1, name: "request" }, goal);
@@ -164,16 +206,18 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
     if (bid.headingLine !== undefined && (bid.headingLine < 1 || bid.headingLine > origins[i].lines.length || origins[i].owners[bid.headingLine - 1] !== i))
       fail("supplier", `suppliers[${i}].headingLine`, [bid.headingLine]);
   }
-  function scoped(origin: Doc, line: number, bidder?: number): boolean {
+  function scoped(origin: Doc, line: number, bidder?: number, buyerTerms = false): boolean {
     if (bidder === undefined) return true;
     if (origin.index < 0) return false;
     const owner = origin.owners[line - 1];
     if (owner !== undefined) return owner === bidder;
+    const section = origin.headings[line - 1] ?? 0;
+    if (origin.unresolved.has(section)) return buyerTerms && origin.buyerCovers.has(section);
     if (origin.shared.length === 0) return true;
     if (origin.shared.length === 1) return origin.shared[0] === bidder;
     return sharedPolicy(origin, line);
   }
-  function bind(ref: Selection, origin: Doc, path: string, bidder?: number): Span {
+  function bind(ref: Selection, origin: Doc, path: string, bidder?: number, buyerTerms = false): Span {
     let span: Span;
     if (ref.line !== undefined) {
       span = lineRange(origin, ref.line, ref.endLine ?? ref.line, path);
@@ -182,12 +226,12 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
       if (ref.endLine !== undefined || !ref.quote) fail("missing", path);
       const hits = findSnippet(origin, ref.quote);
       const allowed = hits.filter(h => Array.from({ length: h.end - h.start + 1 }, (_, i) => h.start + i)
-        .every(line => !origin.lines[line - 1] || scoped(origin, line, bidder)));
+        .every(line => !origin.lines[line - 1] || scoped(origin, line, bidder, buyerTerms)));
       if (!allowed.length) fail(hits.length ? "supplier" : "text", path, hits.map(h => h.start));
       if (allowed.length > 1) fail("ambiguous", path, allowed.map(h => h.start));
       span = lineRange(origin, allowed[0].start, allowed[0].end, path);
     }
-    for (let line = span.start; line <= span.end; line++) if (origin.lines[line - 1] && !scoped(origin, line, bidder)) fail("supplier", path, [line]);
+    for (let line = span.start; line <= span.end; line++) if (origin.lines[line - 1] && !scoped(origin, line, bidder, buyerTerms)) fail("supplier", path, [line]);
     ref.quote = span.text;
     return span;
   }
@@ -205,6 +249,7 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
   for (const [i, bid] of bids.entries()) {
     const origin = origins[i], parent = `suppliers[${i}]`;
     itemRefs[i] = [];
+    const spans: Span[] = [];
     for (const [j, item] of bid.items.entries()) {
       const path = `${parent}.items[${j}]`, file = item.source ? lookup(item.source, path) : origin;
       if (file.index < 0) fail("source", path);
@@ -226,11 +271,38 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
         if (match.doc !== file) item.source = inputNames[match.doc.index];
       }
       if (!pattern.test(span.text)) fail("label", path, [span.start]);
+      spans.push(span);
       if (absent && new Set(span.doc.owners.slice(span.start - 1, span.end)).size > 1)
         fail("supplier", path, [span.start, span.end]);
       if (absent && !scoped(span.doc, span.start, i)) borrowed.add(item);
       const owner = span.doc.owners[span.start - 1];
       itemRefs[i][j] = `L${span.start}${span.end === span.start ? "" : "-" + span.end}${owner === undefined || owner === i ? "" : " (" + String.fromCharCode(65 + owner) + " category)"}`;
+    }
+    if (version === 13 && currency) {
+      let exceptions: Set<string> | undefined;
+      const examined = new Set<string>();
+      for (const [j, span] of spans.entries()) {
+        if (borrowed.has(bid.items[j])) continue;
+        for (let line = span.start; line <= span.end; line++) {
+          const key = span.doc.index + ":" + line;
+          if (examined.has(key)) continue;
+          examined.add(key);
+          for (const clause of span.doc.lines[line - 1].split(/;|(?<=[.!?])\s+/u)) {
+            const charge = explicitQuoteCharge(clause);
+            if (!charge) continue;
+            const rows = bid.items.filter((_, k) => spans[k].doc === span.doc && spans[k].start <= line && spans[k].end >= line);
+            if (pricedChargeAccountedFor(charge, rows, currency)) continue;
+            exceptions ??= chargeExceptions([goal, ...documents.map(d => d.lines.map((line, n) =>
+              scoped(d, n + 1, i, true) ? line : "").join("\n"))], clause => {
+              const normalized = " " + words(clause) + " ";
+              const named = bids.filter(p => normalized.includes(" " + words(p.name) + " "));
+              return named.length > 0 && !named.includes(bid);
+            });
+            if (!exceptions.has(charge.kind) && !exceptions.has(charge.description) && !exceptions.has("all"))
+              fail("omitted_charge", parent + ".items[" + j + "]", [line]);
+          }
+        }
+      }
     }
     for (const [field, ref] of [
       ...bid.terms.map((ref, j) => [`terms[${j}]`, ref] as const), ["signing", bid.signing] as const,
@@ -238,7 +310,7 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
     ]) {
       if (!ref) continue;
       const path = `${parent}.${field}`;
-      remember(bind(ref, ref.source ? lookup(ref.source, path) : origin, path, i));
+      remember(bind(ref, ref.source ? lookup(ref.source, path) : origin, path, i, field.startsWith("terms[")));
     }
   }
   return { itemRefs, borrowed, cited, documents, request };

@@ -37,7 +37,7 @@ import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, GENERAL_TASK_BUDGETS
 import { CLAIMS_LEDGER_CHECK_ID, CLAIMS_LEDGER_PATH, claimsInstructions, claimsLedgerCheck, isEntailmentDispatch } from "../private-agent/claims";
 import { INDEXED_SUBMISSION_REVIEW, reviewableHtml, SUBMISSION_REVIEW, WRITER_REVIEW_INSTRUCTIONS } from "../private-agent/submission-review";
 import { VENDOR_MEMO_NAME, VENDOR_MEMO_PATH, VENDOR_REVIEW_QUESTION, VENDOR_REVIEW_FEE_LIMIT, applyVendorReview, vendorMemoRequirements, vendorMemoRequirementsV12, vendorReviewMessages, vendorReviewerAvailable, vendorSourceManifest, vendorText } from "./vendor-memo";
-import { hasVendorCostBlock, renderVendorCostMemo, renderVendorDecisionCostMemo, renderVendorSourceLineMemo, vendorCostInstructions, vendorDecisionCostInstructions, vendorSourceLineInstructions } from "./vendor-cost-table";
+import { hasVendorCostBlock, renderVendorCostMemo, renderVendorDecisionCostMemo, renderVendorSourceLineMemo, vendorCostInstructions, vendorDecisionCostInstructions, vendorLedgerFieldFeedback, vendorSourceLineInstructions } from "./vendor-cost-table";
 import { vendorSourceReferenceFeedback } from "./vendor-source-reference";
 import { assertVendorDecisionGuidance, vendorDecisionGuidance, vendorDecisionGuidanceFeedback } from "./vendor-decision-guidance";
 import { assertVendorActionEvidence, vendorActionFeedback, vendorActionInstructions } from "./vendor-action";
@@ -91,6 +91,7 @@ function vendorWritingInstructions(version: TaskRecord["version"], goal: string,
         'Complete example for two suppliers sharing one file (replace names, line numbers and amounts with the actual evidence):\n```vendor-costs\n{"currency":"USD","decision":{"rules":[]},"suppliers":[{"name":"Harbor","source":"offers.txt","headingLine":1,"items":[{"label":"Hire fee","covers":["hire"],"amount":"36.00","line":2}]},{"name":"Field","source":"offers.txt","headingLine":4,"items":[{"label":"Hire fee","covers":["hire"],"amount":"42.00","line":5}]}]}\n```',
         'Include every bid, using its exact fee labels and original filename. Each charge has its source line, the extended amount as a decimal string, and any components it covers. Each supplier covers the same components once. Use one row for a bundle. Use "included", "not_applicable" or "unknown" only when applicable. A refundable deposit or credited advance uses "kind":"deposit".',
         'Cite deciding buyer rules as {"source":"$goal","line":2} or use the named brief. Where the source provides them, include supplier "terms":[{"line":4}], "signing":{"line":7} or a separately quoted full expense "quotedExpenseTotal":{"amount":"185.00","line":8}. Use endLine for consecutive lines, and source when a field comes from a different file.',
+        ...(version >= 13 ? ["Use a supplier’s full name from its source. A short quote heading can continue that supplier's own identified offer. Component keys contain lowercase letters, digits, hyphens or underscores. Keep separate priced charges even if the source puts several on one line."] : []),
       ].join("\n") : "Write the qualitative decision in ordinary prose, using the buyer’s requested scope.",
       vendorActionInstructions,
       vendorDecisionGuidance(goal, paths, sources),
@@ -118,6 +119,10 @@ function vendorWritingInstructions(version: TaskRecord["version"], goal: string,
 
 function vendorRepairFeedback(error: unknown, version: TaskRecord["version"]): string {
   const code = error instanceof Error ? error.message : "";
+  if (version >= 13) {
+    const detail = vendorLedgerFieldFeedback(code);
+    if (detail) return detail;
+  }
   if (version >= 12) {
     const detail = vendorDecisionGuidanceFeedback(code);
     if (detail) return detail;
@@ -388,7 +393,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
   startedAt: number | null; checks: { id: string; passed: boolean }[];
@@ -507,7 +512,7 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
         record.version === 3 && (record.routing !== "ask_before_consulting" || !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "")) ||
         record.version !== 3 && (record.routing !== undefined || record.vendorMemo !== "reviewed" && record.consultantIdentity !== undefined) ||
@@ -780,7 +785,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.vendorMemo ? 12 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       !this.options.testing?.plainHeavyHtml && reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
@@ -1014,7 +1019,8 @@ export class GeneralTaskController {
     const { costs, pageGoal } = vendorRequirementsFor(record.version)(record.goal, paths, sources);
     if (record.version === 9) return hasVendorCostBlock(text) || costs ? { ...renderVendorCostMemo(text, paths, sources), pageGoal } : { text, pageGoal };
     const render = record.version >= 11 ? renderVendorSourceLineMemo : renderVendorDecisionCostMemo;
-    const projection = hasVendorCostBlock(text) || costs ? render(text, paths, sources, record.goal, record.version >= 12 ? 12 : 11) : { text, table: undefined };
+    const sourceVersion = record.version === 12 || record.version === 13 ? record.version : 11;
+    const projection = hasVendorCostBlock(text) || costs ? render(text, paths, sources, record.goal, sourceVersion) : { text, table: undefined };
     if (record.version >= 11) assertVendorActionEvidence(projection.text, record.goal, paths, sources, projection.table);
     if (record.version >= 12) assertVendorDecisionGuidance(projection.text, record.goal, paths, sources, projection.table);
     const lock = this.runtime.events(record.id).find(event => event.type === "vendor_page_repair_projection");

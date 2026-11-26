@@ -2443,6 +2443,9 @@ describe("vendor memo final review", () => {
     { version: 11, phase: "1ac8db86251f1215b083848f192ee8a169782949ea739f0dff5230634693468b",
       config: "534d00fb240f0d73b1d0d729b9c0916e62502fe2f51aff5159bbeb2b1b30d345", attestation: "2ef4599a5c0c513a3b90f6d694ff725f72da9bb6bc2731bcb1d1d3de79b97740",
       sha256: "a95cbabfb1d2335cb3922b13bffab5ee477688c9808f090a00ecd16be6cb9951", bytes: 444 },
+    { version: 12, phase: "50ed3fae4bcc4c2ddff4df124d880c72591fdb6d569c0c56af45d58902cceaaf",
+      config: "893f9dcba790883072bf7ee7289170b80380ef27f6e9881fa1c2f834660e7720", attestation: "76e978e165b2a41f83d1c234b3c9e45748214283f53c8d12f561a1bb55a234b6",
+      sha256: "a95cbabfb1d2335cb3922b13bffab5ee477688c9808f090a00ecd16be6cb9951", bytes: 444 },
   ])("replays persisted purchasing version $version with its exact original export and receipt", async frozen => {
     const older = frozen.version === 9;
     const f = older ? fixture() : costFixture(frozen.version === 10 ? legacyPriceSource : priceSource);
@@ -2451,7 +2454,7 @@ describe("vendor memo final review", () => {
     const task = f.controller.create({ goal: older ? legacyPricedGoal : pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
       publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
     const original = JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(task.id) as { value: string }).value);
-    expect(original.version).toBe(12);
+    expect(original.version).toBe(13);
     // Captured independently on each original host with the same selected files and pinned runtime.
     const legacy = { ...original, version: frozen.version, phaseIdentity: frozen.phase,
       configurationIdentity: frozen.config, attestationIdentity: frozen.attestation };

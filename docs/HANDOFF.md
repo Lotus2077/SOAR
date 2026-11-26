@@ -1,6 +1,6 @@
 # SOAR handoff
 
-## Start here (E5 and local–cloud work updated 2026-11-25 UTC)
+## Start here (E5 and local–cloud work updated 2026-11-26 UTC)
 
 This section is the entrypoint for the next session. It replaces every earlier "next step" in
 this file; the rest of the file is the September 2026 record. "The session" is the coordinating
@@ -19,6 +19,7 @@ sets the order for sourcing new proxy jobs.
 - **The order.** The owner approved local research in the desktop before the paid experiments
   E3 and E4 (BL-20261118-0418, #155).
 - **The state.** E2 and E6 are done and recorded.
+  - **General harness reliability.** Document review discarded an accepted repair on a tie, the shipping workflow delivered a partially applied correction, and the staffing extractor withheld three answerable notes. Research and direct writer trials supply counterexamples. A proposed cross-workflow comparison holds the writer and inputs fixed and measures what each workflow adds or loses. The v12 purchasing changes passed historical controls and scripted desktop checks. Fresh buyer acceptance is still open. [Harness diagnosis and comparison](build-log/BL-20261126-0029-cross-workflow-harness-diagnosis.md) · [Purchasing controls](build-log/BL-20261126-0028-purchasing-route-stability.md)
   - **Hold the local purchasing build outside the weekly cohort.** Build `478b16f` fixed the two historical examples. All three fresh tasks delivered one-page memos and one earned both acceptances. The rejected memos overstated a fallback window or skipped a cheaper fallback. All three combined their offers in one attachment and took the ordinary-prose path. Address financial-comparison routing for shared attachments and verify derived timing and fallback order before nominating another build. [Fresh decision](build-log/BL-20261125-2328-purchasing-reference-batch.md) · [Previous batch](build-log/BL-20261125-2025-vendor-batch-decision.md) · [Qualification card](experiments/vendor-decision-qualification.md)
   - **E5 decision for the stock desktop.** The first five proxy jobs yielded zero qualifying acceptances against three required. The two weekly cohorts each finished at 0/8 against six required. Across the 16 starts, nine exports were rejected for material errors, one was accepted below the Heavy floor and six starts were void. Fixing delivery alone could not have made either week pass. The owner supplied no jobs in these cohorts, so their own acceptance is still unmeasured. The proxy decision is fixed. December 5 UTC is the earliest formal closing entry under O5. [Decision and evidence](build-log/BL-20261124-1640-e5-stock-decision.md)
   - **Executive pilot accepts proxy participants.** The owner gives each eligible proxy the same participant credit as a person. For each fresh task, freeze its answer and criteria before testing SOAR. Keep the sourcing verdict, independent grade and actual use separately attributed. [Participant guide](pilots/executive-workflows/START-HERE.md) · [Operator card](experiments/executive-prospect-pilot.md)

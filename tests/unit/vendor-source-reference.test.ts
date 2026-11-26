@@ -137,3 +137,40 @@ describe("v11 purchasing source lines", () => {
       .toThrow("vendor_cost_quoted_total_scope");
   });
 });
+
+describe("v12 supplier ownership on the structured route", () => {
+  const quoted = offers.replace("Acme Co.\n", "Acme Co. | quote revision X-14\n")
+    .replace("Beacon Ltd.\n", "Beacon Ltd. | December rate card\n");
+
+  it("attributes lines after annotated supplier headings and retains v11 replay behavior", () => {
+    expect(() => render(fixture(), quoted)).toThrow("vendor_cost_source_ref:supplier:suppliers[0].headingLine:1");
+    const result = renderVendorSourceLineMemo(draft(fixture()), files, [quoted, policy], "", 12);
+    expect(result.table).toContain("95.00 [L2]");
+    expect(result.table).toContain("105.00 [L5]");
+    const bad = fixture();
+    bad.suppliers[0].items[0].line = 5;
+    expect(() => renderVendorSourceLineMemo(draft(bad), files, [quoted, policy], "", 12))
+      .toThrow("vendor_cost_source_ref:supplier:suppliers[0].items[0]:5");
+  });
+
+  it("binds a markdown table to its supplier column and does not borrow a competitor's row", () => {
+    const table = "| Charge | Supplier | Cost |\n|---|---|---|\n| Setup | Acme Co. | EUR 95 |\n| Setup | Beacon Ltd. | EUR 105 |";
+    const data = fixture();
+    const flat = { ...data, suppliers: data.suppliers.map((bid, i) => ({
+      name: bid.name, source: bid.source, items: bid.items.map(item => ({...item, line: i + 3})), terms: [],
+    })) };
+    expect(renderVendorSourceLineMemo(draft(flat), files, [table, policy], "", 12).table).toContain("105.00 [L4]");
+    flat.suppliers[0].items[0].line = 4;
+    expect(() => renderVendorSourceLineMemo(draft(flat), files, [table, policy], "", 12))
+      .toThrow("vendor_cost_source_ref:supplier:suppliers[0].items[0]:4");
+  });
+
+  it("ends supplier attribution at a different non-offer heading", () => {
+    const source = quoted + "\nDirector | purchasing decision\nCall the office on Tuesday.";
+    const bad = fixture();
+    bad.suppliers[1].terms = [{line:11}];
+    const unrelated = source.replace("Director | purchasing decision", "Director | internal calendar");
+    expect(() => renderVendorSourceLineMemo(draft(bad), files, [unrelated, policy], "", 12))
+      .toThrow("vendor_cost_source_ref:supplier:suppliers[1].terms[0]:11");
+  });
+});

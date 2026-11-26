@@ -2335,6 +2335,24 @@ describe("vendor memo final review", () => {
       version: 3, vendorMemo: { originalSha256: file.sha256, exportedSha256: file.sha256 } });
   });
 
+  it("requires a source-bound comparison for a purchasing decision with all offers in one attachment", async () => {
+    const f = costFixture();
+    const goal = "Which supplier should we choose for the room?";
+    expect(vendorMemoRequirements(goal, [f.input], [priceSource]).costs).toBe(false); // V11 bypassed projection.
+    const unbound = "Choose Birch. Its total is USD 143.75.";
+    f.report = unbound;
+    const task = f.controller.create({ goal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
+      publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const writer = f.executions[0]!;
+    expect(writer.contract.goal).toContain("```vendor-costs");
+    expect(await writer.vendorMemoFeedback!(Buffer.from(unbound))).toContain("vendor_cost_");
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [] });
+    // No price or additional bid was supplied during the repair.
+    const revised = costDraft().replace(JSON.stringify([{ source: "$goal", quote: expenseRule }]), "[]");
+    expect(await writer.vendorMemoFeedback!(Buffer.from(revised))).toBeUndefined();
+  });
+
   it.each([true, false])("preserves the verified decision projection through a page repair (same projection: %s)", async same => {
     const f = costFixture();
     f.options.checkVendorMemoPage = async (_goal, text) => {
@@ -2422,15 +2440,18 @@ describe("vendor memo final review", () => {
     { version: 10, phase: "e3a1eef6525bd09984bb15ea042d756da47321f4ecdb71e60dea5a87c7c8354e",
       config: "04c32ddb79dbd56fba8976e25b19e007d506daa1a6b0096c0aae5d9f42cb15a0", attestation: "42e71b5e5163eb7e77c9cb4cfa2d5834dfee556967388e29f70b96cad95c67f0",
       sha256: "1948eccbdff64a77bb32c50c2a188facfe5e757ef9d56bb0552febb625420e27", bytes: 391 },
+    { version: 11, phase: "1ac8db86251f1215b083848f192ee8a169782949ea739f0dff5230634693468b",
+      config: "534d00fb240f0d73b1d0d729b9c0916e62502fe2f51aff5159bbeb2b1b30d345", attestation: "2ef4599a5c0c513a3b90f6d694ff725f72da9bb6bc2731bcb1d1d3de79b97740",
+      sha256: "a95cbabfb1d2335cb3922b13bffab5ee477688c9808f090a00ecd16be6cb9951", bytes: 444 },
   ])("replays persisted purchasing version $version with its exact original export and receipt", async frozen => {
     const older = frozen.version === 9;
-    const f = older ? fixture() : costFixture(legacyPriceSource);
+    const f = older ? fixture() : costFixture(frozen.version === 10 ? legacyPriceSource : priceSource);
     f.options.checkVendorMemoPage = async () => {};
-    f.report = older ? legacyCostDraft() : costDraft("$goal", true);
+    f.report = older ? legacyCostDraft() : costDraft("$goal", frozen.version === 10);
     const task = f.controller.create({ goal: older ? legacyPricedGoal : pricedGoal, outputName: "vendor-memo.txt", profile: "heavy", vendorMemo: "local",
       publicOrSynthetic: true, inputSelectionId: f.controller.selectInputs([f.input]).id });
     const original = JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(task.id) as { value: string }).value);
-    expect(original.version).toBe(11);
+    expect(original.version).toBe(12);
     // Captured independently on each original host with the same selected files and pinned runtime.
     const legacy = { ...original, version: frozen.version, phaseIdentity: frozen.phase,
       configurationIdentity: frozen.config, attestationIdentity: frozen.attestation };
@@ -2631,6 +2652,27 @@ describe("vendor memo final review", () => {
     f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
     expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [], canResume: false,
       reason: expect.stringContaining("fallback instruction") });
+  });
+
+  it("rechecks the buyer's timing after a review copies a conflicting supplier statement", async () => {
+    const goal = "Write a short memo on the two cutoffs.";
+    const original = "The call takes 3 hours.";
+    const wrong = "The later deadline is 3 hours after the other bid's cutoff.";
+    const source = [
+      "Respond by noon UTC on 19 March 2026.",
+      "Confirm by 2 pm UTC on 19 March 2026.",
+      wrong,
+    ].join("\n");
+    const advice = JSON.stringify({ edits: [{ before: original, after: wrong, sourceQuote: wrong, sourceId: "source-1" }], flags: [] });
+    expect(applyVendorReview(goal, [source], original, advice).toString()).toBe(wrong);
+    const { f, task, ref } = await vendorFixture(advice, original, goal, source);
+    const check = f.executions[0]!.vendorMemoFeedback!;
+    expect(await check(Buffer.from(wrong))).toContain("vendor_decision_deadline_interval");
+    expect(await check(Buffer.from(wrong.replace("3 hours", "2 hours")))).toBeUndefined();
+    f.controller.previewConsultation(ref);
+    f.controller.decideConsultation({ ...ref, decision: "approve" }); await f.controller.wait(task.id);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", artifacts: [], canResume: false,
+      reason: expect.stringContaining("decision guidance") });
   });
 
   it("admits the rendered review memo despite a larger unsent writer ledger", async () => {

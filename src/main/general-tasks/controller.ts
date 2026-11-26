@@ -36,9 +36,10 @@ import { EXECUTION_PROGRESS_STOP, readExecutionProgressStop, hasUnresolvedExecut
 import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, GENERAL_TASK_BUDGETS, type CoordinatorProfileName } from "../private-agent/profiles";
 import { CLAIMS_LEDGER_CHECK_ID, CLAIMS_LEDGER_PATH, claimsInstructions, claimsLedgerCheck, isEntailmentDispatch } from "../private-agent/claims";
 import { INDEXED_SUBMISSION_REVIEW, reviewableHtml, SUBMISSION_REVIEW, WRITER_REVIEW_INSTRUCTIONS } from "../private-agent/submission-review";
-import { VENDOR_MEMO_NAME, VENDOR_MEMO_PATH, VENDOR_REVIEW_QUESTION, VENDOR_REVIEW_FEE_LIMIT, applyVendorReview, vendorMemoRequirements, vendorReviewMessages, vendorReviewerAvailable, vendorSourceManifest, vendorText } from "./vendor-memo";
+import { VENDOR_MEMO_NAME, VENDOR_MEMO_PATH, VENDOR_REVIEW_QUESTION, VENDOR_REVIEW_FEE_LIMIT, applyVendorReview, vendorMemoRequirements, vendorMemoRequirementsV12, vendorReviewMessages, vendorReviewerAvailable, vendorSourceManifest, vendorText } from "./vendor-memo";
 import { hasVendorCostBlock, renderVendorCostMemo, renderVendorDecisionCostMemo, renderVendorSourceLineMemo, vendorCostInstructions, vendorDecisionCostInstructions, vendorSourceLineInstructions } from "./vendor-cost-table";
 import { vendorSourceReferenceFeedback } from "./vendor-source-reference";
+import { assertVendorDecisionGuidance, vendorDecisionGuidance, vendorDecisionGuidanceFeedback } from "./vendor-decision-guidance";
 import { assertVendorActionEvidence, vendorActionFeedback, vendorActionInstructions } from "./vendor-action";
 import { assertVendorMemoPageFits, requiresOnePageVendorMemo, vendorPageInstructions } from "./vendor-page";
 import { scanVendorMaterial } from "./vendor-privacy";
@@ -68,13 +69,34 @@ function vendorHoldReason(error: unknown): string {
   if (code === "general_task_deadline" || code === "consultation_deadline_or_cancelled") return "deadline";
   if (code === "general_task_configuration_changed") return "configuration_changed";
   if (code.startsWith("vendor_cost_source_ref:")) return "vendor_source_reference_held";
+  if (code.startsWith("vendor_decision_")) return "vendor_decision_held";
   if (code.startsWith("vendor_cost_action_")) return "vendor_action_held";
   if (code.startsWith("vendor_cost_")) return "vendor_cost_held";
   if (code.startsWith("vendor_page_")) return "vendor_page_held";
   return "vendor_review_held";
 }
 
-function vendorWritingInstructions(version: TaskRecord["version"], request: ReturnType<typeof vendorMemoRequirements>): string {
+// V8–11 writer contracts and subsequent export reconstruction must use their original routing.
+function vendorRequirementsFor(version: TaskRecord["version"]) {
+  return version >= 12 ? vendorMemoRequirementsV12 : vendorMemoRequirements;
+}
+
+function vendorWritingInstructions(version: TaskRecord["version"], goal: string, paths: string[], sources: string[]): string {
+  const request = vendorRequirementsFor(version)(goal, paths, sources);
+  if (version >= 12) {
+    return [
+      request.costs ? [
+        'Read the selected files with their physical line numbers: for f in input/*; do echo "$f"; nl -ba -w1 -- "$f"; done. Count blank lines. The first line of the original buyer request is line 1 of $goal.',
+        "Give the recommendation and actionable conditions in brief prose. At the point where the comparison belongs, write one fenced vendor-costs JSON block. The desktop will render it and total the rows.",
+        'Complete example for two suppliers sharing one file (replace names, line numbers and amounts with the actual evidence):\n```vendor-costs\n{"currency":"USD","decision":{"rules":[]},"suppliers":[{"name":"Harbor","source":"offers.txt","headingLine":1,"items":[{"label":"Hire fee","covers":["hire"],"amount":"36.00","line":2}]},{"name":"Field","source":"offers.txt","headingLine":4,"items":[{"label":"Hire fee","covers":["hire"],"amount":"42.00","line":5}]}]}\n```',
+        'Include every bid, using its exact fee labels and original filename. Each charge has its source line, the extended amount as a decimal string, and any components it covers. Each supplier covers the same components once. Use one row for a bundle. Use "included", "not_applicable" or "unknown" only when applicable. A refundable deposit or credited advance uses "kind":"deposit".',
+        'Cite deciding buyer rules as {"source":"$goal","line":2} or use the named brief. Where the source provides them, include supplier "terms":[{"line":4}], "signing":{"line":7} or a separately quoted full expense "quotedExpenseTotal":{"amount":"185.00","line":8}. Use endLine for consecutive lines, and source when a field comes from a different file.',
+      ].join("\n") : "Write the qualitative decision in ordinary prose, using the buyer’s requested scope.",
+      vendorActionInstructions,
+      vendorDecisionGuidance(goal, paths, sources),
+      vendorPageInstructions(request.pageGoal),
+    ].filter(Boolean).join("\n");
+  }
   if (version === 11) {
     return [
       request.costs ? vendorSourceLineInstructions : "Write the qualitative decision in ordinary prose, using the buyer’s requested scope.",
@@ -96,7 +118,11 @@ function vendorWritingInstructions(version: TaskRecord["version"], request: Retu
 
 function vendorRepairFeedback(error: unknown, version: TaskRecord["version"]): string {
   const code = error instanceof Error ? error.message : "";
-  if (version === 11) {
+  if (version >= 12) {
+    const detail = vendorDecisionGuidanceFeedback(code);
+    if (detail) return detail;
+  }
+  if (version >= 11) {
     const detail = vendorSourceReferenceFeedback(code) ?? vendorActionFeedback(code);
     if (detail) return detail;
   }
@@ -110,6 +136,7 @@ function vendorRepairFeedback(error: unknown, version: TaskRecord["version"]): s
 
 const fixedReasons: Record<string, string> = {
   vendor_source_reference_held: "The purchasing memo was withheld because the desktop could not match a financial entry to the supplier's source.",
+  vendor_decision_held: "The purchasing memo was withheld because its decision guidance could not be verified against the buyer’s terms.",
   vendor_action_held: "The purchasing memo was withheld because its fallback instruction could not be verified against the buyer's terms.",
   vendor_cost_held: "The purchasing memo was withheld because its cost breakdown could not be reconciled.",
   vendor_page_held: "The purchasing memo was withheld because its requested page layout could not be verified.",
@@ -361,7 +388,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
   startedAt: number | null; checks: { id: string; passed: boolean }[];
@@ -478,7 +505,7 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
         record.version === 3 && (record.routing !== "ask_before_consulting" || !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "")) ||
         record.version !== 3 && (record.routing !== undefined || record.vendorMemo !== "reviewed" && record.consultantIdentity !== undefined) ||
@@ -662,8 +689,7 @@ export class GeneralTaskController {
     const reviewInstructions = reviewVersion ? `\n${WRITER_REVIEW_INSTRUCTIONS}\n${capacityReportGuidance}` : "";
     const vendorWriter = record.version >= 9;
     const structureCheck = vendorWriter ? VENDOR_MEMO_RELEASE_CHECK : "desktop_artifact_structure";
-    const vendorRequest = vendorWriter ? vendorMemoRequirements(record.goal, files.map(file => file.path), files.map(file => vendorText(file.bytes))) : undefined;
-    const vendorInstructions = vendorRequest ? vendorWritingInstructions(record.version, vendorRequest) : "";
+    const vendorInstructions = vendorWriter ? vendorWritingInstructions(record.version, record.goal, files.map(file => file.path), files.map(file => vendorText(file.bytes))) : "";
     const phase: SessionPhase = { contract: { version: 1, goal: `${record.goal}\nPreserve every provided input file byte-for-byte. Write the required deliverable to ${JSON.stringify(target)}.${publicInstructions}${ledger?.instructions ?? ""}${reviewInstructions}${vendorWriter ? "\n" + vendorInstructions : ""}`,
       ...(reviewVersion ? { submissionReview: { version: reviewVersion, task: record.goal } } : {}),
       requiredArtifacts: [{ path: target, description: "The user's requested deliverable." }, ...(ledger ? [{ path: CLAIMS_LEDGER_PATH, description: "Claims ledger: one verbatim source quote per material claim." }] : [])],
@@ -752,7 +778,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.vendorMemo ? 11 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.vendorMemo ? 12 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
@@ -983,11 +1009,12 @@ export class GeneralTaskController {
     const text = vendorText(bytes);
     if (record.version < 9) return { text, pageGoal: "" };
     const paths = record.inputSnapshot.map(file => file.path);
-    const { costs, pageGoal } = vendorMemoRequirements(record.goal, paths, sources);
+    const { costs, pageGoal } = vendorRequirementsFor(record.version)(record.goal, paths, sources);
     if (record.version === 9) return hasVendorCostBlock(text) || costs ? { ...renderVendorCostMemo(text, paths, sources), pageGoal } : { text, pageGoal };
-    const render = record.version === 11 ? renderVendorSourceLineMemo : renderVendorDecisionCostMemo;
-    const projection = hasVendorCostBlock(text) || costs ? render(text, paths, sources, record.goal) : { text, table: undefined };
-    if (record.version === 11) assertVendorActionEvidence(projection.text, record.goal, paths, sources, projection.table);
+    const render = record.version >= 11 ? renderVendorSourceLineMemo : renderVendorDecisionCostMemo;
+    const projection = hasVendorCostBlock(text) || costs ? render(text, paths, sources, record.goal, record.version >= 12 ? 12 : 11) : { text, table: undefined };
+    if (record.version >= 11) assertVendorActionEvidence(projection.text, record.goal, paths, sources, projection.table);
+    if (record.version >= 12) assertVendorDecisionGuidance(projection.text, record.goal, paths, sources, projection.table);
     const lock = this.runtime.events(record.id).find(event => event.type === "vendor_page_repair_projection");
     if (lock && (!projection.table || digest(projection.table) !== lock.sha256)) throw new Error("vendor_cost_page_repair_changed");
     return { ...projection, pageGoal };
@@ -1053,7 +1080,11 @@ export class GeneralTaskController {
     const bytes = applyVendorReview(record.goal, source.sources, source.originalText, vendorText(response));
     const reviewed = vendorText(bytes);
     if (source.table && reviewed.split(source.table).length !== 2) throw new Error("general_task_vendor_review_unverified");
-    if (record.version === 11) assertVendorActionEvidence(reviewed, record.goal, record.inputSnapshot.map(file => file.path), source.sources, source.table);
+    if (record.version >= 11) {
+      const paths = record.inputSnapshot.map(file => file.path);
+      assertVendorActionEvidence(reviewed, record.goal, paths, source.sources, source.table);
+      if (record.version >= 12) assertVendorDecisionGuidance(reviewed, record.goal, paths, source.sources, source.table);
+    }
     const evidence = { sourceManifestSha256: vendorSourceManifest(record.goal, record.inputSnapshot), originalSha256: source.original.sha256,
       approvedPacketSha256: view.packetSha256, reviewResponseSha256: stored.responseSha256, reviewedSha256: digest(bytes),
       reviewUsage: { inputTokens: stored.usage.promptTokens, cachedInputTokens: stored.usage.cachedInputTokens, outputTokens: stored.usage.completionTokens,

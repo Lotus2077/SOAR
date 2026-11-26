@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { requiresOnePageVendorMemo } from "./vendor-page";
+import { vendorTableRow } from "./vendor-source-reference";
 import { GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME } from "../../shared/general-task-contracts";
 import { canonical, digest, exactText } from "../private-agent/contracts";
 import type { ConsultantProfile } from "./consultant-config";
@@ -37,13 +38,73 @@ function overridesPageLimit(goal: string): boolean {
 }
 
 /** Only a named buyer brief supplements the explicit goal. A supplier's own layout instructions are not the buyer's request. */
-export function vendorMemoRequirements(goal: string, paths: readonly string[], sources: readonly string[]) {
+function buyerMaterials(goal: string, paths: readonly string[], sources: readonly string[]) {
   const buyerBrief = paths.findIndex(path => /^(?:input\/\d{2}-)?(?:(?:buyer|customer|purchasing|purchase|decision)[- _])?brief\.(?:txt|md)$/iu.test(path));
   const brief = buyerBrief < 0 ? "" : sources[buyerBrief];
   const combined = brief && brief.trim() !== goal.trim() ? `${goal}\n${brief}` : goal;
   const offers = sources.filter((_, index) => index !== buyerBrief);
-  return { costs: requestsCostComparison(goal, offers) || (!excludesCosts(goal) && requestsCostComparison(combined, offers)),
-    pageGoal: overridesPageLimit(goal) ? goal : combined };
+  return { combined, offers, pageGoal: overridesPageLimit(goal) ? goal : combined };
+}
+
+export function vendorMemoRequirements(goal: string, paths: readonly string[], sources: readonly string[]) {
+  const { combined, offers, pageGoal } = buyerMaterials(goal, paths, sources);
+  return { costs: requestsCostComparison(goal, offers) || (!excludesCosts(goal) && requestsCostComparison(combined, offers)), pageGoal };
+}
+
+const currencyAmount = /(?:[$£€¥₹]\s*\d|\b(?:USD|CAD|AUD|GBP|EUR|JPY|INR)\s*\d|\d\s*(?:dollars|euros|pounds|USD|CAD|AUD|GBP|EUR)\b)/iu;
+const costWords = /\b(?:costs?|prices?|pricing|rates?|expenses?|cash|fees?|totals?|pay(?:able|ment)?|afford(?:able|ability)?|budget|cheaper|cheapest|savings?|expensive|costly)\b|\bhow much\b/iu;
+
+/** Keep party identity across attachments, repeated sections and rows for the same supplier. */
+function hasPricedAlternatives(sources: readonly string[]): boolean {
+  const parties = new Set<string>();
+  let section = "", delimiter = "", partyIndex = -1;
+  let priceColumns: number[] = [];
+  for (const line of sources.join("\n").normalize("NFKC").split(/\r?\n/u)) {
+    const text = line.trim().replace(/^\|\s*|\s*\|$/gu, "");
+    if (!text) continue;
+    const { cells, delimiter: separator, partyColumn } = vendorTableRow(text);
+    if (separator && partyColumn >= 0) {
+      delimiter = separator;
+      partyIndex = partyColumn;
+      priceColumns = cells.flatMap((cell, index) => costWords.test(cell) || /\b(?:amount|USD|GBP|EUR)\b/iu.test(cell) ? [index] : []);
+      section = "";
+      continue;
+    }
+    if (delimiter && separator === delimiter && cells[partyIndex]) {
+      if (currencyAmount.test(text) || priceColumns.some(index => /\d/u.test(cells[index] ?? ""))) {
+        parties.add(cells[partyIndex].toLowerCase());
+      }
+    } else {
+      delimiter = "";
+      // A compact heading can carry a quote ID, issue date or other terms after a pipe.
+      // A ledger's own line items or a buyer's policy must not become competing offers.
+      const heading = text.replace(/^#{1,6}\s+/u, "").split(/\s*\|\s*/u)[0]
+        .replace(/^(?:supplier|vendor|bidder|provider|offer|quote|bid)\s*:\s*/iu, "").replace(/(?:\b(Co|Inc|Ltd|Corp)\.|:)$/iu, "$1").trim();
+      if (heading && heading.length <= 95 && !/[.!?;,]|\d|[$£€¥₹]/u.test(heading) && heading.split(/\s+/u).length <= 9) {
+        section = /\b(?:budget|policy|buyer|owner|note|instructions?|requirements?|authority|approval|to|terms)\b|^(?:insurance|delivery|shipping|freight|materials?|setup|labou?r|equipment|fees?|charges?|subtotal|total|tax)(?: costs?| charges?| fees?)?$/iu.test(heading)
+          ? "" : heading.toLowerCase();
+      }
+      if (section && currencyAmount.test(text)) parties.add(section);
+    }
+    if (parties.size >= 2) return true;
+  }
+  return false;
+}
+
+function comparisonInBrief(text: string, offers: readonly string[]): boolean {
+  const explicitMoney = costWords.test(text);
+  const plural = /\b(?:bids|quotes|offers|proposals|suppliers|vendors|bidders|competitors|alternatives|options|rate cards|other (?:bid|offer|quote))\b/iu.test(text);
+  if (explicitMoney && plural) return true;
+  const decision = /\b(?:compar(?:e|ison|ing)|side.by.side|rank|weigh|award|purchase|choose|select|recommend|which|buy|book|sign|pick|decide)\b/iu.test(text);
+  const qualitative = /\b(?:qualitative|certifications?|credentials?|security|safety|warrant(?:y|ies)|quality|reliability|support|features?|references|experience|capabilit(?:y|ies)|delivery|availability|deadline|lead time|service levels?|solely|in terms of|based (?:only )?on)\b/iu.test(text);
+  return (explicitMoney || decision && !qualitative) && hasPricedAlternatives(offers);
+}
+
+export function vendorMemoRequirementsV12(goal: string, paths: readonly string[], sources: readonly string[]) {
+  const { combined, offers, pageGoal } = buyerMaterials(goal, paths, sources);
+  const excluded = excludesCosts(combined) || /\b(?:single|sole|only one)\s+(?:(?:supplier|vendor)\s+)?(?:quote|offer|bid|proposal)\b|\b(?:price|cost|pricing)\s+(?:is |are )?(?:irrelevant|out of scope)|\b(?:no|skip)\s+(?:price|cost|financial)\s+comparison/iu.test(combined);
+  if (excluded) return { costs: false, pageGoal };
+  return { costs: comparisonInBrief(combined, offers), pageGoal };
 }
 
 export function vendorReviewerAvailable(profile?: ConsultantProfile): profile is ConsultantProfile {

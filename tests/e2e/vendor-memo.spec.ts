@@ -17,7 +17,7 @@ const goal = "Compare the two synthetic framing quotes and identify who can plac
 const source = "The Pine quote is 12 tokens. The Oak quote is 19 tokens. Only the director can sign.";
 const original = "Select Pine at 12 tokens. Oak costs 19 tokens. The buyer can sign.\n";
 const corrected = original.replace("The buyer can sign.", "Only the director can sign.");
-const sourceLineGoal = "Compare Pine and Oak prices in a one-page purchasing memo.";
+const sourceLineGoal = "Which supplier should we choose for the framing order? Write a one-page purchasing memo.";
 const sourceLineQuotes = ["## Pine", "Framing fee: USD 14.00.", "", "## Oak", "Framing fee: USD 18.00."].join("\n");
 const sourceLineDraft = ["Recommend Pine at USD 14.00.", "```vendor-costs", JSON.stringify({ currency: "USD", decision: { rules: [] },
   suppliers: [
@@ -44,8 +44,11 @@ test.describe("vendor memo through the normal desktop", () => {
       try {
         await writeFile(freshSource, numbered ? sourceLineQuotes : source, { mode: 0o600 });
         await writeFile(policyFile, JSON.stringify({ ownerNames: ["Fixture Blocked Person"], endpointHosts: ["test-endpoint.invalid"], materialRoots: [root] }), { mode: 0o600 });
-        const command = `python3 -c 'from pathlib import Path; import base64; Path("output").mkdir(exist_ok=True); Path("output/vendor-memo.txt").write_bytes(base64.b64decode("${Buffer.from(numbered ? sourceLineDraft : original).toString("base64")}"))'`;
-        local.actions.push({ name: "execute", arguments: { command } }, { name: "finish", arguments: { summary: "The purchasing memo is ready." } });
+        const writeMemo = (memo: string) => `python3 -c 'from pathlib import Path; import base64; Path("output").mkdir(exist_ok=True); Path("output/vendor-memo.txt").write_bytes(base64.b64decode("${Buffer.from(memo).toString("base64")}"))'`;
+        const submitDraft = (text: string) => local.actions.push({ name: "execute", arguments: { command: writeMemo(text) } },
+          { name: "finish", arguments: { summary: "The purchasing memo is ready." } });
+        if (numbered) submitDraft("Recommend Pine at USD 14.00. Oak charges USD 18.00."); // The shared-file route requires cited charge rows.
+        submitDraft(numbered ? sourceLineDraft : original);
         const env = { ...consultationDesktopEnvironment(root, local.origin, consultant.origin, QUALIFIED_IMAGE), SOAR_E5_SCAN_POLICY_FILE: policyFile };
         app = await electron.launch({ cwd: project, args: [`--user-data-dir=${path.join(root, "browser")}`, project], env });
         const page = await app.firstWindow();
@@ -92,7 +95,12 @@ test.describe("vendor memo through the normal desktop", () => {
         await expect.poll(async () => (await first())?.cleanupConfirmed).toBe(true);
         const task = (await first())!;
         expect(task.vendorMemo).toBe(arm);
-        expect(local.requests).toHaveLength(2);
+        expect(local.requests).toHaveLength(numbered ? 4 : 2);
+        if (numbered) {
+          expect(JSON.stringify(local.requests[0]!.body.messages)).toContain("```vendor-costs");
+          expect(JSON.stringify(local.requests[2]!.body.messages)).toContain("vendor_cost_");
+          evidence.repairedMissingComparison = true;
+        }
         expect(consultant.requests).toHaveLength(scenario === "reviewed" || scenario === "unsafe_edit" ? 1 : 0);
         Object.assign(evidence, { status: task.status, localCalls: local.requests.length, reviewerCalls: consultant.requests.length, localToolActions: task.toolCalls });
         if (withheld) {

@@ -62,19 +62,50 @@ function namedHeading(normalized: string, name: string): boolean {
   return !outside || outside.split(" ").every(word => /^(?:bid|offer|quote|quotation|proposal|supplier|vendor|from|for|by|no|[a-z]?\d+)$/u.test(word));
 }
 
-function ownership(doc: Doc, bids: Bid[]): void {
+export function vendorTableRow(text: string) {
+  const content = text.trim().replace(/^\|\s*|\s*\|$/gu, "");
+  const delimiter = ["|", "\t", ","].find(char => content.includes(char));
+  const cells = delimiter ? content.split(delimiter).map(cell => cell.trim().replace(/^"|"$/gu, "")) : [];
+  const partyColumn = cells.findIndex(cell => /^(?:supplier|vendor|bidder|company|contractor|provider|offer|quote|bid)(?: name)?$/iu.test(cell));
+  return { delimiter, cells, partyColumn };
+}
+
+function ownership(doc: Doc, bids: Bid[], version: 11 | 12): void {
   let current: number | undefined, section: number | undefined;
+  let tableDelimiter: string | undefined, partyColumn = -1;
   const identities = bids.map((bid, index) => ({ index, name: words(bid.name), raw: bid.name }));
   for (const [i, text] of doc.lines.entries()) {
     const normalized = " " + words(text) + " ";
     const named = identities.filter(id => normalized.includes(" " + id.name + " "));
-    const title = named.length === 1 && namedHeading(normalized, named[0].name);
+    let title = named.length === 1 && namedHeading(normalized, named[0].name);
     // A CSV or other row-per-bid table can identify the vendor on each row.
-    const row = named.filter(id => new RegExp(`^["']?${escaped(id.raw)}["']?\\s*[,|:;\\t]`, "iu").test(text));
+    let row = named.filter(id => new RegExp(`^["']?${escaped(id.raw)}["']?\\s*[,|:;\\t]`, "iu").test(text));
+    let otherSection = false;
+    if (version === 12) {
+      const table = vendorTableRow(text);
+      if (table.partyColumn >= 0) {
+        tableDelimiter = table.delimiter;
+        partyColumn = table.partyColumn;
+        otherSection = true;
+      } else if (table.delimiter && table.delimiter === tableDelimiter) {
+        row = identities.filter(id => words(table.cells[partyColumn] ?? "") === id.name);
+        // Table cells identify only this row, even if they name a single supplier.
+        title = false;
+      } else {
+        tableDelimiter = undefined;
+        // A short "Company | quote ID / validity" title owns following lines, while
+        // a row with a monetary amount owns only itself. A later policy title ends that section.
+        if (table.delimiter === "|" && table.cells.length === 2 && text.length <= 160 &&
+            !/[$£€¥₹]|\b(?:USD|CAD|AUD|GBP|EUR|JPY|INR)\b|[.!?;]$/iu.test(table.cells[1])) {
+          title = named.length === 1 && words(table.cells[0]) === named[0].name;
+          otherSection = !title;
+        }
+      }
+    }
     const explicit = identities.filter(id => doc.shared.includes(id.index) && bids[id.index].headingLine === i + 1);
     if (explicit.length && (explicit.length !== 1 || !title || named[0].index !== explicit[0].index || text.length > 160))
       fail("supplier", `suppliers[${explicit[0].index}].headingLine`, [i + 1]);
-    if (title || heading(text, doc.lines[i - 1] ?? "")) {
+    if (title || otherSection || heading(text, doc.lines[i - 1] ?? "")) {
       current = title ? named[0].index : undefined;
       section = i + 1;
     }
@@ -109,7 +140,7 @@ function sharedPolicy(doc: Doc, line: number): boolean {
 }
 
 export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputNames: readonly string[], inputs: readonly string[], goal: string,
-  resolve: Resolve, labelMatcher: (label: string) => RegExp) {
+  resolve: Resolve, labelMatcher: (label: string) => RegExp, version: 11 | 12 = 11) {
   function doc(source: Source, text: string): Doc {
     return { ...source, lines: text.split(/\r\n?|\n/u).map(s => s.trim()), owners: [], headings: [], shared: [] };
   }
@@ -128,7 +159,7 @@ export function resolveVendorSourceLines(bids: Bid[], rules: Selection[], inputN
     origin.shared.push(i);
     return origin;
   });
-  for (const origin of documents) ownership(origin, bids);
+  for (const origin of documents) ownership(origin, bids, version);
   for (const [i, bid] of bids.entries()) {
     if (bid.headingLine !== undefined && (bid.headingLine < 1 || bid.headingLine > origins[i].lines.length || origins[i].owners[bid.headingLine - 1] !== i))
       fail("supplier", `suppliers[${i}].headingLine`, [bid.headingLine]);

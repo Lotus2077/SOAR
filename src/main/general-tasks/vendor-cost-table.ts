@@ -228,7 +228,7 @@ export function renderVendorDecisionCostMemo(draft: string, inputNames: readonly
 }
 
 /** A v11 reference is resolved against the frozen source bytes before projection. */
-export function renderVendorSourceLineMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string): { text: string; table: string } {
+export function renderVendorSourceLineMemo(draft: string, inputNames: readonly string[], sourceTexts: readonly string[], goal: string, version: 11 | 12 = 11): { text: string; table: string } {
   return projectCostBlock(draft, value => {
     const parsed = referencedLedger.safeParse(value);
     if (!parsed.success) fail("invalid_decision_ledger");
@@ -238,7 +238,7 @@ export function renderVendorSourceLineMemo(draft: string, inputNames: readonly s
     const scopes = data.suppliers.map(bid => bid.items.filter(row => row.kind !== "deposit")
       .flatMap(row => row.covers.map(key => key.replace(/_/gu, "-"))).sort().join(" "));
     if (scopes.some(scope => scope !== scopes[0])) fail("missing_component");
-    const refs = resolveVendorSourceLines(data.suppliers, data.decision.rules, inputNames, sourceTexts, goal, resolve, labelMatcher);
+    const refs = resolveVendorSourceLines(data.suppliers, data.decision.rules, inputNames, sourceTexts, goal, resolve, labelMatcher, version);
     const resolved = <T extends { quote?: string }>(ref: T) => {
       if (!ref.quote) fail("source_ref_missing");
       return { ...ref, quote: ref.quote };

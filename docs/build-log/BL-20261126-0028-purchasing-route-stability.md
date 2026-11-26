@@ -6,7 +6,7 @@ Scope or hypothesis: Did packaging change the purchasing workflow independently 
 
 Decisions: New purchasing records use v12. Historical records keep their original writer and release rules. The three-start qualification still requires three paired acceptances.
 
-Changes: Read priced alternatives in shared sources, bind a numbered passage to its named supplier, and show the writer one complete source-linked example. Check clearly comparable cutoff intervals and explicit fallback-order contradictions in the action text. Preserve buyer-specified exceptions and allow uncertain cases to reach independent judgment.
+Changes: Read priced alternatives in shared sources, bind a numbered passage to its named supplier, and show the writer one complete source-linked example. Check clearly comparable cutoff intervals and explicit fallback-order contradictions in the action text. Preserve buyer-specified exceptions and allow uncertain cases to reach independent judgment. Classify a final decision hold as terminal, consistent with the other purchasing holds.
 
 Evidence: All three historical inputs switched cost routing in v11 when the identical quote bytes were split between files. V12 chose the comparison in all six presentations. All three authentic pairs of supplier headings now resolve and cross-supplier assignments fail. The decision check withheld both previously rejected actions and passed their diagnostic corrections and the untouched accepted memo. Decision replay SHA-256 `4562bb795eab18f97a495161ae1c52b5ef2e61f06d3294dfde273099f0628aae`.
 

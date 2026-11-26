@@ -117,7 +117,6 @@ async function run(args: string[]) {
     !researchBetaFolderIssue({folder, localResearchBeta: config.localResearchBeta === true, userDataPath: folder.path, databasePath: expected}),
     "study_profile_refused");
   need(config.promptCacheSalt === true && config.streamingEnabled === true, "study_writer_settings_differ");
-  if (slot.family === "research") need(config.localResearchBeta === true && config.vllm.servingCard, "study_research_config_missing");
   const writerSettings = { profile: COORDINATOR_PROFILES.heavy, model: config.vllm.model, image: config.generalTaskImageId,
     endpointSha256:sha(config.vllm.baseUrl), streaming:config.streamingEnabled, cacheSalt:config.promptCacheSalt,
     replyContract:config.vllm.localReplyContract ?? null, contextTokens:config.vllm.localContextTokens ?? null,
@@ -140,7 +139,9 @@ async function run(args: string[]) {
     const ready = await controller.availability();
     need(!interrupted && ready.available && ready.executionMode === "local" && ready.profile === "heavy" && !ready.consultation?.available,
       "study_controller_unavailable");
-    if (slot.family === "research") need(ready.research?.available, "study_research_unavailable");
+    // This surface includes the fingerprint only after the desktop reader has accepted the card.
+    const cardSha256 = ready.research?.available ? ready.research.card?.sha256 ?? null : null;
+    if (slot.family === "research") need(cardSha256, "study_research_unavailable");
     const inputs = controller.selectInputs(slot.inputs.map(input=>input.path));
     const task = controller.create({goal, outputName: slot.outputName, profile:"heavy", publicOrSynthetic:true,
       inputSelectionId: inputs.id, ...grant(slot.family,slot.arm)});
@@ -151,7 +152,7 @@ async function run(args: string[]) {
       manifestSha256:pin, sourceCommit:manifest.sourceCommit, runtimeIdentity:manifest.runtimeIdentity, executionIdentity, workerSha256,
       nativeDb:dbRel, goalSha256:slot.goalSha256, inputs:task.inputs, model:config.vllm.model, image:config.generalTaskImageId,
       writerSettingsSha256, coordinatorProfile:COORDINATOR_PROFILES.heavy, configurationIdentity:native.configurationIdentity, phaseIdentity:native.phaseIdentity,
-      limits:{...GENERAL_TASK_BUDGETS.heavy, allRoleModelGenerations:MAX_GENERATIONS}, cardSha256:config.vllm.servingCard?.sha256 ?? null};
+      limits:{...GENERAL_TASK_BUDGETS.heavy, allRoleModelGenerations:MAX_GENERATIONS}, cardSha256};
     record(out,"start.json",{...meta,atUtc:now()});
     need(native.version === expectedVersion, "study_native_route_changed");
     sourceBound(task,slot); need(!interrupted,"study_interrupted");

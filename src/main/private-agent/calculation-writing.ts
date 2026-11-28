@@ -1,5 +1,6 @@
 import { GeneralTaskCalculationSchema, type GeneralTaskCalculation } from "../../shared/general-task-contracts";
-import { buildMappingPacket, buildSelectionPacket, parseDecisionMapping, calculateDecision, renderGroundedReply } from "../general-tasks/calculated-decision";
+import { buildMappingPacket, buildDesktopMappingPacket, buildSelectionPacket, parseDecisionMapping, parseDesktopDecisionMapping,
+  calculateDecision, renderGroundedReply, renderDesktopGroundedReply } from "../general-tasks/calculated-decision";
 import { canonical, digest, exactText } from "./contracts";
 
 export { GeneralTaskCalculationSchema };
@@ -19,21 +20,23 @@ export function calculationSource(files: readonly { path: string; bytes: Buffer 
 export class CalculationWriting {
   private mapped?: { data: Record<string, unknown>; calculation: Record<string, unknown> };
   private selected?: { content: string; answer: string };
-  constructor(private readonly family: GeneralTaskCalculation, private readonly brief: string, private readonly source: string) {}
+  constructor(private readonly family: GeneralTaskCalculation, private readonly brief: string, private readonly source: string, private readonly version: 14 | 15) {}
 
   get stage(): CalculationStage | undefined { return this.selected ? undefined : this.mapped ? "selection" : "mapping"; }
   packet() {
     if (this.selected) throw Error("calculation_replies_invalid");
-    return this.mapped ? buildSelectionPacket({ family: this.family, brief: this.brief, source: this.source, ...this.mapped })
-      : buildMappingPacket(this.family, this.brief, this.source);
+    if (this.mapped) return buildSelectionPacket({ family: this.family, brief: this.brief, source: this.source, ...this.mapped });
+    const build = this.version === 15 ? buildDesktopMappingPacket : buildMappingPacket;
+    return build(this.family, this.brief, this.source);
   }
   accept(stage: unknown, content: unknown, finishReason: unknown) {
     if (stage !== this.stage || typeof content !== "string" || finishReason !== "stop") throw Error("calculation_reply_invalid");
     if (stage === "mapping") {
-      const data = parseDecisionMapping(content, this.family);
+      const data = this.version === 15 ? parseDesktopDecisionMapping(content, this.family, this.source) : parseDecisionMapping(content, this.family);
       this.mapped = { data, calculation: calculateDecision(this.family, data) };
     } else if (stage === "selection" && this.mapped) {
-      this.selected = { content, answer: renderGroundedReply(content, { family: this.family, brief: this.brief, source: this.source, ...this.mapped }) };
+      const render = this.version === 15 ? renderDesktopGroundedReply : renderGroundedReply;
+      this.selected = { content, answer: render(content, { family: this.family, brief: this.brief, source: this.source, ...this.mapped }) };
     } else throw Error("calculation_replies_invalid");
   }
   restore(events: readonly Record<string, unknown>[]) {

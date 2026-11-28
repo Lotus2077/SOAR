@@ -398,7 +398,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   calculation?: GeneralTaskCalculation;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
@@ -518,8 +518,8 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
-        (record.version === 14 ? !GeneralTaskCalculationSchema.safeParse(record.calculation).success || record.profile !== "heavy" ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+        (record.version >= 14 ? !GeneralTaskCalculationSchema.safeParse(record.calculation).success || record.profile !== "heavy" ||
           record.publicSources !== undefined || record.outputName !== GENERAL_TASK_CALCULATION_OUTPUT_NAME || !record.inputs.length : record.calculation !== undefined) ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
         record.version === 3 && (record.routing !== "ask_before_consulting" || !/^[a-f0-9]{64}$/u.test(record.consultantIdentity ?? "")) ||
@@ -707,6 +707,7 @@ export class GeneralTaskController {
     const vendorInstructions = vendorWriter ? vendorWritingInstructions(record.version, record.goal, files.map(file => file.path), files.map(file => vendorText(file.bytes))) : "";
     const phase: SessionPhase = { contract: { version: 1, goal: record.calculation ? record.goal : `${record.goal}\nPreserve every provided input file byte-for-byte. Write the required deliverable to ${JSON.stringify(target)}.${publicInstructions}${ledger?.instructions ?? ""}${reviewInstructions}${vendorWriter ? "\n" + vendorInstructions : ""}`,
       ...(record.calculation ? { calculationDecision: record.calculation } : {}),
+      ...(record.version === 15 ? { calculationRevision: 2 as const } : {}),
       ...(reviewVersion ? { submissionReview: { version: reviewVersion, task: record.goal } } : {}),
       requiredArtifacts: [{ path: target, description: "The user's requested deliverable." }, ...(ledger ? [{ path: CLAIMS_LEDGER_PATH, description: "Claims ledger: one verbatim source quote per material claim." }] : [])],
       requiredChecks: [structureCheck, ...(ledger ? [CLAIMS_LEDGER_CHECK_ID] : [])],
@@ -795,7 +796,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.calculation ? 14 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.calculation ? 15 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       !this.options.testing?.plainHeavyHtml && reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);
@@ -1432,14 +1433,14 @@ export class GeneralTaskController {
   }
 
   private calculationDeliveryMatches(record: TaskRecord, sha256: string): boolean {
-    if (!record.calculation) return false;
+    if (!record.calculation || (record.version !== 14 && record.version !== 15) || this.attestation(record) !== record.attestationIdentity) return false;
     const contextId = this.contextId(record.id);
     const events = this.runtime.events(record.id).filter(event => event.contextId === contextId);
     const receipts = events.filter(event => event.type === "calculation_decision_rendered");
     if (receipts.length !== 1) return false;
     try {
       const source = calculationSource(this.checkpoints(record.id).load(record.inputSnapshot));
-      const { evidence } = new CalculationWriting(record.calculation, record.goal, source).restore(events).delivery();
+      const { evidence } = new CalculationWriting(record.calculation, record.goal, source, record.version).restore(events).delivery();
       return evidence.answerSha256 === sha256 && Object.entries(evidence).every(([key, value]) => receipts[0]![key] === value);
     } catch { return false; }
   }

@@ -30,13 +30,15 @@ const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description:
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
   calculationDecision: GeneralTaskCalculationSchema.optional(),
+  calculationRevision: z.literal(2).optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),
   maxModelCalls: z.number().int().positive().max(200),
   maxToolCalls: z.number().int().positive().max(400),
   maxElapsedMs: z.number().int().positive().max(7_200_000),
-}).strict();
+}).strict().refine(contract => contract.calculationRevision === undefined || contract.calculationDecision !== undefined,
+  { message: "Only a calculated decision has a calculation revision.", path: ["calculationRevision"] });
 export type GeneralJobContract = z.infer<typeof GeneralJobContractSchema>;
 
 export interface ArtifactCheck {
@@ -585,7 +587,10 @@ export class GeneralAgentRunner {
       const boundedSignal = AbortSignal.any([signal, timer, this.activeAbort.signal]);
       let calculation: CalculationWriting | undefined;
       if (contract.calculationDecision) {
-        try { calculation = new CalculationWriting(contract.calculationDecision, contract.goal, calculationSource(this.options.files)).restore(history); }
+        try {
+          calculation = new CalculationWriting(contract.calculationDecision, contract.goal, calculationSource(this.options.files),
+            contract.calculationRevision === 2 ? 15 : 14).restore(history);
+        }
         catch { return finish("incomplete", "calculation_reply_invalid"); }
       }
       // Pending until a captured snapshot first holds the ledger. A resumed run whose snapshot holds it, or whose history records the

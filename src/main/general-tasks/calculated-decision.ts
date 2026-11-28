@@ -67,6 +67,77 @@ export function parseDecisionMapping(text: string, family: Family): Record<strin
   return mapped;
 }
 
+// Version 15 separates threshold evidence from the six observed counts. Previously
+// the mapper supplied both minima as bare integers, which could silently swap units.
+const requirementText = z.string().min(1).max(512);
+const researchEvidence = z.strictObject({
+  operands: operands.research.omit({ min_n: true, min_lift_bp: true }).extend({
+    sampleRequirement: requirementText, gainRequirement: requirementText,
+  }).nullable(),
+});
+
+export function buildDesktopMappingPacket(family: Family, brief: string, source: string): DecisionPacket {
+  const packet = buildMappingPacket(family, brief, source);
+  if (family !== "research") return packet;
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(researchEvidence);
+  packet.responseFormat = { name: "decision_operand_evidence", schema, strict: true };
+  packet.messages[0].content += " For sampleRequirement copy the shortest exact source phrase that gives the minimum eligible sample per group. " +
+    "Include its number and the words that identify the sample requirement. For gainRequirement copy the shortest exact source phrase giving the required gain " +
+    "including its numeric value and original unit (basis points or percentage points). Keep spelling, punctuation and units verbatim. " +
+    "Exclude observed rates, other thresholds and unit-conversion examples from the two excerpts. The host reads the thresholds from those excerpts.";
+  return packet;
+}
+
+function checkedExcerpt(source: string, text: string): string {
+  const quote = text.trim();
+  if (!quote || !source.includes(quote)) throw Error("decision_threshold_evidence_missing");
+  // Do not admit a copied suffix of a number, e.g. "67 basis points" from "167 basis points".
+  const escaped = quote.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const match = new RegExp(`(?<![\\p{L}\\p{N}_.,+\\-])${escaped}(?![\\p{L}\\p{N}_])`, "u").exec(source);
+  if (!match) throw Error("decision_threshold_evidence_missing");
+  // A measured rate, observed count or unit-conversion example is not a protocol minimum.
+  // Include adjacent wording so a short excerpt such as "125 basis points" can be selected.
+  const prefix = source.slice(0, match.index).split(/(?:[.!?](?=\s)|[;\n])/u).at(-1) ?? "";
+  const suffix = source.slice(match.index + quote.length).split(/(?:[.!?](?=\s)|[;\n])/u)[0];
+  const context = prefix.slice(-160) + quote + suffix.slice(0, 100);
+  if (!/\b(?:min(?:imum)?|floor|threshold|at least|no (?:fewer|less) than|or (?:more|greater|higher)|requir\w*|qualif\w*|must (?:have|reach|meet|exceed)|cutoff|gate)\b|≥|>=/iu.test(context))
+    throw Error("decision_threshold_context_missing");
+  return quote;
+}
+
+const sourceNumber = /(?<![\w.,+\-])\+?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.,]\d)/gu;
+const gainUnit = /^\s*(?:[-‐‑–]\s*)?(basis[\s-]+points?|bps?\b|percentage[\s-]+points?|percent[\s-]+points?|p\.?p\.?(?!\w))/iu;
+
+function readResearchThresholds(source: string, sampleText: string, gainText: string) {
+  const sample = checkedExcerpt(source, sampleText), gain = checkedExcerpt(source, gainText);
+  const samples = [...sample.matchAll(sourceNumber)].filter(m => !gainUnit.test(sample.slice(m.index! + m[0].length)));
+  if (samples.length !== 1 || samples[0]![0].includes(".") ||
+      !/\b(?:eligible|minimum|floor|sample|observations?|records?|groups?|arms?|at least|per|each)\b|≥/iu.test(sample))
+    throw Error("decision_sample_floor_ambiguous");
+  const minimumSample = safeNumber(BigInt(samples[0]![0].replaceAll(",", "")));
+  const gains = [...gain.matchAll(sourceNumber)].flatMap(m => {
+    const unit = gainUnit.exec(gain.slice(m.index! + m[0].length));
+    if (!unit) return [];
+    const [whole, fraction = ""] = m[0].replaceAll(",", "").split(".");
+    const scale = /^b/iu.test(unit[1]!) ? 1n : 100n;
+    const divisor = 10n ** BigInt(fraction.length);
+    const scaled = BigInt(whole + fraction) * scale;
+    if (scaled % divisor !== 0n) throw Error("decision_threshold_sub_basis_point");
+    return [safeNumber(scaled / divisor)];
+  });
+  if (!minimumSample || gains.length !== 1) throw Error("decision_threshold_evidence_ambiguous");
+  return { min_n: minimumSample, min_lift_bp: gains[0]! };
+}
+
+export function parseDesktopDecisionMapping(text: string, family: Family, source: string): Record<string, unknown> {
+  if (family !== "research") return parseDecisionMapping(text, family);
+  assertUniqueJsonObjectMembers(text);
+  const mapped = researchEvidence.parse(JSON.parse(text)).operands;
+  if (!mapped) throw Error("decision_operands_unsupported");
+  const { sampleRequirement, gainRequirement, ...counts } = mapped;
+  return operands.research.parse({ ...counts, ...readResearchThresholds(source, sampleRequirement, gainRequirement) });
+}
+
 // All arithmetic uses exact integers. Only checked, JSON-safe values cross the model boundary.
 function safeNumber(value: bigint): number {
   const n = Number(value);
@@ -155,7 +226,7 @@ function sourceLabel(label: string, role: string, source: string): string {
   return `${role} (${name})`;
 }
 
-function decision(input: WriterInput, first: string, second: string): string {
+function decision(input: WriterInput, first: string, second: string, showLaneRequests: boolean): string {
   const data = operands[input.family].parse(input.data);
   const result = outputs[input.family].parse(input.calculation);
   const field = calculationFields(input.data, input.calculation);
@@ -176,9 +247,12 @@ function decision(input: WriterInput, first: string, second: string): string {
   }
 
   if ("special_blocks" in result && "float_block_minutes" in data) {
-    const lane = (key: "special" | "general", name: string) =>
-      `${name}: ${result[`${key}_work_minutes`]} minutes of work, ${result[`${key}_blocks`]} float blocks in the allocation, ` +
-      `${result[`${key}_uncovered_minutes`]} minutes uncovered.`;
+    const lane = (key: "special" | "general", name: string) => {
+      const uncovered = result[`${key}_uncovered_minutes`];
+      const needed = ceilDivide(BigInt(uncovered), BigInt(data.float_block_minutes));
+      return `${name}: ${result[`${key}_work_minutes`]} minutes of work, ${result[`${key}_blocks`]} float blocks in the allocation, ` +
+        `${uncovered} minutes uncovered.` + (showLaneRequests ? ` Additional whole blocks needed for this lane: ${needed}.` : "");
+    };
     return [result.covered ? "The proposed allocation covers both lanes." : "The proposed allocation leaves work uncovered.",
       lane("special", first), lane("general", second),
       `Unassigned float blocks: ${result.spare_blocks}. Additional whole blocks required for full coverage: ${result.additional_blocks}. Each block is ${data.float_block_minutes} minutes.`].join("\n");
@@ -197,12 +271,12 @@ function decision(input: WriterInput, first: string, second: string): string {
   throw Error("incompatible_calculation_family");
 }
 
-export function renderGroundedReply(text: string, input: WriterInput): string {
+function renderSelection(text: string, input: WriterInput, showLaneRequests: boolean): string {
   assertUniqueJsonObjectMembers(text);
   const picked = selection.parse(JSON.parse(text));
   const [first, second] = roles[input.family];
   if (picked.firstLabel && picked.firstLabel.trim() === picked.secondLabel.trim()) throw Error("ambiguous_source_labels");
-  const summary = decision(input, sourceLabel(picked.firstLabel, first, input.source), sourceLabel(picked.secondLabel, second, input.source));
+  const summary = decision(input, sourceLabel(picked.firstLabel, first, input.source), sourceLabel(picked.secondLabel, second, input.source), showLaneRequests);
   if ((picked.guidance === "unstated") !== (picked.passages.length === 0)) throw Error("missing_source_scope");
   if (picked.guidance === "unstated") return summary;
   const passages = sourcePassages(input.source);
@@ -211,4 +285,13 @@ export function renderGroundedReply(text: string, input: WriterInput): string {
   const excerpts = passages.filter((_p, index) => numbers.has(index + 1));
   const heading = picked.guidance === "ambiguous" ? "Source terms requiring clarification" : "Relevant source terms";
   return [summary, heading, ...excerpts].join("\n\n");
+}
+
+/** Version 14 and the original fixture reconstruct their saved answers with this format. */
+export function renderGroundedReply(text: string, input: WriterInput): string {
+  return renderSelection(text, input, false);
+}
+
+export function renderDesktopGroundedReply(text: string, input: WriterInput): string {
+  return renderSelection(text, input, true);
 }

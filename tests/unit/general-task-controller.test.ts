@@ -11,7 +11,7 @@ import { DOCUMENT_REVIEW_APPLIER_PATH, DOCUMENT_REVIEW_ARTIFACTS, DOCUMENT_REVIE
 import { buildDocxFromXml } from "../helpers/claims-fixtures";
 import type { SoarConfig } from "../../src/main/config";
 import { canonical, digest, contextFingerprint, diagnosticRetention } from "../../src/main/private-agent/contracts";
-import { GeneralAgentRunner, type GeneralJobOptions } from "../../src/main/private-agent/runner";
+import { GeneralAgentRunner, GeneralJobContractSchema, type GeneralJobOptions } from "../../src/main/private-agent/runner";
 import { DockerSandbox } from "../../src/main/private-agent/sandbox";
 import { EXECUTION_PROGRESS_STOP } from "../../src/main/private-agent/progress";
 import { PrivateAgentModel } from "../../src/main/private-agent/model";
@@ -1423,19 +1423,32 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
-  it.each([true, false])("reconstructs the opt-in research calculation before desktop export (complete evidence=%s)", async complete => {
+  it.each([[14, true], [15, true], [14, false], [15, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
     const f = fixture(), path = join(f.root, "groups.md");
-    const source = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded. Require 10 eligible per group and a gain of 10 percentage points.";
-    const operands = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6, min_n: 10, min_lift_bp: 1000 };
+    const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
+    const sampleRequirement = "at least 10 eligible observations per group", gainRequirement = "gain of at least 10 percentage points";
+    const rules = version === 14 ? "10 eligible per group and a gain of 10 percentage points" : `${sampleRequirement} and a ${gainRequirement}`;
+    const source = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded. Require " + rules + ".";
+    const operands = { ...counts, min_n: 10, min_lift_bp: 1000 };
+    const mapping = version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
     const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
-    const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? operands : null }) }, { structuredReply: selection }]]);
+    const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? mapping : null }) }, { structuredReply: selection }]]);
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
+    expect(storedRecord(f, task.id).version).toBe(15);
+    if (version === 14) {
+      // Frozen at original desktop creation for exactly this goal, source and deliverable.
+      rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
+        attestationIdentity: "1dd5f03d77642af698c6966e0bbc3d3c93a035326479200f183c8b6611f735c0" });
+    }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);
     expect(view).toMatchObject({ calculation: "research", status: complete ? "submitted" : "incomplete", canResume: false });
     expect(requests).toEqual([complete ? 2 : 1]);
+    const contract = f.executions[0]!.contract;
+    expect(contract.calculationRevision).toBe(version === 15 ? 2 : undefined);
+    expect(GeneralJobContractSchema.safeParse({ ...contract, calculationDecision: undefined, calculationRevision: 2 }).success).toBe(false);
     if (!complete) { expect(view.artifacts).toEqual([]); return; }
     const file = view.artifacts[0]!, ref = { id: task.id, path: file.path, sha256: file.sha256 };
     const { bytes } = f.controller.artifact(ref);
@@ -1447,9 +1460,16 @@ describe("desktop general-task host controller", () => {
     expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_rendered", family: "research", mappingSha256: digest(canonical(operands)),
       sourceSha256: digest(source), answerSha256: digest(bytes), selectionSha256: digest(selection) }));
     expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_exported", sha256: digest(bytes) }));
+    await f.controller.close();
+    f.changeRuntime();
+    const reopened = new GeneralTaskController(f.options); cleanup.push(() => reopened.close());
+    expect(reopened.artifact(ref).bytes).toEqual(bytes);
+    rewriteRecord(f, task.id, { version: version === 15 ? 14 : 15 });
+    expect(() => reopened.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
+    rewriteRecord(f, task.id, { version });
     f.db.prepare("UPDATE private_agent_events SET value = json_set(value, '$.mappingSha256', ?) WHERE job_id = ? AND json_extract(value, '$.type') = 'calculation_decision_rendered'")
       .run(digest("different"), task.id);
-    expect(() => f.controller.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
+    expect(() => reopened.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
   });
   const observationSha = (f: ReturnType<typeof fixture>, id: string) => (f.executions[0]!.store.events(id).find(event => event.executionCapture === "retained")!.executionObservation as { sha256: string }).sha256;
   const writes = (path: string, content: string) => ({ name: "write_file", args: { path, content } });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMappingPacket, calculateDecision, parseDecisionMapping } from "../../src/main/general-tasks/calculated-decision";
+import { buildDesktopMappingPacket, buildMappingPacket, calculateDecision, parseDecisionMapping, parseDesktopDecisionMapping, renderDesktopGroundedReply } from "../../src/main/general-tasks/calculated-decision";
 
 const offer = { pack_units: 3, pack_price_cents: 29, setup_cents: 1, freight_cents: 0, refundable_deposit_cents: 2, upfront_bps: 5000 };
 
@@ -37,5 +37,32 @@ describe("desktop calculated decisions", () => {
     expect(() => parseDecisionMapping('{"operands":null,"operands":null}', "purchasing")).toThrow();
     expect(() => calculateDecision("purchasing", { units: Number.MAX_SAFE_INTEGER, expense_cap_cents: 1,
       cash_cap_cents: 1, a: offer, b: offer })).toThrow("quantity_out_of_range");
+  });
+
+  it("reads each research minimum from the original qualifying clause with its own unit", () => {
+    const counts = { a_total: 120, a_excluded: 5, a_success: 60, b_total: 111, b_excluded: 4, b_success: 52 };
+    const sample = "at least 40 eligible records per arm";
+    const mapped = (gain: string, excerpt: string, countText = sample) => {
+      const source = `Last month the observed gain was 37 basis points. The protocol requires ${sample} and a gain of at least ${gain}.`;
+      return parseDesktopDecisionMapping(JSON.stringify({ operands: { ...counts, sampleRequirement: countText, gainRequirement: excerpt } }), "research", source);
+    };
+    expect(mapped("1.25 percentage points", "1.25 percentage points")).toEqual({ ...counts, min_n: 40, min_lift_bp: 125 });
+    expect(mapped("122 basis points", "122 basis points")).toMatchObject({ min_n: 40, min_lift_bp: 122 });
+    expect(() => mapped("122 basis points", "22 basis points")).toThrow("evidence_missing");
+    expect(() => mapped("122 basis points", "37 basis points")).toThrow("context_missing");
+    expect(() => mapped("122 basis points", "40 eligible records")).toThrow("evidence_ambiguous");
+    expect(() => mapped("122 basis points", "122 basis points", "122 basis points")).toThrow("sample_floor_ambiguous");
+    expect(() => mapped("0.005 percentage points", "0.005 percentage points")).toThrow("sub_basis_point");
+    expect(buildDesktopMappingPacket("research", "Check the protocol", "A source").responseFormat.name).toBe("decision_operand_evidence");
+  });
+
+  it("states how many extra blocks are needed in each lane, with the corresponding names", () => {
+    const data = { special_jobs: 1, special_minutes_each: 55, general_jobs: 1, general_minutes_each: 35,
+      special_available_minutes: 0, general_available_minutes: 0, float_blocks_available: 1, float_block_minutes: 20 };
+    const answer = renderDesktopGroundedReply(JSON.stringify({ firstLabel: "East", secondLabel: "West", guidance: "unstated", passages: [] }),
+      { family: "staffing", brief: "Give the dispatch split.", source: "Special East and general West", data, calculation: calculateDecision("staffing", data) });
+    expect(answer).toMatch(/East[^\n]+Additional whole blocks needed for this lane: 2\./u);
+    expect(answer).toMatch(/West[^\n]+Additional whole blocks needed for this lane: 2\./u);
+    expect(answer).toContain("Additional whole blocks required for full coverage: 4");
   });
 });

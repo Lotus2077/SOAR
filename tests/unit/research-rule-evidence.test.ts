@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest";
+import { buildResearchRulePacket, parseResearchRuleMapping, researchRuleClauses } from "../../src/main/general-tasks/research-rule-evidence";
+import { calculateDecision } from "../../src/main/general-tasks/calculated-decision";
+
+const direction = "The study defines its gain as the rate for B minus the rate for A.";
+const sample = "The protocol requires a minimum of 40 eligible readings per group.";
+const counts = { a_total: 100, a_excluded: 0, a_success: 70, b_total: 100, b_excluded: 0, b_success: 73 };
+function map(sentences: string[], sampleId = 2, gainId = 3) {
+  return parseResearchRuleMapping(JSON.stringify({ operands: { ...counts, sampleClauseId: sampleId, gainClauseId: gainId } }), sentences.join("\n"));
+}
+
+describe("research source-clause evidence", () => {
+  it.each([
+    "If the gain reaches or exceeds 300 basis points, advance.",
+    "The verdict is advance when the exact gain is at least 300 basis points and hold otherwise.",
+    "Advance if there is at least 3 percentage points of improvement.",
+    "When there is at least 300 basis points of improvement, then proceed.",
+    "A gain of at least 3 percentage points is required to advance.",
+    "With adequate samples, an exact gain of 300 basis points or more earns advance; a smaller gain earns hold.",
+    "With both arms eligible, advance only for an exact B-minus-A improvement of at least 300 basis points; otherwise hold.",
+    "Advance when the exact, unrounded rate for B minus the rate for A reaches or exceeds 300 basis points.",
+  ])("accepts a supported inclusive advancement at exact equality: %s", rule => {
+    const mapped = map([direction, sample, rule]);
+    expect(mapped).toMatchObject({ min_n: 40, min_lift_bp: 300 });
+    expect(calculateDecision("research", mapped)).toMatchObject({ status: "advance" });
+    expect(calculateDecision("research", { ...mapped, b_success: 72 })).toMatchObject({ status: "hold" });
+  });
+
+  it.each([
+    "Advance when the gain strictly exceeds 300 basis points.",
+    "Advance if the gain is equal to 300 basis points.",
+    "Advance if the gain is less than 300 basis points.",
+    "The chart labels an improvement of at least 300 basis points advance.",
+    "For illustration, advance if the gain is at least 300 basis points.",
+    "Last quarter a gain of 300 basis points or more earned advance.",
+    "If the gain reaches or exceeds 300 basis points, hold.",
+    "If the gain reaches or exceeds 300 basis points, advance the chart marker.",
+    "Do not advance when the sample floor is met and the gain is at least 300 basis points.",
+    "Advance if the gain from A minus B is at least 300 basis points.",
+    "Advance when the gain is at least 300 basis points; at equality hold.",
+    "Advance when the gain is at least 3 percent.",
+    "Advance when the enrollment count and the presentation margin are at least 300 basis points.",
+  ])("withholds an unsupported decision: %s", rule => {
+    expect(() => map([direction, sample, rule])).toThrow();
+  });
+
+  it("distinguishes source occurrence IDs, adjacent definitions, and competing active rules", () => {
+    const gain = "Advance if the exact gain is at least 3 percentage points.";
+    const chart = "The dashboard shows the text advance if the gain is at least 3 percentage points.";
+    expect(map([direction, sample, gain, chart])).toMatchObject({ min_lift_bp: 300 });
+    expect(() => map([direction, sample, gain, chart], 2, 4)).toThrow();
+    expect(() => map([direction, sample, gain, "Advance if the gain exceeds 2 percentage points."])).toThrow();
+    expect(() => map([direction, sample, gain, "The minimum is 75 eligible records in each arm."])).toThrow();
+    expect(() => map([direction, sample, gain, "The protocol requires more than 40 eligible records per group."])).toThrow();
+    expect(() => map(["The metric is unspecified.", sample, gain])).toThrow();
+    expect(() => map(["The observer reported the rate for B minus the rate for A.", sample, gain])).toThrow();
+    expect(() => map(["The signed change is A minus B.", sample, gain])).toThrow();
+  });
+
+  it("keeps both requirements in the same sentence and rejects a missing or unrelated sample mapping", () => {
+    const combined = "Advance requires at least 50 eligible shipments per arm and an exact B-minus-A gain of at least 2.5 percentage points.";
+    expect(map([combined], 1, 1)).toMatchObject({ min_n: 50, min_lift_bp: 250 });
+    expect(() => map([combined], 9, 1)).toThrow();
+    expect(() => map([direction, "The chart requires at least 50 eligible shipments per arm.", "Advance if the gain is at least 250 basis points."])).toThrow();
+    expect(() => map([direction, "The office requires at least 20 eligible staff to evaluate each group.", "Advance if the gain is at least 250 basis points."])).toThrow();
+  });
+
+  it("numbers the original full clauses once and sends no derived outcomes", () => {
+    const source = "The minimum is 1.25 percentage points; otherwise hold.\nDuplicate. Duplicate.";
+    const clauses = researchRuleClauses(source);
+    expect(clauses.map(c => c.id)).toEqual([1, 2, 3]);
+    expect(clauses[0]!.text).toBe("The minimum is 1.25 percentage points; otherwise hold.");
+    expect(JSON.parse(buildResearchRulePacket("Decide", source).messages[1]!.content!)).toEqual({ brief: "Decide", sourceClauses: clauses });
+  });
+});

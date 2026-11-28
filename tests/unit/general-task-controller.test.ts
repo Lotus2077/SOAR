@@ -1423,20 +1423,22 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
-  it.each([[14, true], [15, true], [16, true], [14, false], [15, false], [16, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
+  it.each([[14, true], [15, true], [16, true], [17, true], [14, false], [15, false], [16, false], [17, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
     const f = fixture(), path = join(f.root, "groups.md");
     const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
     const sampleRequirement = "at least 10 eligible observations per group", gainRequirement = "gain of at least 10 percentage points";
     const rules = version === 14 ? "10 eligible per group and a gain of 10 percentage points" : `${sampleRequirement} and a ${gainRequirement}`;
-    const source = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded. Require " + rules + ".";
+    const observations = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded.";
+    const source = version === 17 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points."
+      : observations + " Require " + rules + ".";
     const operands = { ...counts, min_n: 10, min_lift_bp: 1000 };
-    const mapping = version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
+    const mapping = version === 17 ? { ...counts, sampleClauseId: 3, gainClauseId: 4 } : version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
     const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
     const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? mapping : null }) }, { structuredReply: selection }]]);
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
-    expect(storedRecord(f, task.id).version).toBe(16);
+    expect(storedRecord(f, task.id).version).toBe(17);
     if (version === 14) {
       // Frozen at original desktop creation for exactly this goal, source and deliverable.
       rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
@@ -1444,13 +1446,16 @@ describe("desktop general-task host controller", () => {
     } else if (version === 15) {
       rewriteRecord(f, task.id, { version, phaseIdentity: "8eb4d99b2fd978163847b1198bc6a7d4ef934ff4215d959ae48d95b9ab86bd11",
         attestationIdentity: "031a80a3e0ed3ca786ba697eac61983055adbbfce2192d70356b01073f57aa0d" });
+    } else if (version === 16) {
+      rewriteRecord(f, task.id, { version, phaseIdentity: "4762f4a40e778f94b1cbc2f8c015f5b5066f393b35913797bab305a724f26bff",
+        attestationIdentity: "e60ea7cdc9401b6cdb0badd9531e8f7f35df39b82a8e1e143f24ed341d16076d" });
     }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);
     expect(view).toMatchObject({ calculation: "research", status: complete ? "submitted" : "incomplete", canResume: false });
     expect(requests).toEqual([complete ? 2 : 1]);
     const contract = f.executions[0]!.contract;
-    expect(contract.calculationRevision).toBe(version === 16 ? 3 : version === 15 ? 2 : undefined);
+    expect(contract.calculationRevision).toBe(version === 17 ? 4 : version === 16 ? 3 : version === 15 ? 2 : undefined);
     expect(GeneralJobContractSchema.safeParse({ ...contract, calculationDecision: undefined, calculationRevision: 2 }).success).toBe(false);
     if (!complete) { expect(view.artifacts).toEqual([]); return; }
     const file = view.artifacts[0]!, ref = { id: task.id, path: file.path, sha256: file.sha256 };

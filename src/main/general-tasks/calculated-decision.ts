@@ -4,7 +4,8 @@ import type { GeneralMessage, ModelResponseFormat } from "../private-agent/model
 import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contract";
 import { calculationFields, operands, outputs, type Family } from "./calculation-values";
 import { buildPurchasingUnitPacket, parsePurchasingUnitMapping } from "./purchasing-unit-evidence";
-import { buildResearchRulePacket, parseResearchRuleMapping, buildResearchBranchPacket, parseResearchBranchMapping } from "./research-rule-evidence";
+import { buildResearchRulePacket, parseResearchRuleMapping, buildResearchBranchPacket, parseResearchBranchMapping,
+  buildResearchPassagePacket, parseResearchPassageMapping } from "./research-rule-evidence";
 export type { Family as DecisionFamily } from "./calculation-values";
 
 interface DecisionPacket { messages: GeneralMessage[]; responseFormat: ModelResponseFormat }
@@ -78,7 +79,8 @@ const researchEvidence = z.strictObject({
   }).nullable(),
 });
 
-export function buildDesktopMappingPacket(family: Family, brief: string, source: string, revision: 2 | 3 | 4 | 5 = 2): DecisionPacket {
+export function buildDesktopMappingPacket(family: Family, brief: string, source: string, revision: 2 | 3 | 4 | 5 | 6 = 2): DecisionPacket {
+  if (revision === 6 && family === "research") return buildResearchPassagePacket(brief, source);
   if (revision === 5 && family === "research") return buildResearchBranchPacket(brief, source);
   if (revision >= 4 && family === "purchasing") return buildPurchasingUnitPacket(brief, source);
   if (revision === 4 && family === "research") return buildResearchRulePacket(brief, source);
@@ -172,9 +174,10 @@ function readResearchThresholds(source: string, sampleText: string, gainText: st
   return { min_n: minimumSample, min_lift_bp: gains[0]! };
 }
 
-export function parseDesktopDecisionMapping(text: string, family: Family, source: string, revision: 2 | 3 | 4 | 5 = 2): Record<string, unknown> {
+export function parseDesktopDecisionMapping(text: string, family: Family, source: string, revision: 2 | 3 | 4 | 5 | 6 = 2): Record<string, unknown> {
+  if (revision === 6 && family === "research") return parseResearchPassageMapping(text, source);
   if (revision === 5 && family === "research") return parseResearchBranchMapping(text, source);
-  if (revision === 4 || revision === 5) {
+  if (revision === 4 || revision === 5 || revision === 6) {
     if (family === "purchasing") return parsePurchasingUnitMapping(text, source);
     if (family === "research") return parseResearchRuleMapping(text, source);
     return parseDecisionMapping(text, family);

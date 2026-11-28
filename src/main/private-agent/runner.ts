@@ -30,7 +30,7 @@ const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description:
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
   calculationDecision: GeneralTaskCalculationSchema.optional(),
-  calculationRevision: z.literal([2, 3, 4, 5]).optional(),
+  calculationRevision: z.literal([2, 3, 4, 5, 6]).optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),

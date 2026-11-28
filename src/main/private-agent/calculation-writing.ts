@@ -17,8 +17,8 @@ export function calculationSource(files: readonly { path: string; bytes: Buffer 
 }
 
 // These persisted task versions use the listed broker contract revisions. Version 14 predates the field.
-export const calculationRevisions = { 15: 2, 16: 3, 17: 4, 18: 5 } as const;
-const revisionVersions = { 2: 15, 3: 16, 4: 17, 5: 18 } as const;
+export const calculationRevisions = { 15: 2, 16: 3, 17: 4, 18: 5, 19: 6 } as const;
+const revisionVersions = { 2: 15, 3: 16, 4: 17, 5: 18, 6: 19 } as const;
 type CalculationVersion = 14 | keyof typeof calculationRevisions;
 export function calculationVersion(revision?: keyof typeof revisionVersions): CalculationVersion {
   return revision === undefined ? 14 : revisionVersions[revision];

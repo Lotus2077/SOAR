@@ -1423,22 +1423,24 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
-  it.each([[14, true], [15, true], [16, true], [17, true], [18, true], [14, false], [15, false], [16, false], [17, false], [18, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
+  it.each([[14, true], [15, true], [16, true], [17, true], [18, true], [19, true], [14, false], [15, false], [16, false], [17, false], [18, false], [19, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
     const f = fixture(), path = join(f.root, "groups.md");
     const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
     const sampleRequirement = "at least 10 eligible observations per group", gainRequirement = "gain of at least 10 percentage points";
     const rules = version === 14 ? "10 eligible per group and a gain of 10 percentage points" : `${sampleRequirement} and a ${gainRequirement}`;
     const observations = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded.";
-    const source = version === 18 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points; below that mark, hold." : version === 17 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points."
+    const passages = { samplePassage: "Each group requires at least 10 eligible observations.", directionPassage: "The gain is B minus A.",
+      advancePassage: "Advance when the gain is at least 10 percentage points.", holdPassage: "Hold when the gain is below 10 percentage points." };
+    const source = version === 19 ? [observations, ...Object.values(passages)].join(" ") : version === 18 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points; below that mark, hold." : version === 17 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points."
       : observations + " Require " + rules + ".";
     const operands = { ...counts, min_n: 10, min_lift_bp: 1000 };
-    const mapping = version >= 17 ? { ...counts, sampleClauseId: 3, gainClauseId: 4 } : version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
+    const mapping = version === 19 ? { ...counts, ...passages } : version >= 17 ? { ...counts, sampleClauseId: 3, gainClauseId: 4 } : version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
     const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
     const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? mapping : null }) }, { structuredReply: selection }]]);
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
-    expect(storedRecord(f, task.id).version).toBe(18);
+    expect(storedRecord(f, task.id).version).toBe(19);
     if (version === 14) {
       // Frozen at original desktop creation for exactly this goal, source and deliverable.
       rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
@@ -1452,6 +1454,9 @@ describe("desktop general-task host controller", () => {
     } else if (version === 17) {
       rewriteRecord(f, task.id, { version, phaseIdentity: "c34eeae01fb472c036325eea890e2e935b47533ff65621165e03172bd0a08d2e",
         attestationIdentity: "d641e3332817e0530f41d05aedfbd4a52914193b08d74ebe317990d3a3b2a774" });
+    } else if (version === 18) {
+      rewriteRecord(f, task.id, { version, phaseIdentity: "ce46dc8bc136de4aefc6d10a2296acf78399294463a5c77c6f87b0a1e27648db",
+        attestationIdentity: "d9d0a53a23475f4519e963e8ab6a1967c2b364f8e1714929c7f1a4c3b15f42e0" });
     }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);

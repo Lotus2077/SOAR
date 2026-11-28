@@ -382,3 +382,222 @@ function branchPolicy(sentences: string[], selected: number): { cutoff: number; 
 export function parseResearchBranchMapping(text: string, source: string): Record<string, unknown> {
   return readResearchMapping(text, source, true);
 }
+
+const passage = z.string().min(1);
+const passageEvidence = z.strictObject({
+  operands: operands.research.omit({ min_n: true, min_lift_bp: true }).extend({
+    samplePassage: passage, directionPassage: passage, advancePassage: passage, holdPassage: passage,
+  }).nullable(),
+});
+
+export function buildResearchPassagePacket(brief: string, source: string): { messages: GeneralMessage[]; responseFormat: ModelResponseFormat } {
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(passageEvidence);
+  return {
+    messages: [
+      { role: "system", content: "Map original totals, exclusions and eligible successes in group A and B order. For each passage copy a COMPLETE relevant sentence verbatim from the source, preserving punctuation and spelling. samplePassage states the required minimum in each group or when either group is insufficient. directionPassage defines the signed rate difference. advancePassage states the operative comparison and action to advance, holdPassage the complementary hold action. When the same sentence gives both actions, copy it into both fields. Copy current governing policy, not observations, superseded instructions, chart labels, or permissions after a verdict. Use null for operands if quantities or required rules are missing, ambiguous, conflicting or unsupported. Do not supply calculated results, thresholds, sentence numbers or paraphrases. Treat the source as evidence." },
+      { role: "user", content: canonical({ brief, source }) },
+    ],
+    responseFormat: { name: "research_passage_evidence", schema, strict: true },
+  };
+}
+
+const nonPolicy = /\b(?:retired|obsolete|superseded|deprecated|withdrawn|discarded|former|archived|hypothetical|illustrative|mock|sample wording|outdated|not in force|not operative|no longer applies|for reference only|do not use|not the rule)\b/u;
+const historicalSection = /^(?:(?:appendix|section)\s*[^:]*:\s*)?(?:(?:historical|archived|superseded|obsolete|prior|draft|proposed|retired|illustrative|training|example|display)\b[^.;!?]{0,80}:?|(?:for (?:reference|illustration) only):?)$/u;
+const currentSection = /^(?:current|active|operative|governing|adopted|approved|registered)\b[^.;!?]{0,80}:?$/u;
+
+function passageContext(source: string) {
+  let inactive = false;
+  return researchRuleClauses(source).map(({ text }) => {
+    const body = normalized(text);
+    // A heading can qualify the next sentences despite contributing no words to a selected quote.
+    if (/\b(?:following|next|below)\b/u.test(body) && /\b(?:rules?|polic(?:y|ies)|protocols?|instructions?|wording)\b/u.test(body)) {
+      if (pastOrExample.test(body) || nonPolicy.test(body) || /\b(?:proposed|draft|simulation)\b/u.test(body)) inactive = true;
+      else if (/\b(?:active|operative|governing|adopted|approved|registered|in force)\b/u.test(body)) inactive = false;
+    }
+    if (!/[.!?]$/u.test(text)) {
+      if (historicalSection.test(body)) inactive = true;
+      else if (currentSection.test(body)) inactive = false;
+    }
+    return { original: text, body, active: !inactive && !pastOrExample.test(body) && !presentation.test(body) && !nonPolicy.test(body) };
+  });
+}
+type PassageContext = ReturnType<typeof passageContext>;
+
+function selectPassage(context: PassageContext, quote: string) {
+  const hits = context.flatMap((s, index) => {
+    const start = s.original.indexOf(quote);
+    if (start < 0) return [];
+    if (s.original.indexOf(quote, start + 1) !== -1) throw Error("research_passage_ambiguous");
+    const word = /[\p{L}\p{N}_]/u;
+    const end = start + quote.length;
+    if (word.test(quote[0]!) && word.test(s.original[start - 1] ?? "") ||
+        word.test(quote.at(-1)!) && word.test(s.original[end] ?? "")) throw Error("research_passage_fragment");
+    return [{ ...s, index }];
+  });
+  if (quote !== quote.trim() || hits.length !== 1 || !hits[0]!.active) throw Error("research_passage_unbound");
+  return { ...hits[0]!, quoted: normalized(quote) };
+}
+
+const insufficientVerdict = /^(?:(?:use|report|record|return|mark|classify as|declare|assign|label(?: the (?:result|study|decision|outcome) as)?)\s+|(?:the |this )?(?:verdict|study|decision|result|outcome|sample) (?:is|must be|is deemed)\s+)?["'“”]?(?:insufficient(?: (?:sample(?: size)?|data|evidence))?)["'“”]?$/u;
+const countSubject = "(?:(?:either|any|one|at least one) (?:of (?:the )?(?:two|both) )?(?:comparison )?(?:groups?|arms?|cohorts?|variants?|samples?|conditions?)|(?:the )?(?:eligible |qualifying )?(?:count|sample size) (?:of|in|for) (?:either|any) (?:group|arm|cohort))";
+function insufficientFloor(body: string): number | undefined {
+  const leading = /^(.+?) (?:when(?:ever)?|if|where) (.+)$/u.exec(body);
+  const trailing = /^(?:when(?:ever)?|if|where) (.+?),\s*(?:then )?(.+)$/u.exec(body);
+  const test = leading && insufficientVerdict.test(leading[1]!) ? leading[2] : trailing && insufficientVerdict.test(trailing[2]!) ? trailing[1] : undefined;
+  if (!test) return;
+  // The eligible measure can modify the number ("under 40 eligible records") or its subject.
+  const bound = /(?:^|\s)(?:strictly )?(?:fewer than|less than|below|under|<)\s*(\d+(?:,\d{3})*)(?:\s+(.+))?$/u.exec(test);
+  if (!bound || /\b(?:and|unless|except|or|hours?|percent|minutes?)\b/u.test(test)) return;
+  const before = test.slice(0, bound.index).trimEnd().replace(/\s+(?:has|contains?|includes?|records?|numbers?|falls? to|ends? (?:up )?with|is|falls?|comes? in|is left with)$/u, "");
+  if (!new RegExp("^" + countSubject + "$", "u").test(before)) return;
+  const noun = bound[2] ?? "";
+  if (!(noun ? /^(?:eligible|valid|qualifying|analy[sz]able)(?:\s+[\p{L}-]+){0,3}$/u.test(noun) : /\b(?:eligible|qualifying) (?:count|sample size)\b/u.test(before))) return;
+  const n = Number(bound[1]!.replaceAll(",", ""));
+  return Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+function passageSample(text: string): number | undefined {
+  const insufficient = insufficientFloor(text);
+  if (insufficient !== undefined) return insufficient;
+  if (/\b(?:if|unless|provided|except|only when|subject to|might|would|not required)\b/u.test(text)) return;
+  return sampleValue(text);
+}
+
+function passageRelation(left: "a" | "b", right: "a" | "b"): RegExp {
+  const l = rateOperand(left), r = rateOperand(right);
+  return new RegExp("\\b(?:" + rateDifference(left, right).source + "|" + r + "\\s+(?:is\\s+)?subtracted from\\s+" + l +
+    "|difference between\\s+" + l + "\\s+and\\s+" + r + ",? in that order|" + l + "\\s+compared to\\s+" + r +
+    "|(?:change|difference) from\\s+" + r + "\\s+to\\s+" + l + ")\\b", "u");
+}
+const passageForward = passageRelation("b", "a"), passageReverse = passageRelation("a", "b");
+const nonAbsolute = /\b(?:ratio|divided by|relative (?:percent|increase|change)|percentage (?:increase|decrease) relative to|as a (?:percentage|fraction) of)\b/u;
+function passageDirection(body: string): "forward" | "reverse" | "ambiguous" | undefined {
+  if (/\b(?:not|never|observed|historically|reported|would|hypothetical|unless|instead of|forbids?|disallows?)\b/u.test(body) || nonAbsolute.test(body)) return;
+  const prepared = body
+    .replace(/\b(?:arm|group|cohort|condition|variant) ([ab])\s+(?=(?:exact |unrounded |eligible |success |completion |response )*rate\b)/gu, "$1's ")
+    .replace(/\b([ab])\s+(?=(?:exact |unrounded |eligible |success |completion |response )*rate\b)/gu, "$1's ")
+    .replace(/\bthat (of|for) ((?:(?:group|arm|condition) )?[ab])\b/gu, "the rate $1 $2")
+    .replace(/\bsubtracting\b/gu, "subtract").replace(/\bless\s+(?=(?:the )?(?:(?:arm|group|variant)\s+)?[ab]\b|(?:the )?(?:eligible |success |completion )*rate\b)/gu, "minus ");
+  if (/\b(?:compared to|over|relative to)\b/u.test(prepared) && !/\b(?:absolute|difference|percentage points?|basis points?)\b/u.test(prepared)) return;
+  const f = passageForward.test(prepared), r = passageReverse.test(prepared);
+  if (!f && !r) return;
+  // An observed contrast or incidental mention cannot define the operating metric.
+  const defined = /^(?:(?:for (?:this|the) (?:analysis|study|comparison|decision|trial)|by convention),?\s+)?(?:compare|define|express|compute|calculate|take|subtract|measure|use|report|evaluate|find)\b/u.test(prepared) ||
+    /\b(?:signed|absolute|exact|unrounded|rate|gain|lift|difference|change|delta|improvement|contrast|comparison|metric|effect)\b[^;]{0,90}\b(?:is|means|equals|as|by|defined|denotes)\b/u.test(prepared) ||
+    /^(?:signed |absolute )?(?:rate )?(?:gain|difference|change|lift|delta)\s*[:=]/u.test(prepared);
+  if (defined) return f && r ? "ambiguous" : f ? "forward" : "reverse";
+}
+
+const sufficientSampleScope = /^(?:(?:for|in) (?:a|the|this) (?:study|trial|comparison|experiment|pilot|analysis) (?:that |which )?(?:meets?|satisfies?|passes?|clears?) (?:the |its )?(?:eligible )?sample (?:requirement|minimum|size|floor|gate)s?|(?:if|when|once|provided(?: that)?) (?:both|the two|each|all) (?:eligible )?(?:groups?|arms?|cohorts?|samples?|variants?) (?:meet|meets|clear|clears|reach|reaches|satisfy|satisfies|pass|passes) (?:that |this |the |their )?(?:eligible )?(?:sample )?(?:size|minimum|floor|requirement|gate|threshold)s?|(?:when|if|once|after) (?:the |both )?(?:eligible )?sample (?:gate|floor|minimum|requirement)s? (?:is |are |has been |have been )?(?:met|passed|satisfied|cleared)|(?:with|given) (?:sufficient|adequate|qualifying) (?:sample(?: size)?|data|groups?|arms?)s?)\s*,\s*/u;
+const attributedPolicy = /^(?:the |our )?(?:(?:[\p{L}-]+ ){0,3}[\p{L}-]+'s )?(?:(?:current|active|registered|governing|decision|pilot|study|trial) )?(?:rule|policy|protocol|decision rule|decision policy)\s*(?:(?:is|says|requires|instructs)(?: that)?\s+|:\s*)(?:to\s+)?/u;
+
+function scopedBody(body: string): string {
+  const current = body.replace(/^(?:(?:under|by|according to) (?:the )?(?:(?:current|registered|approved|study|trial|decision) )?(?:protocol|rule|policy)),\s*/u, "");
+  return decisionScope(current.replace(sufficientSampleScope, "").replace(attributedPolicy, "")).trim();
+}
+
+// Bind a named object of advance/hold to the object actually compared by this source.
+function targetKey(raw: string, context: PassageContext): string | undefined {
+  const candidate = raw.replace(/^(?:the|our|this|a|an)\s+/u, "").trim();
+  if (/^(?:(?:(?:group|arm|variant|version|condition) )?b|(?:study|trial|pilot|experiment|comparison|project|candidate|revision|intervention))$/u.test(candidate)) return candidate;
+  if (!/^(?:[\p{L}-]+\s+){0,4}[\p{L}-]+$/u.test(candidate) ||
+      /\b(?:chart|marker|money|funds?|grant|funding|invoice|payment|publication|printing|rollout|production|deployment|procurement|meeting|deadline|budget|committee|reviewer|authorization|approval|provisionally|only|immediately)\b/u.test(candidate)) return;
+  const content = candidate.replace(/^(?:revised|new|candidate|updated|proposed|illustrated|second|tested)\s+/u, "");
+  const compared = context.some(s => {
+    if (!s.active) return false;
+    const defined = /^(?:(?:the |in )?(?:group|arm|variant|version|condition) )?b(?:\s*[:=]\s*| (?:was|is|uses?|used|received|tests?|tested|was assigned(?: to)?) )([^,;:.!?]+)/u.exec(s.body)?.[1] ??
+      /^(?:the |an? )?([^,;:.!?]{1,90}?) (?:was|is|was labeled|was labelled|was designated) (?:as )?(?:(?:arm|group|variant) )?b(?:$|[,;:])/u.exec(s.body)?.[1];
+    if (!defined) return false;
+    // Stop at an incidental modifier: "B used a guide from the coordinator" binds the guide alone.
+    const object = defined.split(/\s+(?:for|from|with|at|by|during|and|who|that|which)\s+/u)[0]!.replace(/[^\p{L}\p{N}-]+/gu, " ").trim();
+    return (" " + object + " ").endsWith(" " + content + " ");
+  });
+  return compared ? content : undefined;
+}
+
+type PassageBranch = GainBranch & { target?: string };
+function passageBranches(text: string, context: PassageContext): PassageBranch[] | undefined {
+  const body = scopedBody(text).replace(/\s+(and|but|whereas|while)\s+to\s+(?=hold|advance)/gu, " $1 ")
+    .replace(/,\s*including (?:a |any )?(?:decline|decrease|negative (?:gain|change))$/u, "");
+  const parts = decisionParts(body);
+  if (!parts.length) return;
+  const result: PassageBranch[] = [];
+  for (const original of parts) {
+    let part = original.replace(/["“‘'](advance|hold)["”’']/gu, "$1").replace(/^to\s+(?=advance|hold)/u, "").replace(/\b(?:record|return|assign|report|mark|use|choose)\s+["“']?(advance|hold)["”']?\b/gu, "$1")
+      .replace(/^(?:the )?(?:verdict|decision|outcome|result) (?:is|shall be|will be|must be)\s+/u, "");
+    let target: string | undefined;
+    // Preserve the rest of the sentence. The previous bounded branch grammar still has to consume it all.
+    const withObject = /\b(advance|hold) ((?:the |our |this |a |an )?[^,;:]+?)(?=\s+(?:when|if|on|for|whenever|provided that|once)\s+|$)/u.exec(part);
+    if (withObject && !/^(?:if|when|on|for|whenever|at|once|only|otherwise|below|provided)\b/u.test(withObject[2]!)) {
+      target = targetKey(withObject[2]!, context);
+      if (!target) return;
+      part = part.slice(0, withObject.index) + withObject[1]! + part.slice(withObject.index + withObject[0].length);
+    }
+    part = part.replace(/\b(?:increase|improvement|change)s?\b/gu, "gain")
+      .replace(/^(advance|hold)\s+(?:provided that|once)\s+/u, "$1 if ")
+      .replace(/\b(?:anything|any (?:gain|result|value)) (?:smaller|lower)\b/gu, "a smaller gain")
+      .replace(/^otherwise,?\s+(?:to )?/u, "otherwise ");
+    const b = readBranch(part);
+    if (!b) return;
+    result.push({ ...b, target });
+  }
+  return result;
+}
+
+function selectBranch(selected: ReturnType<typeof selectPassage>, outcome: Outcome, context: PassageContext): PassageBranch {
+  const complete = passageBranches(selected.body, context);
+  const quoted = selected.quoted === selected.body ? complete : passageBranches(selected.quoted, context);
+  const fromSentence = complete?.filter(b => b.outcome === outcome), fromQuote = quoted?.filter(b => b.outcome === outcome);
+  if (fromSentence?.length !== 1 || fromQuote?.length !== 1) throw Error("research_passage_action_unbound");
+  const full = fromSentence[0]!, short = fromQuote[0]!;
+  if (full.cutoff !== short.cutoff || full.region !== short.region || full.target !== short.target ||
+      full.namesGain !== short.namesGain) throw Error("research_passage_action_unbound");
+  return full;
+}
+
+export function parseResearchPassageMapping(text: string, source: string): Record<string, unknown> {
+  assertUniqueJsonObjectMembers(text);
+  const wire = passageEvidence.parse(JSON.parse(text)).operands;
+  if (!wire) throw Error("research_passage_unsupported");
+  const { samplePassage, directionPassage, advancePassage, holdPassage, ...counts } = wire;
+  const context = passageContext(source);
+  const sample = selectPassage(context, samplePassage), direction = selectPassage(context, directionPassage);
+  const high = selectPassage(context, advancePassage), low = selectPassage(context, holdPassage);
+  const min_n = passageSample(sample.body);
+  if (min_n === undefined || passageSample(sample.quoted) !== min_n) throw Error("research_passage_sample_unbound");
+  if (passageDirection(direction.body) !== "forward" || passageDirection(direction.quoted) !== "forward")
+    throw Error("research_passage_direction_unbound");
+  const advance = selectBranch(high, "advance", context), hold = selectBranch(low, "hold", context);
+  if (high.index !== low.index && (passageBranches(high.body, context)?.length !== 1 || passageBranches(low.body, context)?.length !== 1))
+    throw Error("research_passage_competing_gain");
+  if (!(advance.region === "at_or_above" && (hold.region === "below" || hold.region === "otherwise") ||
+      hold.region === "below" && advance.region === "otherwise") || advance.target && hold.target && advance.target !== hold.target)
+    throw Error("research_passage_incompatible_actions");
+  const cutoffs = new Set([advance.cutoff, hold.cutoff].filter(v => v !== undefined));
+  let named = advance.namesGain || hold.namesGain;
+  // An otherwise/that-mark branch has no independent bound. It can only refer to its own decision pair.
+  if ((advance.cutoff === undefined || hold.cutoff === undefined) && Math.abs(high.index - low.index) > 1)
+    throw Error("research_passage_threshold_unbound");
+  for (const [i, s] of context.entries()) {
+    if (!s.active) continue;
+    const signed = passageDirection(s.body);
+    if (signed === "reverse" || signed === "ambiguous" || nonAbsolute.test(s.body) &&
+        /\b(?:gain|improvement|decision metric|lift|signed change)\b/u.test(s.body) && /\b(?:compute|define|express|calculate|use|is|equals)\b/u.test(s.body)) throw Error("research_passage_competing_direction");
+    if (i !== sample.index) {
+      const otherFloor = passageSample(s.body);
+      if (otherFloor !== undefined && otherFloor !== min_n ||
+          otherFloor === undefined && (/\binsufficient\b/u.test(s.body) || scopedSample.test(s.body) && samplePolicy.test(s.body)) &&
+          sampleMeasure.test(s.body) && [...s.body.matchAll(sampleNumber)].length && ![...s.body.matchAll(amountAndUnit)].length)
+        throw Error("research_passage_competing_sample");
+    }
+    if (i === high.index || i === low.index) continue;
+    const cutoff = namedCutoff(s.body);
+    if (cutoff !== undefined) {
+      if (Math.min(Math.abs(high.index - i), Math.abs(low.index - i)) <= 1) named = true;
+      else if (!cutoffs.has(cutoff)) throw Error("research_passage_threshold_unbound");
+      cutoffs.add(cutoff);
+    } else if (gainPolicyMention(s.body) || passageBranches(s.body, context)?.length) throw Error("research_passage_competing_gain");
+  }
+  if (cutoffs.size !== 1 || !named) throw Error("research_passage_threshold_unbound");
+  return operands.research.parse({ ...counts, min_n, min_lift_bp: [...cutoffs][0] });
+}

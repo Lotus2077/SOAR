@@ -36,8 +36,19 @@ const amountAndUnit = /(?<![\p{L}\p{N}_.,+\-])(?<amount>\d{1,3}(?:,\d{3})+(?:\.\
 const sampleNumber = /(?<![\p{L}\p{N}_.,+\-])\d+(?:,\d{3})*(?![\p{L}\p{N}_]|[.,]\d)/gu;
 const pastOrExample = /\b(?:previously|prior (?:rule|protocol)|earlier (?:rule|protocol)|historical(?:ly)?|archived|retired|superseded|last (?:week|month|quarter|year)|illustration|example|hypothetical|used to|formerly)\b/u;
 const presentation = /\b(?:chart|dashboard|axis|legend|annotation|color|colour|display label|badge|training example)\b/u;
-const reverse = /\ba(?:'s\s+(?:\w+\s+)?rate)?\s*(?:minus|-)\s*(?:(?:the\s+)?rate\s+(?:for|of)\s+)?b\b|\bsubtract\s+(?:the\s+)?(?:rate\s+(?:for|of)\s+)?b(?:'s rate)?\s+from\s+(?:the\s+)?(?:rate\s+(?:for|of)\s+)?a\b|\ba\s+(?:over|relative to)\s+b\b/u;
-const forward = /\bb(?:'s\s+(?:\w+\s+)?rate)?\s*(?:minus|-)\s*(?:(?:the\s+)?rate\s+(?:for|of)\s+)?a(?:'s rate)?\b|\bsubtract\s+(?:the\s+)?(?:rate\s+(?:for|of)\s+)?a(?:'s rate)?\s+from\s+(?:the\s+)?(?:rate\s+(?:for|of)\s+)?b\b|\bb\s+(?:over|relative to)\s+a\b/u;
+function rateOperand(id: "a" | "b"): string {
+  const side = "(?:(?:group|arm|cohort|form|variant)\\s+)?" + id;
+  const rate = "(?:(?:exact|unrounded|eligible|primary|success|completion|response|conversion)\\s+)*rate";
+  return "(?:(?:the\\s+)?" + rate + "\\s+(?:for|of|in)\\s+(?:the\\s+)?" + side + "|" +
+    "(?:the\\s+)?" + side + "(?:'s?\\s+" + rate + ")?)";
+}
+function rateDifference(minuend: "a" | "b", subtrahend: "a" | "b"): RegExp {
+  const from = rateOperand(minuend), deduct = rateOperand(subtrahend);
+  return new RegExp("\\b(?:" + from + "\\s*(?:minus|-)\\s*" + deduct +
+    "|subtract\\s+" + deduct + "\\s+from\\s+" + from +
+    "|" + from + "\\s+(?:over|relative to)\\s+" + deduct + ")\\b", "u");
+}
+const forward = rateDifference("b", "a"), reverse = rateDifference("a", "b");
 
 function thresholdBasisPoints(amount: string, unit: string): number {
   const [whole, decimal = ""] = amount.replaceAll(",", "").split(".");
@@ -114,17 +125,30 @@ function isLowerBound(expression: string): boolean {
   return Boolean(post && new RegExp("^(?:an? |the )?minimum " + metricWord + "$", "u").test(post[1]!));
 }
 
+const participant = "(?:the |this |our )?(?:study|trial|project|experiment)";
 const action = "(?:advance|proceed|qualify|move (?:on|forward|to the next (?:review|stage|phase)))";
+const actionPhrase = new RegExp("^(?:(?:(?:the )?(?:verdict|decision|outcome) is|record|we (?:may|will|should)) )?" + action + "$|^" +
+  participant + "\\s+(?:(?:may|will|should|can|must)\\s+" + action + "|advances|proceeds|qualifies)$", "u");
+const authorizedRecipient = new RegExp("^(?:(?:qualifies?|allows?|permits?|authorizes?)\\s+" + participant + "\\s+to\\s+" + action +
+  "|makes?\\s+" + participant + "\\s+eligible to\\s+" + action + ")$", "u");
+function conditionalExpression(clause: string): string | undefined {
+  // The result and the condition can appear in either order. Validate the whole result, including its recipient.
+  const leading = /^(.+?)\s+(?:only\s+)?(?:when|if|once|for|provided that|requires?)\s+(.+)$/u.exec(clause);
+  if (leading && actionPhrase.test(leading[1]!)) return leading[2];
+  const condition = /^(?:if|when|once|provided that)\s+(.+)$/u.exec(clause)?.[1];
+  if (condition) for (const join of condition.matchAll(/,\s*(?:then\s+)?|\s+then\s+/gu)) {
+    if (actionPhrase.test(condition.slice(join.index + join[0].length))) return condition.slice(0, join.index);
+  }
+}
 function governingExpression(sentence: string): string | undefined {
   const main = mainCondition(sentence);
   if (!main || pastOrExample.test(main) || presentation.test(main) || reverse.test(main) || /\b(?:do(?:es)? not|must not|never|deny|denies|refuse)\b/u.test(main)) return;
-  const first = new RegExp("^(?:(?:(?:the )?(?:verdict|decision|outcome) is|(?:we|the study|the trial) (?:may|will|should)|record) )?" + action +
-    "\\s+(?:(?:only )?(?:when|if|once|for)|provided that|requires?)\\s+(.+)$", "u").exec(main);
   const purpose = new RegExp("^to " + action + ",?\\s+(.+)$", "u").exec(main);
-  const protocol = /^(?:the\s+)?(?:(?:governing|active|study|trial|advancement|decision)\s+)?protocol\s+requires\s+(?:(?:advancement|advance)\s+(?:for|when)\s+)?(?:any\s+)?(.+)$/u.exec(main);
-  const condition = new RegExp("^(?:if|when|once|provided that)\\s+(.+?)\\s*(?:,\\s*(?:then\\s+)?|\\s+then\\s+)(?:(?:the (?:study|trial)|we|it) (?:may |should )?)?" + action + "(?:s)?$", "u").exec(main);
+  const protocol = /^(?:the\s+)?(?:(?:(?:governing|active|study|trial|advancement|decision)\s+)?protocol|(?:governing|advancement|decision|qualification)\s+(?:rule|criterion|policy))\s+requires\s+(?:(?:advancement|advance)\s+(?:for|when)\s+)?(?:any\s+)?(.+)$/u.exec(main);
   const result = /^(.+?)\s+(?:earns?|yields?|gives?|means?|triggers?|qualifies for|is sufficient for|is required for|is required to)\s+(?:(?:an?|the)\s+)?(?:advance(?:ment)?|proceed|advancing)$/u.exec(main);
-  const bound = first?.[1] ?? purpose?.[1] ?? condition?.[1] ?? result?.[1] ?? protocol?.[1];
+  const recipient = /^(.+?)\s+((?:qualifies?|allows?|permits?|authorizes?|makes?)\s+.+)$/u.exec(main);
+  const bound = conditionalExpression(main) ?? purpose?.[1] ?? result?.[1] ?? protocol?.[1] ??
+    (recipient && authorizedRecipient.test(recipient[2]!) ? recipient[1] : undefined);
   if (!bound) return;
   const parts = sampleParts(bound);
   if (parts.length === 1) return parts[0];
@@ -152,6 +176,7 @@ function directionDefinition(sentence: string): boolean {
   if (!forward.test(sentence) || pastOrExample.test(sentence) || presentation.test(sentence) ||
       /\b(?:observed|reported|last|was|were|had|formerly)\b/u.test(sentence)) return false;
   const statement = sentence.replace(forward, "@");
+  if (/^subtract\s+/u.test(sentence) && /^@(?:$|\s+to\s+(?:get|obtain|calculate|measure|compute|find)\s+(?:the\s+)?(?:signed\s+)?(?:gain|difference|change|lift)$)/u.test(statement)) return true;
   return /\b(?:define[sd]?|compute|calculate|take|subtract|use[sd]?|denote[sd]?)\b[^;]{0,140}@/u.test(statement) ||
     /\b(?:comparison|gain|lift|change|difference|delta|improvement)\b[^;]{0,70}(?:\bis\b|\bequals\b|=|:)\s*(?:the\s+)?(?:rate (?:of|for) )?@/u.test(statement) ||
     /(?:signed|exact|unrounded|absolute)\s+@\s+(?:change|difference|lift|gain|improvement)\b/u.test(statement);

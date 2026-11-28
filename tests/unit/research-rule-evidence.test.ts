@@ -16,6 +16,11 @@ describe("research source-clause evidence", () => {
     "Advance if there is at least 3 percentage points of improvement.",
     "When there is at least 300 basis points of improvement, then proceed.",
     "A gain of at least 3 percentage points is required to advance.",
+    "A lift of 300 basis points or more qualifies the trial to advance.",
+    "An improvement of at least 3 percentage points permits this experiment to proceed.",
+    "The qualification criterion requires a gain of at least 3 percentage points.",
+    "If the exact, unrounded gain reaches or exceeds 300 basis points, then the trial proceeds.",
+    "This project may advance when the improvement is at least 3 percentage points.",
     "With adequate samples, an exact gain of 300 basis points or more earns advance; a smaller gain earns hold.",
     "With both arms eligible, advance only for an exact B-minus-A improvement of at least 300 basis points; otherwise hold.",
     "Advance when the exact, unrounded rate for B minus the rate for A reaches or exceeds 300 basis points.",
@@ -35,6 +40,8 @@ describe("research source-clause evidence", () => {
     "Last quarter a gain of 300 basis points or more earned advance.",
     "If the gain reaches or exceeds 300 basis points, hold.",
     "If the gain reaches or exceeds 300 basis points, advance the chart marker.",
+    "A lift of 300 basis points or more qualifies the scorekeeper to advance.",
+    "The procurement rule requires a gain of at least 300 basis points.",
     "Do not advance when the sample floor is met and the gain is at least 300 basis points.",
     "Advance if the gain from A minus B is at least 300 basis points.",
     "Advance when the gain is at least 300 basis points; at equality hold.",
@@ -42,6 +49,17 @@ describe("research source-clause evidence", () => {
     "Advance when the enrollment count and the presentation margin are at least 300 basis points.",
   ])("withholds an unsupported decision: %s", rule => {
     expect(() => map([direction, sample, rule])).toThrow();
+  });
+
+  it.each([
+    ["The gain is the exact eligible success rate for arm B minus the unrounded eligible success rate for arm A.", true],
+    ["The gain is the exact eligible success rate for arm A minus the unrounded eligible success rate for arm B.", false],
+    ["Subtract the unrounded eligible rate for group A from group B's exact eligible rate to calculate the gain.", true],
+    ["Subtract the unrounded eligible rate for group B from group A's exact eligible rate to calculate the gain.", false],
+  ])("reads the ordering of both qualified rate operands", (definition, supported) => {
+    const parse = () => map([String(definition), sample, "The decision rule requires a gain of at least 3 percentage points."]);
+    if (supported) expect(parse()).toMatchObject({ min_lift_bp: 300 });
+    else expect(parse).toThrow("direction_ambiguous");
   });
 
   it("distinguishes source occurrence IDs, adjacent definitions, and competing active rules", () => {

@@ -47,6 +47,32 @@ describe("passage-bound research protocol", () => {
     expect(calculateDecision("research", { ...mapping, a_success: 20, a_total: 49 }).status).toBe("insufficient");
   });
 
+  it.each([
+    ["Advance if the gain is at least 3 percentage points; hold if it is lower.", "Advance if the gain is at least 3 percentage points", "hold if it is lower"],
+    ["Advance if the gain meets 300 basis points; if the gain is smaller, hold.", "Advance if the gain meets 300 basis points", "if the gain is smaller, hold"],
+  ])("binds a relative comparison to the preceding signed gain and exact threshold", (sentence, advancePassage, holdPassage) => {
+    const m = parse({ advancePassage: sentence, holdPassage: sentence }, { advancePassage, holdPassage });
+    expect(calculateDecision("research", m).status).toBe("advance");
+    expect(calculateDecision("research", { ...m, b_success: 47 }).status).toBe("hold");
+  });
+
+  it("preserves an introductory purpose and the lower outcome expressed as a noun", () => {
+    const m = parse({ advancePassage: "To advance, the gain must be at least 3.00 percentage points.", holdPassage: "A smaller gain results in a hold." });
+    expect(m.min_lift_bp).toBe(300);
+    expect(calculateDecision("research", m).status).toBe("advance");
+  });
+
+  it.each([
+    "Advance if the gain is at least 300 basis points; hold if the sample is lower.",
+    "Advance if the gain is at least 300 basis points; hold if it is lower or equal.",
+    "Hold if it is lower; advance if the gain is at least 300 basis points.",
+    "Advance if the gain is at least 300 basis points; hold if it is lower than the other group's result.",
+    "To advance the invoice, the gain must be at least 300 basis points; otherwise hold.",
+    "To advance, the gain must be above 300 basis points; otherwise hold.",
+  ])("rejects incomplete referents and incompatible boundaries or purposes: %s", sentence => {
+    expect(() => parse({ advancePassage: sentence, holdPassage: sentence })).toThrow();
+  });
+
   it("interprets attributed actions sharing a sample prerequisite; complete action subclauses are usable independently", () => {
     const rule = "If both groups meet that size, the analyst's rule is to advance for an exact increase of 3 percentage points or more and to hold for any smaller change, including a decline.";
     const parts = { advancePassage: rule, holdPassage: rule };

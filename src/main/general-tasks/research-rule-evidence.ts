@@ -515,7 +515,17 @@ function targetKey(raw: string, context: PassageContext): string | undefined {
   return compared ? content : undefined;
 }
 
-type PassageBranch = GainBranch & { target?: string };
+type PassageBranch = GainBranch & { target?: string; ordinal: number; needsAntecedent?: boolean };
+
+function relativeBranch(part: string): (GainBranch & { needsAntecedent: true }) | undefined {
+  const condition = branchCondition(part);
+  if (!condition) return;
+  // "It is lower" needs a prior numeric branch on the signed gain in this same decision.
+  // A sample, time or another named quantity cannot inherit that metric.
+  const match = /^(it|that|(?:the |this |that )?(?:exact |unrounded )?(?:gain|lift|difference|delta)) (?:is |falls? |comes in )?(?:strictly )?(?:lower|smaller|less|below)(?: than (?:that|the (?:cutoff|threshold|mark)))?$/u.exec(condition.test);
+  if (!match) return;
+  return { outcome: condition.outcome, region: "below", namesGain: !/^(?:it|that)$/u.test(match[1]!), needsAntecedent: true };
+}
 function passageBranches(text: string, context: PassageContext): PassageBranch[] | undefined {
   const body = scopedBody(text).replace(/\s+(and|but|whereas|while)\s+to\s+(?=hold|advance)/gu, " $1 ")
     .replace(/,\s*including (?:a |any )?(?:decline|decrease|negative (?:gain|change))$/u, "");
@@ -523,7 +533,7 @@ function passageBranches(text: string, context: PassageContext): PassageBranch[]
   if (!parts.length) return;
   const result: PassageBranch[] = [];
   for (const original of parts) {
-    let part = original.replace(/["“‘'](advance|hold)["”’']/gu, "$1").replace(/^to\s+(?=advance|hold)/u, "").replace(/\b(?:record|return|assign|report|mark|use|choose)\s+["“']?(advance|hold)["”']?\b/gu, "$1")
+    let part = original.replace(/["“‘'](advance|hold)["”’']/gu, "$1").replace(/^to\s+(?=(?:advance|hold)\s+(?:for|if|when|on|whenever)\b)/u, "").replace(/\b(?:record|return|assign|report|mark|use|choose)\s+["“']?(advance|hold)["”']?\b/gu, "$1")
       .replace(/^(?:the )?(?:verdict|decision|outcome|result) (?:is|shall be|will be|must be)\s+/u, "");
     let target: string | undefined;
     // Preserve the rest of the sentence. The previous bounded branch grammar still has to consume it all.
@@ -537,9 +547,9 @@ function passageBranches(text: string, context: PassageContext): PassageBranch[]
       .replace(/^(advance|hold)\s+(?:provided that|once)\s+/u, "$1 if ")
       .replace(/\b(?:anything|any (?:gain|result|value)) (?:smaller|lower)\b/gu, "a smaller gain")
       .replace(/^otherwise,?\s+(?:to )?/u, "otherwise ");
-    const b = readBranch(part);
+    const b = readBranch(part) ?? relativeBranch(part);
     if (!b) return;
-    result.push({ ...b, target });
+    result.push({ ...b, target, ordinal: result.length });
   }
   return result;
 }
@@ -573,6 +583,12 @@ export function parseResearchPassageMapping(text: string, source: string): Recor
   if (!(advance.region === "at_or_above" && (hold.region === "below" || hold.region === "otherwise") ||
       hold.region === "below" && advance.region === "otherwise") || advance.target && hold.target && advance.target !== hold.target)
     throw Error("research_passage_incompatible_actions");
+  if (hold.needsAntecedent) {
+    const followsAdvance = high.index < low.index || high.index === low.index && advance.ordinal < hold.ordinal;
+    const priorDeclaration = low.index > 0 && context[low.index - 1]!.active && namedCutoff(context[low.index - 1]!.body) !== undefined;
+    if (!(followsAdvance && advance.namesGain && advance.cutoff !== undefined || priorDeclaration))
+      throw Error("research_passage_threshold_unbound");
+  }
   const cutoffs = new Set([advance.cutoff, hold.cutoff].filter(v => v !== undefined));
   let named = advance.namesGain || hold.namesGain;
   // An otherwise/that-mark branch has no independent bound. It can only refer to its own decision pair.

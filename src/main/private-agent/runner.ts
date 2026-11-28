@@ -30,7 +30,7 @@ const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description:
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
   calculationDecision: GeneralTaskCalculationSchema.optional(),
-  calculationRevision: z.literal(2).optional(),
+  calculationRevision: z.literal([2, 3]).optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),
@@ -589,7 +589,7 @@ export class GeneralAgentRunner {
       if (contract.calculationDecision) {
         try {
           calculation = new CalculationWriting(contract.calculationDecision, contract.goal, calculationSource(this.options.files),
-            contract.calculationRevision === 2 ? 15 : 14).restore(history);
+            contract.calculationRevision === 3 ? 16 : contract.calculationRevision === 2 ? 15 : 14).restore(history);
         }
         catch { return finish("incomplete", "calculation_reply_invalid"); }
       }

@@ -56,6 +56,41 @@ describe("desktop calculated decisions", () => {
     expect(buildDesktopMappingPacket("research", "Check the protocol", "A source").responseFormat.name).toBe("decision_operand_evidence");
   });
 
+  it("binds an inclusive advancement condition to its own exact gain in either clause order", () => {
+    const sample = "at least 50 eligible records per group", gap = "200 basis points";
+    const operands = { a_total: 100, a_excluded: 0, a_success: 60, b_total: 100, b_excluded: 0, b_success: 62,
+      sampleRequirement: sample, gainRequirement: gap };
+    const parse = (rule: string, revision: 2 | 3 = 3) => parseDesktopDecisionMapping(JSON.stringify({ operands }), "research",
+      "The protocol requires " + sample + ". " + rule, revision);
+    for (const rule of [
+      "Advance when the absolute gain reaches or exceeds 200 basis points.",
+      "When the unrounded rate for B minus the rate for A meets or exceeds 200 basis points, proceed.",
+      "If the gain equals or exceeds 200 basis points then the study may advance.",
+      "The protocol requires a gain of at least 200 basis points.",
+      "The exact gain must reach 200 basis points.",
+      "Advance if there is at least 200 basis points of improvement.",
+      "If there is at least 200 basis points of improvement, advance.",
+      "A gain of at least 200 basis points is required to advance.",
+    ]) {
+      expect(calculateDecision("research", parse(rule))).toMatchObject({ lift_bp: 200, status: "advance" });
+    }
+    expect(() => parse("Advance when the absolute gain reaches or exceeds 200 basis points.", 2)).toThrow("threshold_context_missing");
+    const strict = "The gain must exceed the threshold of 200 basis points.";
+    expect(parse(strict, 2)).toMatchObject({ min_lift_bp: 200 });
+    for (const rule of [
+      strict, "Advance only if the gain is greater than 200 basis points.",
+      "The gain must be at most 200 basis points.", "The previously observed gain was at least 200 basis points.",
+      "When the archived gain reaches or exceeds 200 basis points, the chart labels it high.",
+      "The gain threshold is 300 basis points, with 200 basis points reported for comparison.",
+      "Advance when the lift reaches or exceeds 300 basis points and the enrollment difference reaches or exceeds 200 basis points.",
+      "If the gain reaches or exceeds 200 basis points, do not advance.",
+      "If the gain reaches the threshold of 200 basis points, hold.",
+      "The gain threshold is 200 basis points, exclusive.",
+      "Advance when the A minus B gain is at least 200 basis points.",
+      "Do not advance when the sample floor is met and the gain is at least 200 basis points.",
+    ]) expect(() => parse(rule), rule).toThrow("threshold_context_missing");
+  });
+
   it("states how many extra blocks are needed in each lane, with the corresponding names", () => {
     const data = { special_jobs: 1, special_minutes_each: 55, general_jobs: 1, general_minutes_each: 35,
       special_available_minutes: 0, general_available_minutes: 0, float_blocks_available: 1, float_block_minutes: 20 };

@@ -1423,7 +1423,7 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
-  it.each([[14, true], [15, true], [14, false], [15, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
+  it.each([[14, true], [15, true], [16, true], [14, false], [15, false], [16, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
     const f = fixture(), path = join(f.root, "groups.md");
     const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
     const sampleRequirement = "at least 10 eligible observations per group", gainRequirement = "gain of at least 10 percentage points";
@@ -1436,18 +1436,21 @@ describe("desktop general-task host controller", () => {
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
-    expect(storedRecord(f, task.id).version).toBe(15);
+    expect(storedRecord(f, task.id).version).toBe(16);
     if (version === 14) {
       // Frozen at original desktop creation for exactly this goal, source and deliverable.
       rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
         attestationIdentity: "1dd5f03d77642af698c6966e0bbc3d3c93a035326479200f183c8b6611f735c0" });
+    } else if (version === 15) {
+      rewriteRecord(f, task.id, { version, phaseIdentity: "8eb4d99b2fd978163847b1198bc6a7d4ef934ff4215d959ae48d95b9ab86bd11",
+        attestationIdentity: "031a80a3e0ed3ca786ba697eac61983055adbbfce2192d70356b01073f57aa0d" });
     }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);
     expect(view).toMatchObject({ calculation: "research", status: complete ? "submitted" : "incomplete", canResume: false });
     expect(requests).toEqual([complete ? 2 : 1]);
     const contract = f.executions[0]!.contract;
-    expect(contract.calculationRevision).toBe(version === 15 ? 2 : undefined);
+    expect(contract.calculationRevision).toBe(version === 16 ? 3 : version === 15 ? 2 : undefined);
     expect(GeneralJobContractSchema.safeParse({ ...contract, calculationDecision: undefined, calculationRevision: 2 }).success).toBe(false);
     if (!complete) { expect(view.artifacts).toEqual([]); return; }
     const file = view.artifacts[0]!, ref = { id: task.id, path: file.path, sha256: file.sha256 };

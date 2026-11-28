@@ -88,7 +88,7 @@ export function buildDesktopMappingPacket(family: Family, brief: string, source:
   return packet;
 }
 
-function checkedExcerpt(source: string, text: string): string {
+function checkedExcerpt(source: string, text: string, checkGoverningGain = false): string {
   const quote = text.trim();
   if (!quote || !source.includes(quote)) throw Error("decision_threshold_evidence_missing");
   // Do not admit a copied suffix of a number, e.g. "67 basis points" from "167 basis points".
@@ -99,6 +99,10 @@ function checkedExcerpt(source: string, text: string): string {
   // Include adjacent wording so a short excerpt such as "125 basis points" can be selected.
   const prefix = source.slice(0, match.index).split(/(?:[.!?](?=\s)|[;\n])/u).at(-1) ?? "";
   const suffix = source.slice(match.index + quote.length).split(/(?:[.!?](?=\s)|[;\n])/u)[0];
+  if (checkGoverningGain) {
+    if (!isGoverningGain(prefix, quote, suffix)) throw Error("decision_threshold_context_missing");
+    return quote;
+  }
   const context = prefix.slice(-160) + quote + suffix.slice(0, 100);
   if (!/\b(?:min(?:imum)?|floor|threshold|at least|no (?:fewer|less) than|or (?:more|greater|higher)|requir\w*|qualif\w*|must (?:have|reach|meet|exceed)|cutoff|gate)\b|≥|>=/iu.test(context))
     throw Error("decision_threshold_context_missing");
@@ -108,8 +112,42 @@ function checkedExcerpt(source: string, text: string): string {
 const sourceNumber = /(?<![\w.,+\-])\+?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?![\w.,]\d)/gu;
 const gainUnit = /^\s*(?:[-‐‑–]\s*)?(basis[\s-]+points?|bps?\b|percentage[\s-]+points?|percent[\s-]+points?|p\.?p\.?(?!\w))/iu;
 
-function readResearchThresholds(source: string, sampleText: string, gainText: string) {
-  const sample = checkedExcerpt(source, sampleText), gain = checkedExcerpt(source, gainText);
+/** Resolve the comparison governing this exact amount, not another number in the same policy. */
+function isGoverningGain(prefix: string, quote: string, suffix: string): boolean {
+  if (/[.!?](?=\s)|[;\n]/u.test(quote)) return false;
+  const amounts = [...quote.matchAll(sourceNumber)].filter(m => gainUnit.test(quote.slice(m.index! + m[0].length)));
+  if (amounts.length !== 1) return false;
+  const amount = amounts[0]!;
+  const units = gainUnit.exec(quote.slice(amount.index! + amount[0].length))!;
+  const before = (prefix + quote.slice(0, amount.index)).split(/\b(?:but|however|whereas|while|although|versus)\b/iu).at(-1)!.trim();
+  const after = (quote.slice(amount.index! + amount[0].length + units[0].length) + suffix).trimStart();
+  const subject = before.split(/\band\b/iu).at(-1)!;
+  const metricAfter = /^(?:of\s+)?(?:(?:absolute|unrounded)\s+)*(?:gain|lift|uplift|improvement|increase|change|difference)\b/iu;
+  const outcome = after.replace(metricAfter, "").trimStart();
+  if (!metricAfter.test(after) && !/\b(?:gain|lift|uplift|improvement|increase|change|difference|delta)\b|\bB\s*(?:minus|[-−–])\s*(?:the\s+rate\s+(?:of|for)\s+)?A\b/iu.test(subject)) return false;
+  if (/\bA(?:['’]s\s+rate)?\s*(?:[-‐‑–]?\s*minus\s*[-‐‑–]?|[-−–])\s*(?:the\s+rate\s+(?:of|for)\s+)?B\b/iu.test(subject)) return false;
+  if ([...before.matchAll(sourceNumber)].some(m => gainUnit.test(before.slice(m.index! + m[0].length)))) return false;
+  if (/\b(?:was|were|had|not|never|previous(?:ly)?|historical(?:ly)?|yesterday|last\s+(?:week|month|quarter|year))\b/iu.test(before)) return false;
+
+  const inclusiveComparison = /\b(?:(?:reach(?:es)?|meets?|equals?)\s+or\s+(?:exceeds?|surpasses?)|(?:greater|higher)\s+than\s+or\s+equal\s+to|equal\s+to\s+or\s+(?:greater|higher)\s+than|must\s+(?:reach|meet)|at\s+(?:least|or\s+above)|no\s+(?:less|fewer)\s+than)\s*$|(?:≥|>=)\s*$/iu;
+  const remainder = subject.replace(inclusiveComparison, "");
+  if (/\b(?:exceeds?|surpasses?|(?:more|greater|higher|less|lower)\s+than|below|above|over|at\s+most|no\s+more\s+than|maximum|equals?|strictly|not|never)\b|[<>≤]/iu.test(remainder) ||
+      /^(?:or\s+(?:less|lower|below)|[,(]?\s*exclusive\b)/iu.test(outcome)) return false;
+  // A copied observation can itself say "at least". Require the decision condition or a named minimum.
+  const advancesFirst = /\b(?:advance|proceed|qualify|progress)(?:\s+only)?\s+(?:if|when|once|provided\s+that)\b/iu.test(before);
+  const conditionFirst = /\b(?:if|when|once|provided\s+that)\b/iu.test(before) && !advancesFirst;
+  const advancesAfter = /^(?:,\s*)?(?:then\s+)?(?:(?:the\s+(?:study|trial|project)|we|it)\s+(?:may\s+)?)?(?:advances?|proceeds?|qualif(?:y|ies)|progress(?:es)?)\b/iu.test(outcome);
+  if (conditionFirst && !advancesAfter) return false;
+  const conditional = advancesFirst || conditionFirst;
+  const namedMinimum = /\b(?:min(?:imum)?|floor|threshold|requir\w*|must|cutoff|gate)\b/iu.test(before) ||
+    /^(?:is|are)\s+(?:required|necessary|needed)\s+(?:to\s+(?:advance|proceed|qualify)|for\s+advancement)\b/iu.test(outcome);
+  // The solver implements an inclusive lower bound. Bare strict or upper comparisons are unsupported.
+  const inclusive = inclusiveComparison.test(subject) || /^or\s+(?:more|higher|greater|above)\b/iu.test(after);
+  return inclusive ? conditional || namedMinimum : namedMinimum && /\b(?:minimum|floor|threshold|cutoff|gate|required)\b/iu.test(subject);
+}
+
+function readResearchThresholds(source: string, sampleText: string, gainText: string, revision: 2 | 3) {
+  const sample = checkedExcerpt(source, sampleText), gain = checkedExcerpt(source, gainText, revision === 3);
   const samples = [...sample.matchAll(sourceNumber)].filter(m => !gainUnit.test(sample.slice(m.index! + m[0].length)));
   if (samples.length !== 1 || samples[0]![0].includes(".") ||
       !/\b(?:eligible|minimum|floor|sample|observations?|records?|groups?|arms?|at least|per|each)\b|≥/iu.test(sample))
@@ -129,13 +167,13 @@ function readResearchThresholds(source: string, sampleText: string, gainText: st
   return { min_n: minimumSample, min_lift_bp: gains[0]! };
 }
 
-export function parseDesktopDecisionMapping(text: string, family: Family, source: string): Record<string, unknown> {
+export function parseDesktopDecisionMapping(text: string, family: Family, source: string, revision: 2 | 3 = 2): Record<string, unknown> {
   if (family !== "research") return parseDecisionMapping(text, family);
   assertUniqueJsonObjectMembers(text);
   const mapped = researchEvidence.parse(JSON.parse(text)).operands;
   if (!mapped) throw Error("decision_operands_unsupported");
   const { sampleRequirement, gainRequirement, ...counts } = mapped;
-  return operands.research.parse({ ...counts, ...readResearchThresholds(source, sampleRequirement, gainRequirement) });
+  return operands.research.parse({ ...counts, ...readResearchThresholds(source, sampleRequirement, gainRequirement, revision) });
 }
 
 // All arithmetic uses exact integers. Only checked, JSON-safe values cross the model boundary.

@@ -1,6 +1,6 @@
 ### BL-20261128-0645-grounded-desktop-confirmation-result -- 2026-11-28 -- Five of six new desktop decisions pass after both original failures are repaired
 
-Status: `Verified` for the recorded outcome.
+Status: `Verified`
 
 Scope or hypothesis: Test whether version 15 repairs the two observed failures and transfers across six newly frozen purchasing, staffing and research briefs.
 

@@ -108,7 +108,15 @@ function isGainMetric(value: string): boolean {
 
 /** Parse an inclusive lower bound on a gain; the marker is the selected source occurrence with its own unit. */
 function isLowerBound(expression: string): boolean {
-  const term = expression.trim().replace(/^there (?:is|must be)\s+/u, "").replace(/,/gu, " ");
+  // Once the decision has been identified, a required measurement has the same bound in either voice.
+  const term = expression.trim()
+    .replace(/^it is (?:required|necessary|mandatory) that\s+/u, "")
+    .replace(/^there (?:is|must be|needs to be|has to be)\s+/u, "")
+    .replace(requiredObservation, "")
+    .replace(/\s+(?:is|are) (?:required|needed|necessary|mandatory)$/u, "")
+    .replace(/\s+must be (?:met|achieved|attained|observed|shown|demonstrated)$/u, "")
+    .replace(/\s+(?:is required to|has to|needs to) (be|reach|meet)\b/gu, " must $1")
+    .replace(/,/gu, " ").trim();
   const ge = "(?:at least|no (?:less|fewer) than|not less than|(?:reach(?:es)?|meets?|equals?) or (?:exceeds?|surpasses?)|(?:greater|higher) than or equal to|equal to or (?:greater|higher) than|at or above|>=|≥)";
   const before = new RegExp("^(.+?)\\s+(?:(?:is|be|of|must be|must|should be)\\s+)?" + ge + "\\s*#(?:\\s+(?:inclusive|inclusively))?$", "u").exec(term);
   if (before && isGainMetric(before[1]!)) return true;
@@ -127,10 +135,18 @@ function isLowerBound(expression: string): boolean {
 
 const participant = "(?:the |this |our )?(?:study|trial|project|experiment)";
 const action = "(?:advance|proceed|qualify|move (?:on|forward|to the next (?:review|stage|phase)))";
+const requiredObservation = new RegExp("^(?:it|we|" + participant + ")\\s+(?:(?:must|needs? to|has to|is required to)\\s+(?:achieve|demonstrate|show|record|attain)|needs?|requires?)\\s+", "u");
+const passivePermission = "(?:is (?:eligible|allowed|permitted|authorized|cleared) to)";
 const actionPhrase = new RegExp("^(?:(?:(?:the )?(?:verdict|decision|outcome) is|record|we (?:may|will|should)) )?" + action + "$|^" +
-  participant + "\\s+(?:(?:may|will|should|can|must)\\s+" + action + "|advances|proceeds|qualifies)$", "u");
+  participant + "\\s+(?:(?:may|will|should|can|must|" + passivePermission + ")\\s+" + action + "|advances|proceeds|qualifies)$", "u");
 const authorizedRecipient = new RegExp("^(?:(?:qualifies?|allows?|permits?|authorizes?)\\s+" + participant + "\\s+to\\s+" + action +
   "|makes?\\s+" + participant + "\\s+eligible to\\s+" + action + ")$", "u");
+// In a purpose construction, the recipient and positive action form one argument. The other argument
+// must still parse as an inclusive threshold. An unrelated recipient, negation or extra purpose fails.
+const positivePurpose = "(?:(?:in order\\s+)?(?:for\\s+" + participant + "\\s+)?to\\s+" + action +
+  "|for\\s+(?:" + participant + "'s\\s+)?advancement|so that\\s+" + participant + "\\s+(?:may|can)\\s+" + action + ")";
+const purposeFirst = new RegExp("^" + positivePurpose + ",?\\s+(.+)$", "u");
+const purposeLast = new RegExp("^(.+?)(?:,\\s*|\\s+)" + positivePurpose + "$", "u");
 function conditionalExpression(clause: string): string | undefined {
   // The result and the condition can appear in either order. Validate the whole result, including its recipient.
   const leading = /^(.+?)\s+(?:only\s+)?(?:when|if|once|for|provided that|requires?)\s+(.+)$/u.exec(clause);
@@ -143,12 +159,12 @@ function conditionalExpression(clause: string): string | undefined {
 function governingExpression(sentence: string): string | undefined {
   const main = mainCondition(sentence);
   if (!main || pastOrExample.test(main) || presentation.test(main) || reverse.test(main) || /\b(?:do(?:es)? not|must not|never|deny|denies|refuse)\b/u.test(main)) return;
-  const purpose = new RegExp("^to " + action + ",?\\s+(.+)$", "u").exec(main);
+  const purpose = purposeFirst.exec(main) ?? purposeLast.exec(main);
   const protocol = /^(?:the\s+)?(?:(?:(?:governing|active|study|trial|advancement|decision)\s+)?protocol|(?:governing|advancement|decision|qualification)\s+(?:rule|criterion|policy))\s+requires\s+(?:(?:advancement|advance)\s+(?:for|when)\s+)?(?:any\s+)?(.+)$/u.exec(main);
   const result = /^(.+?)\s+(?:earns?|yields?|gives?|means?|triggers?|qualifies for|is sufficient for|is required for|is required to)\s+(?:(?:an?|the)\s+)?(?:advance(?:ment)?|proceed|advancing)$/u.exec(main);
   const recipient = /^(.+?)\s+((?:qualifies?|allows?|permits?|authorizes?|makes?)\s+.+)$/u.exec(main);
-  const bound = conditionalExpression(main) ?? purpose?.[1] ?? result?.[1] ?? protocol?.[1] ??
-    (recipient && authorizedRecipient.test(recipient[2]!) ? recipient[1] : undefined);
+  const bound = conditionalExpression(main) ?? result?.[1] ?? protocol?.[1] ??
+    (recipient && authorizedRecipient.test(recipient[2]!) ? recipient[1] : undefined) ?? purpose?.[1];
   if (!bound) return;
   const parts = sampleParts(bound);
   if (parts.length === 1) return parts[0];

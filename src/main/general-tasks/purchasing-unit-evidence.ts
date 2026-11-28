@@ -26,14 +26,14 @@ const description = "(?:[ \\t]+[\\p{L}][\\p{L}'’-]*){0,4}?";
 const sizeExpressions = [
   count + description + "\\s*(?:/|\\bper\\s+|\\bin\\s+(?:a|each|one|every)\\s+|\\bto\\s+(?:a|the|each)\\s+|\\b(?:in|to)\\s+the\\s+|\\b(?:a|each)\\s+)" + container + "\\b",
   "\\b" + container + "\\s+(?:of\\s+|(?:holds?|contains?|fits?|carries|has|packs?)\\s+)" + count,
-  "\\b" + container + "\\s*(?:size|quantity|capacity)\\s*[:=]?\\s*" + count,
+  "\\b" + container + "\\s*(?:size|quantity|capacity)\\s*(?:is\\s+|of\\s+|[:=]\\s*)?" + count,
   count + "[- ‑](?:unit|piece|item|count|sheet|bottle|pair)[- ‑]+" + container + "\\b",
   count + "[-‑]" + container + "\\b",
   "\\b(?:units?|items?|pieces?)\\s*(?:per|/)\\s*" + container + "\\s*[:=]\\s*" + count,
 ];
 const priceExpressions = [
   money + "\\s*(?:/\\s*|(?:per|a|one|each|the)\\s+)" + container + "\\b",
-  "\\b(?:per[- ])?" + container + "\\s+(?:price|cost)\\s*[:=]?\\s*" + money,
+  "\\b(?:per[- ])?" + container + "\\s+(?:price|cost)\\s*(?:is\\s+|of\\s+|[:=]\\s*)?" + money,
   "\\b(?:each\\s+)?" + container + "\\s+(?:costs?|is\\s+(?:priced\\s+at\\s+)?|sells?\\s+for\\s+)" + "\\s*" + money,
 ];
 // A price in the same offer can be tied to its size through "packs of 12 cost $86 each".
@@ -66,15 +66,31 @@ function isMerchandisePrice(before: string, after: string): boolean {
   return !/^\s*(?:\/|per\b|a\b|each\s+(?![.,;]|$)\p{L}|(?:setup|deposit|freight|shipping|fee)\b)/iu.test(after);
 }
 
-function readPackTerms(text: string) {
+// A quote may discuss a rival. Its physical location alone does not establish who set a price.
+function supplierName(header: string): string {
+  const afterRole = header.replace(offerHeading, "").replace(/^[\s:(),|/—–-]+/u, "");
+  const name = afterRole.split(/[,:|();.!?—–]|\s+\b(?:quotes?|offers?|supplies|sells|packs?|charges?|bids?)\b/iu)[0]!.trim();
+  return name.length > 1 && name.length <= 90 && !/\d/u.test(name) ? name : "";
+}
+
+function normalizeWords(text: string) {
+  return " " + text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+}
+
+function readPackTerms(text: string, otherSupplier: string, otherRole: "A" | "B") {
   const quantities = new Set<number>(), amounts = new Set<number>();
   const sizeContainers = new Set<string>(), priceContainers = new Set<string>();
   function recordPrice(groups: Record<string, string>, unit: string) {
     amounts.add(priceInCents(groups));
     priceContainers.add(unit);
   }
-  for (const clause of text.split(/(?<=[.!?])\s+|[\r\n]+/u)) {
+  for (const clause of text.split(/(?<=[.!?])\s+|[;\r\n]+/u)) {
     if (nonCurrent.test(clause)) continue;
+    const namedRival = otherSupplier && normalizeWords(clause).includes(normalizeWords(otherSupplier));
+    if (namedRival || new RegExp("\\b(?:supplier|vendor|offer|bid)\\s+" + otherRole + "\\b", "iu").test(clause)) continue;
+    const materialTerm = /\b(?:price|size|quantity|offer|quote|cost|contents?)\b/iu;
+    const unavailable = /\b(?:pending|unknown|undetermined|unconfirmed|unquoted|unspecified|not\s+(?:(?:yet|been|yet been)\s+)?(?:set|determined|quoted|confirmed|provided|specified|available)|to be (?:set|confirmed|determined)|awaiting confirmation)\b/iu;
+    if (materialTerm.test(clause) && unavailable.test(clause)) throw Error("purchase_pack_terms_ambiguous");
     if (/\b(?:rival|competitor|benchmark|another supplier|other vendor)\b/iu.test(clause)) throw Error("purchase_supplier_binding_invalid");
     for (const pattern of sizes) {
       for (const match of clause.matchAll(pattern)) {
@@ -142,7 +158,9 @@ export function parsePurchasingUnitMapping(text: string, source: string) {
     let end = start + 1;
     while (end < lines.length && lines[end]!.trim() && !labels[end] && !selected.includes(end)) end++;
     const body = lines.slice(start, end).join("\n");
-    return { ...rest, ...readPackTerms(body) };
+    const otherRole = role === "A" ? "B" : "A";
+    const otherHeader = lines[role === "A" ? selected[1]! : selected[0]!]!;
+    return { ...rest, ...readPackTerms(body, supplierName(otherHeader), otherRole) };
   }
   return operands.purchasing.parse({ units: data.units, expense_cap_cents: data.expense_cap_cents, cash_cap_cents: data.cash_cap_cents,
     a: read(data.a, "A"), b: read(data.b, "B") });

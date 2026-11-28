@@ -9,7 +9,7 @@ const source = (first: string, second = "crates of 8 cost $16.75 each.") =>
   ["Buy 32 individual markers.", "", "Offer A, Atlas: " + first, "Offer B, Canal: " + second].join("\n");
 
 describe("purchasing quote units", () => {
-  it.each(["12 markers per crate at $21.00 a crate.", "crate size: 12; crate price: $21.00.",
+  it.each(["12 markers per crate at $21.00 a crate.", "crate size: 12; crate price: $21.00.", "Its crate size is 12 units and its crate price is $21.00.",
     "12 markers in each case for $21.00.", "12-unit boxes at $21.00 each."])("reads price and physical pack size from the supplier citation: %s", line => {
     const data = parsePurchasingUnitMapping(mapping(), source(line + " A planning note estimates 3 packs to order."));
     expect(data.a).toMatchObject({ pack_units: 12, pack_price_cents: 2100 });
@@ -24,6 +24,12 @@ describe("purchasing quote units", () => {
     expect(() => parsePurchasingUnitMapping(JSON.stringify(input), evidence)).toThrow();
     expect(() => parsePurchasingUnitMapping(mapping(4, 3), evidence)).toThrow();
     expect(() => parsePurchasingUnitMapping(mapping(1, 4), evidence)).toThrow();
+  });
+  it("binds the price to the supplier who actually quoted it", () => {
+    const missing = source("Each crate contains 12 units. Canal quoted $19 per crate; Atlas has not determined its own merchandise price.");
+    expect(() => parsePurchasingUnitMapping(mapping(), missing)).toThrow();
+    const both = source("Each crate contains 12 units. Canal quoted $19 per crate. Atlas charges $21 per crate.");
+    expect(parsePurchasingUnitMapping(mapping(), both).a.pack_price_cents).toBe(2100);
   });
   it.each(["Buy 3 packs at $21 per pack.", "8 to 12 markers per pack at $21 per pack.",
     "12 per case at $21 per case or 16 per case at $27 per case.", "12 per case with no quoted case price.",

@@ -102,7 +102,8 @@ function mainCondition(sentence: string): string | undefined {
 
 const metricWord = "(?:gain|lift|uplift|improvement|increase|change|difference|delta)";
 function isGainMetric(value: string): boolean {
-  const subject = value.trim().replace(forward, " direction ").replace(/\s+/gu, " ").trim();
+  const subject = value.trim().replace(forward, " direction ").replace(/\s+/gu, " ").trim()
+    .replace(/\s+(?:for|of|in)\s+direction$/u, "");
   return /^(?:(?:an?|the|its|exact|unrounded|signed|absolute|observed|primary|eligible|completion|conversion|success|response|rate|in|of|for|direction)\s*,?\s*)*(?:gain|lift|uplift|improvement|increase|change|difference|delta|direction)(?:\s+(?:in|of)\s+(?:(?:the|eligible|success|completion|conversion)\s+)*rates?)?$/u.test(subject);
 }
 
@@ -139,8 +140,21 @@ const requiredObservation = new RegExp("^(?:it|we|" + participant + ")\\s+(?:(?:
 const passivePermission = "(?:is (?:eligible|allowed|permitted|authorized|cleared) to)";
 const actionPhrase = new RegExp("^(?:(?:(?:the )?(?:verdict|decision|outcome) is|record|we (?:may|will|should)) )?" + action + "$|^" +
   participant + "\\s+(?:(?:may|will|should|can|must|" + passivePermission + ")\\s+" + action + "|advances|proceeds|qualifies)$", "u");
-const authorizedRecipient = new RegExp("^(?:(?:qualifies?|allows?|permits?|authorizes?)\\s+" + participant + "\\s+to\\s+" + action +
+const authorizedRecipient = new RegExp("^(?:(?:qualif(?:y|ies)|allows?|permits?|authorizes?)\\s+" + participant + "\\s+to\\s+" + action +
   "|makes?\\s+" + participant + "\\s+eligible to\\s+" + action + ")$", "u");
+const advancementNoun = "(?:(?:an?|the)\\s+)?(?:advance|advancement|advancing|proceed|proceeding|progression|qualification)";
+const directAdvancement = new RegExp("^" + advancementNoun + "$", "u");
+const actionComplement = new RegExp("^(?:to\\s+" + action + "|for\\s+(?:" + advancementNoun + "|" +
+  participant + "(?:'s\\s+" + advancementNoun + "|\\s+to\\s+" + action + ")))$", "u");
+function outcomeCondition(clause: string): string | undefined {
+  // The relation and its complement have independent roles: e.g. "is enough" + "for the trial to proceed".
+  const status = /^(.+?)\s+(?:(?:is|are)\s+(?:sufficient|enough|adequate|eligible|necessary|required|needed)|suffices?|qualif(?:y|ies))\s+(.+)$/u.exec(clause);
+  if (status && actionComplement.test(status[2]!)) return status[1];
+  const recipient = /^(.+?)\s+((?:qualif(?:y|ies)|allows?|permits?|authorizes?|makes?)\s+.+)$/u.exec(clause);
+  if (recipient && authorizedRecipient.test(recipient[2]!)) return recipient[1];
+  const effect = /^(.+?)\s+(?:earns?|yields?|gives?|means?|triggers?)\s+(.+)$/u.exec(clause);
+  if (effect && directAdvancement.test(effect[2]!)) return effect[1];
+}
 // In a purpose construction, the recipient and positive action form one argument. The other argument
 // must still parse as an inclusive threshold. An unrelated recipient, negation or extra purpose fails.
 const positivePurpose = "(?:(?:in order\\s+)?(?:for\\s+" + participant + "\\s+)?to\\s+" + action +
@@ -161,10 +175,7 @@ function governingExpression(sentence: string): string | undefined {
   if (!main || pastOrExample.test(main) || presentation.test(main) || reverse.test(main) || /\b(?:do(?:es)? not|must not|never|deny|denies|refuse)\b/u.test(main)) return;
   const purpose = purposeFirst.exec(main) ?? purposeLast.exec(main);
   const protocol = /^(?:the\s+)?(?:(?:(?:governing|active|study|trial|advancement|decision)\s+)?protocol|(?:governing|advancement|decision|qualification)\s+(?:rule|criterion|policy))\s+requires\s+(?:(?:advancement|advance)\s+(?:for|when)\s+)?(?:any\s+)?(.+)$/u.exec(main);
-  const result = /^(.+?)\s+(?:earns?|yields?|gives?|means?|triggers?|qualifies for|is sufficient for|is required for|is required to)\s+(?:(?:an?|the)\s+)?(?:advance(?:ment)?|proceed|advancing)$/u.exec(main);
-  const recipient = /^(.+?)\s+((?:qualifies?|allows?|permits?|authorizes?|makes?)\s+.+)$/u.exec(main);
-  const bound = conditionalExpression(main) ?? result?.[1] ?? protocol?.[1] ??
-    (recipient && authorizedRecipient.test(recipient[2]!) ? recipient[1] : undefined) ?? purpose?.[1];
+  const bound = conditionalExpression(main) ?? outcomeCondition(main) ?? protocol?.[1] ?? purpose?.[1];
   if (!bound) return;
   const parts = sampleParts(bound);
   if (parts.length === 1) return parts[0];
@@ -185,6 +196,7 @@ function gainValue(sentence: string): number | undefined {
 function operativeAlternative(sentence: string): boolean {
   if (pastOrExample.test(sentence) || presentation.test(sentence) || displayOnly.test(sentence)) return false;
   const threshold = [...sentence.matchAll(amountAndUnit)].length > 0 || /\b(?:equal(?:ity)?|exactly (?:at|on) the (?:threshold|boundary))\b/u.test(sentence);
+  if (threshold && outcomeCondition(mainCondition(sentence) ?? sentence)) return true;
   return threshold && /\b(?:advance|proceed|qualify|advancement|hold|reject|protocol)\b/u.test(sentence) && /\b(?:if|when|for|requires?|at least|threshold|minimum|exceeds?|earns?|yields?|equality)\b/u.test(sentence);
 }
 

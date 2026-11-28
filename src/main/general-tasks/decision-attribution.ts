@@ -144,7 +144,9 @@ function research(data: Values, by: Regions) {
       number + String.raw`\s+(?:original|recorded|logged|total|enrolled|initial|raw)\b`,
       number + String.raw`\s+(?:(?:visitor|user|customer|participant|service)\s+)?${observation}\s+(?:were\s+)?(?:recorded|logged|enrolled|collected|in total)\b`,
       String.raw`\b(?:of|had|with|recorded|logged|included|enrolled|total(?: was| is| of)?|there (?:were|are))\s*[:=]?\s*${number}\s+(?:(?:recorded|original|visitor|customer)\s+)?${observation}\b`,
-      String.raw`\b(?:total|records logged|observations|records)\s*[:=]\s*${number}`,
+      String.raw`\b(?:total(?:\s+${observation})?|records logged)\s*[:=]\s*${number}`,
+      // An unqualified field is a total only at a field boundary: "excluded records:" has its own meaning.
+      String.raw`(?:^|[.;:,|])\s*${observation}\s*[:=]\s*${number}`,
       String.raw`(?:^|[:;])\s*${number}\s+(?:(?:visitor|user|customer)\s+)?(?:records?|sessions?|visits?|observations?|invitations?|trials?|readings?)\s*[,;]`,
     ]));
   }
@@ -155,6 +157,7 @@ function fee(t: string, shared: string, name: string) {
   const between = "(?:[a-z’'-]+[ -]){0,3}";
   const v = evidence(t, [
     money + String.raw`\s+(?:(?:refundable|one-time|flat|order|bin|tote|crate|rack|transit|carton|pallet[- ]share|equipment|container|returnable)\s+){0,3}${name}\b`,
+    money + String.raw`\s+for\s+(?:the\s+)?(?:refundable\s+)?${name}\b`,
     String.raw`\b${name}(?:\s+(?:fee|charge|cost))?\s*(?:(?:is|was|equals|of|at|costs|runs|totals)\s+|[:=]\s*)?${money}`,
     ...(name === feeNames.refundable_deposit_cents ? [String.raw`\brefundable\s+${money}\s+${between}deposit\b`] : []),
   ], 100);
@@ -165,7 +168,8 @@ function fee(t: string, shared: string, name: string) {
   }
   return v;
 }
-const spending = "(?:economic |order |total )?expense", cash = "(?:(?:placement|upfront|immediate) cash|cash(?: at placement| available at placement)?|payment at placement)";
+const spending = "(?:economic |order |total )?expense";
+const cash = "(?:(?:placement|upfront|immediate) cash|cash(?: (?:(?:due|available) )?at placement)?|payment at placement)";
 function cap(t: string, unit: string) {
   return evidence(t, [
     String.raw`\b${unit}\s*(?:(?:limit|ceiling|cap|budget|available|maximum)\s*)?(?:(?:is|of|equals|may be|must be)\s+)?(?:(?:limited to|up to|cannot exceed|must not exceed|can be at most|no more than|capped at)\s+)?[:=]?\s*${money}`,
@@ -177,7 +181,7 @@ function purchasing(data: Values, source: string, by: Regions) {
   const t = normalized(source);
   const rows = t.split(/(?<=[.!?])\s+|\n/u);
   const shared = rows.filter(s => /\b(?:both (?:quotes|offers|suppliers|bids)|neither (?:supplier|offer)|for (?:both|either) (?:offers?|quotes?|suppliers?))\b/u.test(s)).join(". ");
-  const global = rows.filter(s => /\b(?:caps?|ceilings?|limit(?:s|ed)?|budget|available|up to|cannot exceed|at most|maximum|capped)\b/u.test(s)).join("\n");
+  const global = rows.filter(s => /\b(?:caps?|ceilings?|limit(?:s|ed)?|budget|available|up to|(?:cannot|must not) exceed|no more than|at most|maximum|capped)\b/u.test(s)).join("\n");
   const quantity = evidence(t, [String.raw`\b(?:need(?:s)?|require(?:s)?|(?:a )?batch of|order (?:is )?for|supply|procure|purchase|buy|cover all|demand(?: is| of)?|order quantity(?: is| of)?|request(?: is)? for)\s+${number}\s+(?!whole |packs?\b|cases?\b|cartons?\b|%)`]);
   verify(data.units, quantity);
   const expenseCap = cap(global, spending);
@@ -198,8 +202,11 @@ function purchasing(data: Values, source: string, by: Regions) {
     const offer = data[side === "first" ? "a" : "b"] as Values;
     if (!offer) attributionFailure();
     for (const [key, name] of Object.entries(feeNames)) verify(offer[key], fee(part, shared, name));
-    const upfront = evidence(part, [number + String.raw`\s*(?:%|percent)\s+(?:of (?:the )?(?:order |total )?(?:expense|cost|price|invoice)|(?:due |payable )?(?:upfront|up front|at placement))`,
-      String.raw`(?:pay|pays|payment|upfront|placement cash)\s*(?:is|at|of)?\s*${number}\s*%`], 100);
+    const upfront = evidence(part, [
+      number + String.raw`\s*(?:%|percent)\s+(?:of (?:the )?(?:order |total )?(?:expense|cost|price|invoice)|(?:due |payable )?(?:upfront|up front|at placement))`,
+      String.raw`\b(?:pay|pays|payment|upfront|placement cash)\s*(?:is|at|of)?\s*${number}\s*%`,
+      String.raw`\b(?:up[ -]?front|placement)\s+(?:share|portion|percentage|fraction)(?:\s+of\s+(?:the\s+)?(?:total\s+)?(?:expense|cost|price|invoice))?\s*(?:is|equals|of|[:=])\s*${number}\s*(?:%|percent\b)`,
+    ], 100);
     if (/\b(?:full payment|pay in full|payment in full|100%)\s+(?:at placement|up[ -]?front)/u.test(part + " " + shared)) upfront.add(10000);
     verify(offer.upfront_bps, upfront);
   }
@@ -216,10 +223,11 @@ function staffing(data: Values, source: string, by: Regions) {
     ]));
     verify(data[pre + "_minutes_each"], evidence(t,  [number + String.raw`\s*[- ]\s*minute\s+(?:jobs?|tasks?|appointments?|cases?)\b`,
       number + String.raw`\s*[- ]?\s*(?:minutes?|mins?)\s+(?:for each|per|each|apiece)\b`,
-      String.raw`\b(?:at|each (?:takes|requires|needs)|budgeted at|per (?:job|item|case)[:=])\s*${number}\s*(?:minutes?|mins?)\b`]));
+      String.raw`\b(?:at|each (?:takes?|taking|requires?|requiring|needs?|needing)|budgeted at|per (?:job|item|case)[:=])\s*${number}\s*(?:minutes?|mins?)\b`]));
     verify(data[pre + "_available_minutes"], evidence(t, [
       number + String.raw`\s+(?:dedicated|available|staffed)(?:\s+[\p{L}'-]+){0,3}\s+(?:minutes?|mins?)\b`,
       number + String.raw`\s+(?:minutes?|mins?)\s+(?:dedicated|available|from the|for (?!each\b))\b`,
+      String.raw`\b(?:dedicated|available|staffed) (?:time|capacity)(?: available)?\s*(?:is|of|equals|[:=])\s*${number}\s+(?:minutes?|mins?)\b`,
       String.raw`\b(?:dedicated (?:[\p{L}'-]+\s+){0,3}(?:time (?:is|of)|can provide)|can give (?:this work|that queue|this lane)|(?:clerk|specialist|worker|team|lane) (?:has|gets|can supply)|availability[:=])\s*${number}\s+(?:minutes?|mins?)\b`,
     ]));
   }

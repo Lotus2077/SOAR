@@ -39,8 +39,9 @@ export function calculationCallLimit(family: GeneralTaskCalculation, revision?: 
 // Never put a schema exception or copied source text in the rejection receipt.
 const rejectionCodes = new Set([
   "decision_operand_attribution", "decision_label_attribution", "decision_governing_terms_omitted",
-  "decision_passage_repair_declined", "decision_operands_unsupported", "decision_inconsistent_counts",
+  "decision_passage_repair_declined", "decision_passage_repair_exhausted", "decision_operands_unsupported", "decision_inconsistent_counts",
   "research_passage_unsupported", "research_passage_invalid_counts", "research_passage_no_unique_policy",
+  "research_passage_multiple_unbound", "research_passage_ambiguous", "research_passage_fragment", "research_passage_unbound",
   "research_passage_conflicting_sample_outcome", "research_passage_sample_unbound", "research_passage_action_unbound",
   "research_passage_direction_unbound", "research_passage_threshold_unbound", "research_passage_incompatible_actions",
   "research_passage_competing_direction", "research_passage_competing_sample", "research_passage_competing_gain",

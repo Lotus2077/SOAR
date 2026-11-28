@@ -56,6 +56,34 @@ describe.each([purchasing, staffing, research])("$family decision attribution", 
 });
 
 describe("field roles in original text", () => {
+  it("keeps an observation total distinct from its labelled subsets", () => {
+    const src = "Group A: Amber. Total visits: 10. Excluded visits: 3. Eligible successes: 4.\nGroup B: Blue. Visits: 12. Excluded visits: 2. Eligible successes: 6.";
+    const data = { a_total: 10, a_excluded: 3, a_success: 4, b_total: 12, b_excluded: 2, b_success: 6 };
+    expect(() => verifyDecisionOperands("research", src, data)).not.toThrow();
+    expect(() => verifyDecisionOperands("research", src, { ...data, a_total: 3 })).toThrow("decision_operand_attribution");
+    expect(() => verifyDecisionOperands("research", src.replace("Total visits: 10.", ""), { ...data, a_total: 3 })).toThrow("decision_operand_attribution");
+  });
+
+  it("distinguishes the duration of each job from the lane's stated time budget", () => {
+    const src = "Specialist lane: Silver. It has 3 jobs, each taking 28 minutes. Dedicated capacity available is 65 minutes.\nGeneral lane: Gold. It has 4 jobs, each needing 35 minutes. Staffed time: 105 minutes.\nThe shared pool contains two float blocks of 15 minutes.";
+    const data = { special_jobs: 3, special_minutes_each: 28, special_available_minutes: 65, general_jobs: 4, general_minutes_each: 35, general_available_minutes: 105, float_blocks_available: 2, float_block_minutes: 15 };
+    expect(() => verifyDecisionOperands("staffing", src, data)).not.toThrow();
+    for (const wrong of [{ general_minutes_each: 105 }, { special_available_minutes: 105 }]) {
+      expect(() => verifyDecisionOperands("staffing", src, { ...data, ...wrong })).toThrow("decision_operand_attribution");
+    }
+  });
+
+  it("binds charge purposes and payment shares within each named quote", () => {
+    const src = "Buy 10 cards. Expense limit is $65. Cash due at placement must not exceed $50.\nOffer A: Mint. One pack of 5 cards costs $10. It charges $3 for setup and $2 for freight. Deposit is $8. The upfront portion of the invoice is 25%.\nOffer B: Bronze. One pack of 5 cards costs $9. It charges $2 for setup and $3 for freight. Deposit is $5. The placement percentage of total expense is 40 percent.";
+    const data = { units: 10, expense_cap_cents: 6500, cash_cap_cents: 5000,
+      a: { ...offer, setup_cents: 300, freight_cents: 200, refundable_deposit_cents: 800, upfront_bps: 2500 },
+      b: { ...offer, setup_cents: 200, freight_cents: 300, refundable_deposit_cents: 500, upfront_bps: 4000 } };
+    expect(() => verifyDecisionOperands("purchasing", src, data)).not.toThrow();
+    for (const wrong of [{ setup_cents: 200 }, { upfront_bps: 4000 }]) {
+      expect(() => verifyDecisionOperands("purchasing", src, { ...data, a: { ...data.a, ...wrong } })).toThrow("decision_operand_attribution");
+    }
+  });
+
   it("checks each charge and limit on its dimension, including cents and a full unlabelled quote", () => {
     const source = "Buy 13 visitors' badges.\nAmber Works: packs of 5 cost $3.20 each. Setup is $7.25, freight is $8.10 and the refundable deposit is $12.15. Pay 32.5% of expense at placement.\nBlue Works: packs of 5 cost $2.25 each. Setup is $8.10, freight is $12.15 and the refundable deposit is $7.25. Pay 65% of expense at placement.\n\nExpense is limited to $72.40. Cash at placement cannot exceed $53.60.";
     const data = { units: 13, expense_cap_cents: 7240, cash_cap_cents: 5360,

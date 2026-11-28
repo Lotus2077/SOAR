@@ -29,7 +29,7 @@ describe("backlog item 6 (finding A6): the run-reasons table", () => {
 
   it("pins the resumable set, and no exact resumable entry is one a terminal rule would also cover", () => {
     const resumable = Object.keys(RUN_REASONS).filter(isResumableRunReason).sort();
-    expect(resumable).toEqual(["cancelled_or_deadline", "checkpoint_saved", "cleanup_required", "consultation_pending", "consultation_ready",
+    expect(resumable).toEqual(["calculation_output_unavailable", "cancelled_or_deadline", "checkpoint_saved", "cleanup_required", "consultation_pending", "consultation_ready",
       "execution_context_unavailable", "interrupted", "job_already_completed", "job_context_busy", "model_output_incomplete", "model_unavailable",
       "one_complete_tool_action_required", "orphan_cleanup_required", "packet_scan_unavailable", "paused", "runtime_failure_progress_preserved", "runtime_unavailable"]);
     for (const reason of resumable) {

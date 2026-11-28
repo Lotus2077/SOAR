@@ -11,6 +11,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
+  GENERAL_TASK_CALCULATION_OUTPUT_NAME, GeneralTaskCalculationSchema, type GeneralTaskCalculation,
   GENERAL_TASK_REVIEW_DELIVERABLES,
   GENERAL_TASK_REVIEW_OUTPUT_NAME,
   GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME,
@@ -139,6 +140,7 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
   const [profile, setProfile] = useState<"" | "standard" | "heavy">("");
   const [research, setResearch] = useState(false);
   const [review, setReview] = useState(false);
+  const [calculation, setCalculation] = useState<GeneralTaskCalculation | "">("");
   const [vendorMemo, setVendorMemo] = useState<GeneralTaskVendorMemoArm | "">("");
   const [action, setAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -265,8 +267,8 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
   const urls = sourceUrls.split(/\r?\n/u).map(value => value.trim()).filter(Boolean);
   // Backlog item 13b: a document review carries no public-or-synthetic declaration, and its output name is fixed to the summary E6 graded.
   const createInput = {
-    goal, outputName: vendorMemo ? GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME : review ? GENERAL_TASK_REVIEW_OUTPUT_NAME : outputName, ...(review ? {} : { publicOrSynthetic: attested }),
-    ...(vendorMemo ? { vendorMemo, profile: "heavy" as const } : profile ? { profile } : {}),
+    goal, outputName: calculation ? GENERAL_TASK_CALCULATION_OUTPUT_NAME : vendorMemo ? GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME : review ? GENERAL_TASK_REVIEW_OUTPUT_NAME : outputName, ...(review ? {} : { publicOrSynthetic: attested }),
+    ...(calculation ? { calculation, profile: "heavy" as const } : vendorMemo ? { vendorMemo, profile: "heavy" as const } : profile ? { profile } : {}),
     ...(routing === "ask_before_consulting" ? { routing } : {}),
     ...(selection ? { inputSelectionId: selection.id } : {}),
     ...(urls.length ? { publicSources: { urls, dnsResolver, allowPublicRetrieval: retrievalAllowed } } : {}),
@@ -287,7 +289,7 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
       accept(created); selectionEpoch.current += 1; selected.current = created.id; setSelectedId(created.id); resetPreview();
       setGoal(""); setSelection(null); setAttested(false); setOutputName("report.md");
       setSourceUrls(""); setDnsResolver("system"); setRetrievalAllowed(false);
-      setRouting("local_only"); setResearch(false); setReview(false); setVendorMemo(""); resetConsultation();
+      setRouting("local_only"); setResearch(false); setReview(false); setVendorMemo(""); setCalculation(""); resetConsultation();
       const started = await api.startGeneralTask(created.id); accept(started);
     } catch { if (mounted.current) setError(saved ? "The task was saved but could not start. Use Start task to try starting this saved task." : "The task could not be created. Check your inputs and try again."); }
     finally { busy.current = false; if (mounted.current) setAction(null); }
@@ -415,6 +417,7 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
   const validSources = !urls.length || GeneralTaskCreateInputSchema.shape.publicSources.safeParse({ urls, dnsResolver, allowPublicRetrieval: true }).success;
   const vendorSourcesFit = vendorMemo !== "reviewed" || !selection || generalTaskConsultationFilesFit(selection.files, true);
   const validInput = GeneralTaskCreateInputSchema.safeParse(createInput).success && (routing === "local_only" || availability?.consultation?.available === true) &&
+    (!calculation || availability?.calculationAvailable === true && !!selection?.files.length && selection.files.every(f => /\.(?:txt|md|markdown)$/iu.test(f.name))) &&
     (!vendorMemo || !!availability?.vendorMemo && (vendorMemo === "local" || availability.vendorMemo.reviewAvailable && vendorSourcesFit)) &&
     // Backlog item 13a: a research task reads at least one input file and writes a document; the controller refuses anything else.
     (!research || selection !== null && RESEARCH_DOCUMENT.test(outputName)) &&
@@ -446,30 +449,40 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
         </div>
         {!selectedId ? <form className="general-form" aria-label="New general task" onSubmit={startNew}>
           <h2>What would you like to make?</h2>
-          {(availability?.vendorMemo || vendorMemo) && <label className="general-field"><span>Deliverable</span><select value={vendorMemo ? "vendor" : "general"} disabled={!!action || review || research}
+          {(availability?.vendorMemo || availability?.calculationAvailable || vendorMemo || calculation) && <label className="general-field"><span>Deliverable</span><select value={calculation ? "calculation-" + calculation : vendorMemo ? "vendor" : "general"} disabled={!!action || review || research}
             onChange={event => {
-              setVendorMemo(event.target.value === "vendor" ? "local" : ""); setAttested(false);
-              if (event.target.value === "vendor") { setRouting("local_only"); setSourceUrls(""); setRetrievalAllowed(false); }
+              const picked = GeneralTaskCalculationSchema.safeParse(event.target.value.replace(/^calculation-/u, ""));
+              setCalculation(picked.success ? picked.data : ""); setVendorMemo(event.target.value === "vendor" ? "local" : ""); setAttested(false);
+              if (event.target.value === "vendor" || picked.success) { setRouting("local_only"); setSourceUrls(""); setRetrievalAllowed(false); }
             }}>
             <option value="general">General task</option><option value="vendor" disabled={!availability?.vendorMemo}>Vendor decision memo</option>
-          </select></label>}
+            {availability?.calculationAvailable && <>
+              <option value="calculation-purchasing">Purchasing calculation</option>
+              <option value="calculation-staffing">Staffing calculation</option>
+              <option value="calculation-research">Research comparison</option>
+            </>}
+          </select>{calculation && <small>{{
+            purchasing: "Compare two whole-pack offers against economic expense and placement cash limits.",
+            staffing: "Allocate whole float blocks across a specialist lane and a general lane.",
+            research: "Compare two eligible-group success rates against sample-size and lift thresholds.",
+          }[calculation]}</small>}</label>}
           <label className="general-field"><span>Task goal</span><textarea value={goal} maxLength={16000} disabled={!!action} placeholder={review ? "Describe what to review in your document." : "Describe the result you need. Add files or public sources below if useful."} onChange={event => { setGoal(event.target.value); setAttested(false); }} /></label>
           {vendorMemo ? <label className="general-field"><span id="vendor-review-label">Memo review</span><select value={vendorMemo} disabled={!!action} aria-labelledby="vendor-review-label" aria-describedby="vendor-review-hint"
             onChange={event => { setVendorMemo(event.target.value as GeneralTaskVendorMemoArm); setAttested(false); }}>
             <option value="local">Finish locally</option><option value="reviewed" disabled={!availability?.vendorMemo?.reviewAvailable}>Review with OpenAI</option>
           </select><small id="vendor-review-hint">{vendorMemo === "reviewed" ? "SOAR drafts locally, then shows you the brief, supplied text and complete memo for one cloud review. Approve the exact packet and maximum charge before sending."
             : "The local model writes the memo from your supplied sources."} {!availability?.vendorMemo?.reviewAvailable && availability?.vendorMemo?.reason}</small></label>
-          : <label className="general-field"><span id="general-consultation-label">Consultation mode</span><select value={routing} disabled={!!action || research || review} onChange={event => setRouting(event.target.value as GeneralTaskRouting)} aria-labelledby="general-consultation-label" aria-describedby="general-consultation-hint">
+          : <label className="general-field"><span id="general-consultation-label">Consultation mode</span><select value={routing} disabled={!!action || research || review || !!calculation} onChange={event => setRouting(event.target.value as GeneralTaskRouting)} aria-labelledby="general-consultation-label" aria-describedby="general-consultation-hint">
             <option value="local_only">Local only</option><option value="ask_before_consulting" disabled={!availability?.consultation?.available}>Ask before consulting</option>
           </select><small id="general-consultation-hint">{availability?.consultation?.available
             ? routing === "ask_before_consulting" ? `The local coordinator may pause once to ask ${availability.consultation.model ?? "the configured consultant"}. You must review its exact packet and charge, approve, then Resume. No automatic consultation.` : "Use only the owned local model. No consultant packet or charge will be proposed."
             : availability?.consultation?.reason ?? "Consultation is unavailable. Configure an explicit host consultant profile to enable it; local-only tasks remain available."}</small></label>}
-          <div className="general-field"><span>{vendorMemo ? "Purchasing sources (required)" : review ? "Document to review (required)" : "Input files (optional)"}</span><div className="general-actions">
+          <div className="general-field"><span>{calculation ? "Calculation sources (required)" : vendorMemo ? "Purchasing sources (required)" : review ? "Document to review (required)" : "Input files (optional)"}</span><div className="general-actions">
             <button type="button" className="general-button" disabled={!api || !!action} onClick={() => void chooseInputs()}><FolderOpen aria-hidden="true" />{action === "choose" ? "Opening picker…" : selection ? "Change files" : "Choose files"}</button>
             {selection && <button type="button" className="general-button general-button-quiet" disabled={!!action} onClick={() => { setSelection(null); setAttested(false); }}>Clear files</button>}
-          </div>{selection ? <ul className="general-selected-files" aria-label="Selected input files">{selection.files.map(file => <li className="general-file-row" key={file.path}><span>{file.name}</span><small>{size(file.bytes)}</small></li>)}</ul> : <small>{vendorMemo ? "Choose the public or synthetic plain-text quotes and purchasing requirements." : review ? "Choose one .docx to start the review." : "No files selected. You can start from a goal alone."} Selected originals stay unchanged.</small>}</div>
+          </div>{selection ? <ul className="general-selected-files" aria-label="Selected input files">{selection.files.map(file => <li className="general-file-row" key={file.path}><span>{file.name}</span><small>{size(file.bytes)}</small></li>)}</ul> : <small>{calculation ? "Choose the public or synthetic plain-text sources for the calculation." : vendorMemo ? "Choose the public or synthetic plain-text quotes and purchasing requirements." : review ? "Choose one .docx to start the review." : "No files selected. You can start from a goal alone."} Selected originals stay unchanged.</small>}</div>
           {!vendorSourcesFit && <p role="alert" className="general-notice general-error">The selected files exceed the review packet limit. Choose up to seven files of 32 KiB each, with room for the memo in a 64 KiB total, or finish locally.</p>}
-          {!vendorMemo && availability?.research ? <div className="general-field general-research-option">
+          {!vendorMemo && !calculation && availability?.research ? <div className="general-field general-research-option">
             <label className="general-ack"><input type="checkbox" checked={research} disabled={!!action || !availability.research.available || review} aria-describedby="general-research-hint"
               onChange={event => { const on = event.target.checked; setResearch(on); setAttested(false); if (on) { setProfile(""); setRouting("local_only"); setSourceUrls(""); setRetrievalAllowed(false); } }} />
               <span>Local research first (beta): the local model reads every input file in full and builds a cited evidence packet before the writer starts.</span></label>
@@ -477,14 +490,14 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
               ? " Heavy profile and local only, with at least one text input file and a document deliverable (.md, .txt, .html, .docx or .pdf). Pausing or quitting while the research stage runs ends the task." : ""}</small>
           </div> : null}
           {/* Backlog item 13b: the document review option, offered only while the host offers it; never beside research. */}
-          {!vendorMemo && availability?.review ? <div className="general-field general-review-option">
+          {!vendorMemo && !calculation && availability?.review ? <div className="general-field general-review-option">
             <label className="general-ack"><input type="checkbox" checked={review} disabled={!!action || !availability.review.available || research} aria-describedby="general-review-hint"
               onChange={event => { const on = event.target.checked; setReview(on); setAttested(false); if (on) { setProfile(""); setRouting("local_only"); setSourceUrls(""); setRetrievalAllowed(false); } }} />
               <span>Review one document (beta): the local model reviews one .docx in a single sample and writes a summary, an edit plan, a redline, a clean copy, an issues list and a hygiene report.</span></label>
             <small id="general-review-hint">{availability.review.reason}{review
               ? ` Heavy profile and local only, with exactly one .docx among the input files; any other file you add is context. The summary is ${GENERAL_TASK_REVIEW_OUTPUT_NAME}. You make no public-or-synthetic declaration for a review.` : ""}</small>
           </div> : null}
-          {!vendorMemo && <div className="general-public-inputs">
+          {!vendorMemo && !calculation && <div className="general-public-inputs">
             <label className="general-field"><span id="general-sources-label">Public source URLs (optional)</span><textarea aria-labelledby="general-sources-label" className="general-source-urls" value={sourceUrls} maxLength={6146} disabled={!!action || research || review} aria-invalid={!validSources} aria-describedby="general-source-hint" placeholder="https://example.org/source" onChange={event => { setSourceUrls(event.target.value); setRetrievalAllowed(false); setAttested(false); }} /><small id="general-source-hint">{validSources ? "Up to three exact HTTPS URLs, one per line. Paths and queries are included. URLs in the goal do not grant network permission." : "Use one to three distinct public HTTPS URLs, with no credentials or fragments. Check each complete address."}</small></label>
             {urls.length > 0 ? <>
               <label className="general-field"><span id="general-dns-label">Hostname lookup</span><select aria-labelledby="general-dns-label" value={dnsResolver} disabled={!!action} aria-describedby="general-dns-hint" onChange={event => { setDnsResolver(event.target.value as "system" | "cloudflare_v1"); setRetrievalAllowed(false); }}><option value="system">System resolver</option><option value="cloudflare_v1">Cloudflare public DNS</option></select><small id="general-dns-hint">{dnsResolver === "cloudflare_v1" ? "Cloudflare receives hostname lookups for these sources. Page requests go to the listed sites. This choice is saved with the task." : "Use the system's configured hostname resolver. This choice is saved with the task."}</small></label>
@@ -492,10 +505,10 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
             </> : <p className="general-hint">No public retrieval will be permitted for this task.</p>}
           </div>}
           {availability?.profiles?.length ? <label className="general-field"><span id="general-profile-label">Model profile</span>
-            <select value={research || review || vendorMemo ? "heavy" : profile} disabled={!!action || research || review || !!vendorMemo} aria-labelledby="general-profile-label" onChange={event => setProfile(event.target.value as "" | "standard" | "heavy")}>
+            <select value={research || review || vendorMemo || calculation ? "heavy" : profile} disabled={!!action || research || review || !!vendorMemo || !!calculation} aria-labelledby="general-profile-label" onChange={event => setProfile(event.target.value as "" | "standard" | "heavy")}>
               <option value="">Default ({availability.profile ?? "heavy"})</option>{availability.profiles.map(name => <option key={name} value={name}>{name === "heavy" ? "heavy — thinking on, long outputs" : "standard — thinking off, short outputs"}</option>)}
             </select><small>The profile sets the model's thinking mode, output limit and the task's allowances. It is fixed once the task is created.</small></label> : null}
-          <label className="general-field"><span id="general-output-label">Output filename</span><input value={createInput.outputName} maxLength={120} disabled={!!action || review || !!vendorMemo} aria-labelledby="general-output-label" aria-invalid={!review && !vendorMemo && !validOutputName} aria-describedby="general-output-hint" onChange={event => { setOutputName(event.target.value); setAttested(false); }} /><small id="general-output-hint">{vendorMemo ? "The memo exports as plain text." : review ? `A review's summary is always ${GENERAL_TASK_REVIEW_OUTPUT_NAME}, beside its five other deliverables.` : validOutputName ? "A single filename, such as report.md or presentation.pptx." : "Use one filename starting with a letter or number, with no folders or '..'."}</small></label>
+          <label className="general-field"><span id="general-output-label">Output filename</span><input value={createInput.outputName} maxLength={120} disabled={!!action || review || !!vendorMemo || !!calculation} aria-labelledby="general-output-label" aria-invalid={!review && !vendorMemo && !calculation && !validOutputName} aria-describedby="general-output-hint" onChange={event => { setOutputName(event.target.value); setAttested(false); }} /><small id="general-output-hint">{calculation ? "The calculated decision exports as plain text." : vendorMemo ? "The memo exports as plain text." : review ? `A review's summary is always ${GENERAL_TASK_REVIEW_OUTPUT_NAME}, beside its five other deliverables.` : validOutputName ? "A single filename, such as report.md or presentation.pptx." : "Use one filename starting with a letter or number, with no folders or '..'."}</small></label>
           {/* Backlog item 13b: a document review runs by the owner's waiver and declares nothing public or synthetic. */}
           {!review && <label className="general-ack"><input type="checkbox" checked={attested} disabled={!!action} onChange={event => setAttested(event.target.checked)} /><span>I confirm that my task goal, any selected files and source URLs contain only public or synthetic material. Real private data is not qualified for this pilot.</span></label>}
           <button className="general-button general-button-primary" type="submit" disabled={!api || !availability?.available || checkingAvailability || !!action || !validInput}><Play aria-hidden="true" />{action === "create" ? "Saving and starting…" : "Create and start task"}</button>

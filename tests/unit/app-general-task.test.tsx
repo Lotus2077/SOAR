@@ -62,6 +62,21 @@ function exactPreview(): GeneralTaskConsultationPreview {
     prices: { inputMicrousdPerMillion: 1000000, outputMicrousdPerMillion: 2000000, cachedInputMicrousdPerMillion: 500000 },
     maxOutputTokens: 4096, selectedPaths: ["input/public.txt"], omittedPaths: ["output/partial.md"], expiresAt: Date.now() + 60000 };
 }
+describe("calculated decisions", () => {
+  it.each(["purchasing", "staffing", "research"] as const)("creates the %s rule through the desktop deliverable picker", async calculation => {
+    const user = userEvent.setup(), { api } = fixture([], { ...ready, calculationAvailable: true });
+    api.chooseGeneralTaskInputs.mockResolvedValue({ ...selectedFiles, files: [{ ...selectedFiles.files[0]!, path: "input/terms.md", name: "terms.md" }] });
+    render(<GeneralTaskWorkspace api={api} />);
+    await user.selectOptions(await screen.findByRole("combobox", { name: "Deliverable" }), "calculation-" + calculation);
+    expect(screen.getByRole("textbox", { name: "Output filename" })).toHaveValue("decision.txt");
+    expect(screen.getByRole("button", { name: "Create and start task" })).toBeDisabled();
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create and start task" }));
+    expect(api.createGeneralTask).toHaveBeenCalledExactlyOnceWith({ goal: "Audit the invoice batch", calculation, profile: "heavy", outputName: "decision.txt",
+      inputSelectionId: selectedFiles.id, publicOrSynthetic: true });
+    expect(api.decideGeneralTaskConsultation).not.toHaveBeenCalled();
+  });
+});
 describe("vendor decision memo", () => {
   const vendorReady = { ...ready, vendorMemo: { reviewAvailable: true, reason: "Available." } };
   it.each(["local", "reviewed"] as const)("creates the selected %s route and starts with no approval", async arm => {

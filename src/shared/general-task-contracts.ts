@@ -4,6 +4,9 @@ export const GeneralTaskIdSchema = z.string().uuid();
 export const GeneralTaskRoutingSchema = z.enum(["local_only", "ask_before_consulting"]);
 export type GeneralTaskRouting = z.infer<typeof GeneralTaskRoutingSchema>;
 export const GENERAL_TASK_VENDOR_MEMO_OUTPUT_NAME = "vendor-memo.txt";
+export const GENERAL_TASK_CALCULATION_OUTPUT_NAME = "decision.txt";
+export const GeneralTaskCalculationSchema = z.enum(["purchasing", "staffing", "research"]);
+export type GeneralTaskCalculation = z.infer<typeof GeneralTaskCalculationSchema>;
 export const GENERAL_TASK_CONSULTATION_MAX_FILES = 8;
 export function generalTaskConsultationFilesFit(files: readonly { bytes: number }[], reserveMemo = false): boolean {
   // Before drafting, the final memo needs one selection and at least one byte. Recheck with the actual memo at proposal.
@@ -65,7 +68,13 @@ export const GeneralTaskCreateInputSchema = z.object({
   /** Backlog item 13b: review one .docx with the staged document review (beta). Offered only while its flag is on. */
   review: z.literal("local_beta").optional(),
   vendorMemo: VendorMemoArmSchema.optional(),
+  calculation: GeneralTaskCalculationSchema.optional(),
 }).strict().superRefine((value, context) => {
+  if (value.calculation && (value.review || value.research || value.vendorMemo || value.publicSources ||
+      value.routing === "ask_before_consulting" || value.profile !== "heavy" || !value.inputSelectionId ||
+      value.outputName !== GENERAL_TASK_CALCULATION_OUTPUT_NAME)) {
+    context.addIssue({ code: "custom", path: ["calculation"], message: "A calculation decision requires the local Heavy profile, attached sources and decision.txt." });
+  }
   if (value.review === undefined ? value.publicOrSynthetic !== true : value.publicOrSynthetic !== undefined)
     context.addIssue({ code: "custom", path: ["publicOrSynthetic"], message: "A document review carries no public-or-synthetic declaration; every other task does." });
   if (value.review !== undefined && value.research !== undefined) context.addIssue({ code: "custom", path: ["review"], message: "A task is a review or a research task, not both." });
@@ -155,6 +164,7 @@ export interface GeneralTaskAvailability {
   research?: { available: boolean; reason: string; code?: string; card?: { date: string; sha256: string } };
   /** Backlog item 13b: present only while the document review beta's flag is on. */
   review?: { available: boolean; reason: string };
+  calculationAvailable?: true;
   vendorMemo?: { reviewAvailable: boolean; reason: string };
 }
 export type GeneralTaskEntailmentVerdict = "supported" | "partial" | "unsupported" | "contradicted" | "not_judged";
@@ -214,6 +224,7 @@ export interface GeneralTaskSnapshot {
   /** Backlog item 13b: present on a document review task (record version 5), with the owner's transport waiver it ran under. */
   review?: { route: "local_beta"; transport: "owner_waived" };
   vendorMemo?: GeneralTaskVendorMemoArm;
+  calculation?: GeneralTaskCalculation;
 }
 /**
  * Backlog item 13a: a local research task's stage, from the stage's own events. `stage` is not_started (no stage work yet), running,

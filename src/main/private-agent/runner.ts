@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CalculationWriting, GeneralTaskCalculationSchema, calculationSource } from "./calculation-writing";
 import { randomUUID } from "node:crypto";
 import { canonical, digest, exactText, contextFingerprint } from "./contracts";
 import { PrivateAgentStore, isBlockingDispatch } from "./store";
@@ -28,6 +29,7 @@ import { INDEXED_SUBMISSION_REVIEW, isReviewRetryReason, longestReviewRetry, rev
 const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description: z.string().min(1).max(2000) }).strict();
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
+  calculationDecision: GeneralTaskCalculationSchema.optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),
@@ -362,6 +364,10 @@ export class GeneralAgentRunner {
   constructor(private readonly options: GeneralJobOptions) {
     const contract = GeneralJobContractSchema.parse(options.contract);
     const context = options.store.context(options.contextId);
+    if (contract.calculationDecision && (options.consultation || options.initialEvidence || options.webDestinations?.length ||
+        contract.submissionReview || contract.maxModelCalls !== 2 || contract.requiredArtifacts.length !== 1 ||
+        contract.requiredArtifacts[0]?.path !== "output/decision.txt" || !options.model.zeroRisk() ||
+        options.model.config.api !== undefined && options.model.config.api !== "vllm")) throw new Error("general_job_contract_invalid");
     if (contract.submissionReview && (options.consultation || options.initialEvidence || options.webDestinations?.length ||
         contract.requiredArtifacts.length !== 1 || !reviewableHtml(contract.requiredArtifacts[0]!.path, options.files.filter(file => file.path.startsWith("input/"))) ||
         options.model.config.inputUsdPerMillion !== 0 || options.model.config.outputUsdPerMillion !== 0 ||
@@ -577,6 +583,11 @@ export class GeneralAgentRunner {
       if (remaining <= 0) return finish("incomplete", "cancelled_or_deadline");
       const timer = AbortSignal.timeout(remaining);
       const boundedSignal = AbortSignal.any([signal, timer, this.activeAbort.signal]);
+      let calculation: CalculationWriting | undefined;
+      if (contract.calculationDecision) {
+        try { calculation = new CalculationWriting(contract.calculationDecision, contract.goal, calculationSource(this.options.files)).restore(history); }
+        catch { return finish("incomplete", "calculation_reply_invalid"); }
+      }
       // Pending until a captured snapshot first holds the ledger. A resumed run whose snapshot holds it, or whose history records the
       // check, does not check again, even if the ledger was removed since.
       let firstLedgerPending = this.options.claimsCheckOnFirstLedger === true && claimsCheck !== undefined && !hasLedger(snapshot) &&
@@ -616,7 +627,8 @@ export class GeneralAgentRunner {
           if (!artifact || digest(artifact.bytes) !== pendingReview) return finish("incomplete", "checkpoint_identity_mismatch");
           reviewPacket = submissionReviewPacket(reviewContract!.version, reviewContract!.task, reviewSources, artifact.bytes, retry?.reason);
         }
-        const requestMessages = reviewPacket?.messages ?? layout.request(prompt, projected.messages.slice(1), progress.guidance, budgetMessage(budget));
+        const decisionPacket = calculation?.packet();
+        const requestMessages = decisionPacket?.messages ?? reviewPacket?.messages ?? layout.request(prompt, projected.messages.slice(1), progress.guidance, budgetMessage(budget));
         if (this.options.initialEvidence) {
           const encoded = JSON.stringify(this.options.initialEvidence.rendered).slice(1, -1);
           if (JSON.stringify(requestMessages).split(encoded).length - 1 !== 1) {
@@ -626,14 +638,16 @@ export class GeneralAgentRunner {
         }
         const operationId = randomUUID();
         this.record({ type: "model_started", operationId, budget, promptProtocolSha256, observationProjection: projected.manifest,
+          ...(calculation ? { calculationStage: calculation.stage } : {}),
           executionProgress: progress.manifest }); calls++;
         // Only this current budget is sent, where the recorded layout places it. Durable conversation replay contains
         // tool evidence, never stale budget or guidance messages from earlier turns/resumes.
         let response: Awaited<ReturnType<PrivateAgentModel["complete"]>>;
         // Layout 2 ends on the turn's guidance and budget; the Anthropic shape sends that tail as a system message, every
         // other shape ignores the option (#31).
-        try { response = await model.complete(requestMessages, reviewPacket ? [reviewPacket.tool] : definitions, boundedSignal,
-          !reviewPacket && layout.version === 2 ? { trailingTurnMessage: true } : undefined); }
+        try { response = await model.complete(requestMessages, decisionPacket ? [] : reviewPacket ? [reviewPacket.tool] : definitions, boundedSignal,
+          decisionPacket ? { responseFormat: decisionPacket.responseFormat, maxOutputTokens: Math.min(8192, model.config.maxOutputTokens), purpose: "calculation " + calculation!.stage }
+            : !reviewPacket && layout.version === 2 ? { trailingTurnMessage: true } : undefined); }
         catch (error) {
           if (error instanceof LocalTokenAdmissionError && error.bodySha256) {
             this.record({ type: "model_request_not_dispatched", operationId, promptProtocolSha256,
@@ -683,13 +697,14 @@ export class GeneralAgentRunner {
           }
           throw error;
         }
-        const nudgeKind: "length" | "no_action" | undefined = response.finishReason === "length" ? "length" : response.toolCalls.length !== 1 ? "no_action" : undefined;
+        const nudgeKind: "length" | "no_action" | undefined = calculation ? undefined : response.finishReason === "length" ? "length" : response.toolCalls.length !== 1 ? "no_action" : undefined;
         // A nudged reply executes nothing, so its tool calls stay out of the replayed
         // conversation (an assistant tool_call without a tool reply is rejected by strict
         // OpenAI-compatible servers). The unexecuted calls are retained in the event for audit.
         const assistant: GeneralMessage = { role: "assistant", content: nudgeKind ? (response.content || "[reply not executed]") : (response.content || null),
           ...(!nudgeKind && response.toolCalls.length ? { tool_calls: response.toolCalls } : {}) };
         this.record({ type: "model_finished", operationId, message: assistant,
+          ...(calculation ? { calculationStage: calculation.stage } : {}),
           finishReason: response.finishReason, usage: response.usage ?? null,
           ...(nudgeKind ? { nudged: nudgeKind, unexecutedToolCalls: response.toolCalls } : {}) });
         messages.push(assistant);
@@ -698,6 +713,12 @@ export class GeneralAgentRunner {
         if (boundedSignal.aborted || store.policy(jobId).cancelled || remainingActiveMs() <= 0) {
           this.record({ type: "model_action_not_started", operationId, reason: "cancelled_or_deadline" });
           return finish("incomplete", "cancelled_or_deadline");
+        }
+        if (calculation) {
+          if (response.toolCalls.length) return finish("incomplete", "calculation_reply_invalid");
+          try { calculation.accept(calculation.stage, response.content, response.finishReason); }
+          catch { return finish("incomplete", "calculation_reply_invalid"); }
+          continue;
         }
         if (nudgeKind && pendingReview) {
           const message = reviewFeedback(reviewContract!.version, nudgeKind);
@@ -996,6 +1017,14 @@ export class GeneralAgentRunner {
       if (this.pauseRequested) { this.record({ type: "paused" }); return finish("paused", "checkpoint_saved"); }
       if (boundedSignal.aborted || store.policy(jobId).cancelled || remainingActiveMs() <= 0) return finish("incomplete", "cancelled_or_deadline");
       if (unsettledDispatch()) return finish("incomplete", "unresolved_dispatch_no_replay");
+      if (calculation && !calculation.stage && sandbox) {
+        const { answer, evidence } = calculation.delivery();
+        const edited = await sandbox.editFile("write", contract.requiredArtifacts[0]!.path, Buffer.from(answer, "utf8"));
+        if (!edited.ok) return finish("incomplete", "calculation_output_unavailable");
+        if (!history.some(event => event.type === "calculation_decision_rendered"))
+          this.record({ type: "calculation_decision_rendered", ...evidence });
+        allowanceFinalizationEligible = true;
+      }
       if (sandbox && allowanceFinalizationEligible) {
         const operationId = randomUUID();
         this.record({ type: "host_validation_started", operationId, trigger: "model_or_tool_allowance_exhausted" });

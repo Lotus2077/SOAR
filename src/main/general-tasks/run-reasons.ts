@@ -30,6 +30,7 @@ export const RUN_REASONS: Readonly<Record<string, RunReasonClass>> = Object.free
   repeated_incomplete_tool_arguments_at_output_limit: "terminal", duplicate_tool_call_id: "terminal", bounded_allowance_exhausted: "terminal",
   source_review_attempts_exhausted: "terminal", vendor_review_held: "terminal", vendor_review_declined: "terminal", vendor_cost_held: "terminal", vendor_page_held: "terminal",
   vendor_source_reference_held: "terminal", vendor_action_held: "terminal", vendor_decision_held: "terminal",
+  calculation_reply_invalid: "terminal", calculation_output_unavailable: "resumable", calculation_delivery_unverified: "terminal",
   consultation_budget_unavailable: "terminal", consultation_response_missing_no_replay: "terminal",
   public_source_retention_or_text_failed: "terminal", public_retrieval_receipt_missing: "terminal", task_integrity_failed: "terminal",
   // Terminal: the runner refused its own contract when it was built (runner.ts), which every later run repeats.

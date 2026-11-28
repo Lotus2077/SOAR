@@ -1390,7 +1390,7 @@ describe("desktop general-task host controller", () => {
 
   // Backlog item 6, plan 6.3 (BL-20261113-0817-runner-storage-integrity-design): a damaged blob of the task's storage ends task_integrity_failed.
   const INTEGRITY = "The task's saved inputs, storage or records are missing or no longer match what it recorded, so it stopped. This task cannot resume.";
-  type Step = { name: string; args: Record<string, unknown> } | "pause";
+  type Step = { name: string; args: Record<string, unknown> } | { structuredReply: string } | "pause";
   /** The real runner on a stateful sandbox double; each run follows its script of tool calls, and "pause" pauses the task. */
   function runnerBacked(f: ReturnType<typeof fixture>, scripts: Step[][]) {
     vi.spyOn(DockerSandbox, "currentEndpoint").mockResolvedValue("unix:///tmp/synthetic-docker.sock");
@@ -1415,6 +1415,7 @@ describe("desktop general-task host controller", () => {
         requests[run]!++;
         const step = steps[i++] ?? "pause", id = `call_${run}_${i}`;
         if (step === "pause") { f.controller.pause(args.jobId); return { content: "", toolCalls: [{ id, type: "function", function: { name: "remember_plan", arguments: JSON.stringify({ plan: "pause" }) } }], finishReason: "tool_calls", costUsd: 0, durationMs: 1 }; }
+        if ("structuredReply" in step) return { content: step.structuredReply, toolCalls: [], finishReason: "stop", costUsd: 0, durationMs: 1 };
         return { content: "", toolCalls: [{ id, type: "function", function: { name: step.name, arguments: JSON.stringify(step.args) } }], finishReason: "tool_calls", costUsd: 0, durationMs: 1 };
       });
       return new GeneralAgentRunner(args);
@@ -1422,6 +1423,34 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
+  it.each([true, false])("reconstructs the opt-in research calculation before desktop export (complete evidence=%s)", async complete => {
+    const f = fixture(), path = join(f.root, "groups.md");
+    const source = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded. Require 10 eligible per group and a gain of 10 percentage points.";
+    const operands = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6, min_n: 10, min_lift_bp: 1000 };
+    const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
+    const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? operands : null }) }, { structuredReply: selection }]]);
+    writeFileSync(path, source);
+    const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
+      profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const view = f.controller.get(task.id);
+    expect(view).toMatchObject({ calculation: "research", status: complete ? "submitted" : "incomplete", canResume: false });
+    expect(requests).toEqual([complete ? 2 : 1]);
+    if (!complete) { expect(view.artifacts).toEqual([]); return; }
+    const file = view.artifacts[0]!, ref = { id: task.id, path: file.path, sha256: file.sha256 };
+    const { bytes } = f.controller.artifact(ref);
+    expect(file.path).toBe("output/decision.txt");
+    expect(bytes.toString()).toContain("Group A (Amber): 10 eligible, rate 40.00%");
+    f.controller.recordArtifactExport(ref, bytes);
+    const events = f.executions[0]!.store.events(task.id);
+    expect(events.filter(event => event.type === "model_finished").map(event => event.calculationStage)).toEqual(["mapping", "selection"]);
+    expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_rendered", family: "research", mappingSha256: digest(canonical(operands)),
+      sourceSha256: digest(source), answerSha256: digest(bytes), selectionSha256: digest(selection) }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_exported", sha256: digest(bytes) }));
+    f.db.prepare("UPDATE private_agent_events SET value = json_set(value, '$.mappingSha256', ?) WHERE job_id = ? AND json_extract(value, '$.type') = 'calculation_decision_rendered'")
+      .run(digest("different"), task.id);
+    expect(() => f.controller.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
+  });
   const observationSha = (f: ReturnType<typeof fixture>, id: string) => (f.executions[0]!.store.events(id).find(event => event.executionCapture === "retained")!.executionObservation as { sha256: string }).sha256;
   const writes = (path: string, content: string) => ({ name: "write_file", args: { path, content } });
   it("submits a queued v6 HTML job with its original phase, attestation and excerpt verdict", async () => {

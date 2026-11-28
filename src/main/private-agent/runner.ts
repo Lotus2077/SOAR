@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CalculationWriting, GeneralTaskCalculationSchema, calculationSource, calculationVersion } from "./calculation-writing";
+import { CalculationWriting, GeneralTaskCalculationSchema, calculationSource, calculationCallLimit, calculationRejectionReason, calculationVersion } from "./calculation-writing";
 import { randomUUID } from "node:crypto";
 import { canonical, digest, exactText, contextFingerprint } from "./contracts";
 import { PrivateAgentStore, isBlockingDispatch } from "./store";
@@ -30,7 +30,7 @@ const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description:
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
   calculationDecision: GeneralTaskCalculationSchema.optional(),
-  calculationRevision: z.literal([2, 3, 4, 5, 6]).optional(),
+  calculationRevision: z.literal([2, 3, 4, 5, 6, 7]).optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),
@@ -367,7 +367,7 @@ export class GeneralAgentRunner {
     const contract = GeneralJobContractSchema.parse(options.contract);
     const context = options.store.context(options.contextId);
     if (contract.calculationDecision && (options.consultation || options.initialEvidence || options.webDestinations?.length ||
-        contract.submissionReview || contract.maxModelCalls !== 2 || contract.requiredArtifacts.length !== 1 ||
+        contract.submissionReview || contract.maxModelCalls !== calculationCallLimit(contract.calculationDecision, contract.calculationRevision) || contract.requiredArtifacts.length !== 1 ||
         contract.requiredArtifacts[0]?.path !== "output/decision.txt" || !options.model.zeroRisk() ||
         options.model.config.api !== undefined && options.model.config.api !== "vllm")) throw new Error("general_job_contract_invalid");
     if (contract.submissionReview && (options.consultation || options.initialEvidence || options.webDestinations?.length ||
@@ -597,7 +597,7 @@ export class GeneralAgentRunner {
       // check, does not check again, even if the ledger was removed since.
       let firstLedgerPending = this.options.claimsCheckOnFirstLedger === true && claimsCheck !== undefined && !hasLedger(snapshot) &&
         !history.some(event => event.type === "tool_finished" && event.claimsLedgerCheck !== undefined);
-      while (calls < contract.maxModelCalls && tools < contract.maxToolCalls) {
+      while (calls < contract.maxModelCalls && tools < contract.maxToolCalls && (!calculation || calculation.stage)) {
         if (!sandbox) return finish("incomplete", "execution_context_unavailable");
         if (this.pauseRequested) { this.record({ type: "paused" }); return finish("paused", "checkpoint_saved"); }
         if (boundedSignal.aborted || store.policy(jobId).cancelled) return finish("incomplete", "cancelled_or_deadline");
@@ -720,9 +720,18 @@ export class GeneralAgentRunner {
           return finish("incomplete", "cancelled_or_deadline");
         }
         if (calculation) {
-          if (response.toolCalls.length) return finish("incomplete", "calculation_reply_invalid");
-          try { calculation.accept(calculation.stage, response.content, response.finishReason); }
-          catch { return finish("incomplete", "calculation_reply_invalid"); }
+          const stage = calculation.stage;
+          try {
+            if (response.toolCalls.length) throw Error("calculation_reply_invalid");
+            calculation.accept(stage, response.content, response.finishReason);
+          } catch (error) {
+            if (contract.calculationRevision === 7) this.record({ type: "calculation_evidence_rejected", operationId, stage,
+              reason: calculationRejectionReason(error), ...(calculation.repairField ? { repairField: calculation.repairField } : {}) });
+            return finish("incomplete", "calculation_reply_invalid");
+          }
+          if (stage === "mapping" && calculation.stage === "passage_repair") this.record({
+            type: "calculation_passage_repair_requested", operationId, field: calculation.repairField,
+          });
           continue;
         }
         if (nudgeKind && pendingReview) {

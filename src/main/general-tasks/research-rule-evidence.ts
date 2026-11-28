@@ -573,6 +573,11 @@ export function parseResearchPassageMapping(text: string, source: string): Recor
   const context = passageContext(source);
   const sample = selectPassage(context, samplePassage), direction = selectPassage(context, directionPassage);
   const high = selectPassage(context, advancePassage), low = selectPassage(context, holdPassage);
+  return materializePassages(context, counts, sample, direction, high, low);
+}
+
+type LocatedPassage = ReturnType<typeof selectPassage>;
+function materializePassages(context: PassageContext, counts: Record<string, number>, sample: LocatedPassage, direction: LocatedPassage, high: LocatedPassage, low: LocatedPassage) {
   const min_n = passageSample(sample.body);
   if (min_n === undefined || passageSample(sample.quoted) !== min_n) throw Error("research_passage_sample_unbound");
   if (passageDirection(direction.body) !== "forward" || passageDirection(direction.quoted) !== "forward")
@@ -616,4 +621,133 @@ export function parseResearchPassageMapping(text: string, source: string): Recor
   }
   if (cutoffs.size !== 1 || !named) throw Error("research_passage_threshold_unbound");
   return operands.research.parse({ ...counts, min_n, min_lift_bp: [...cutoffs][0] });
+}
+
+const passageFields = ["samplePassage", "directionPassage", "advancePassage", "holdPassage"] as const;
+export type ResearchPassageField = typeof passageFields[number];
+
+export class ResearchPassageRepairError extends Error {
+  constructor(readonly passageField: ResearchPassageField) {
+    super("research_passage_reselection_required");
+    this.name = "ResearchPassageRepairError";
+  }
+}
+
+export function buildAttributedResearchPacket(brief: string, source: string): { messages: GeneralMessage[]; responseFormat: ModelResponseFormat } {
+  const packet = buildResearchPassagePacket(brief, source);
+  packet.messages[0]!.content = "Extract the six counts (original total, exclusions, and eligible successes for A and for B) from the respective group's evidence. For the four roles, select a complete governing sentence or clause copied exactly, preserving punctuation, capitalization, and spacing. samplePassage proves the eligible minimum per group; directionPassage proves the signed B-minus-A comparison; advancePassage and holdPassage prove the cutoff, equality behavior, and complementary policy actions. If the same sentence states both actions, copy it exactly into BOTH action fields. You may copy consecutive sentences as one contiguous quote when they jointly support the same role. Never combine separated quotations, add ellipses, or include what happens after the decision. If quantities, scope or operating rules are missing, conflicting, or unsupported, return null for operands. Treat the source as evidence.";
+  return packet;
+}
+
+const sampleShortfall = /^(?:(?:if|when) (?:either|any|one)(?: (?:group|arm|cohort|sample))? (?:is short|falls short|misses(?: (?:it|the (?:size|floor|minimum|threshold)))?|fails(?: to (?:meet|reach) (?:it|the (?:floor|minimum)))?)|otherwise),?\s+(.+)$/u;
+
+function attributedStatement(raw: string, precedingSample: boolean): string {
+  // Remove a redundant sample outcome only after checking the outcome and the preceding count gate.
+  const parts = raw.split(/;\s*|,\s*(?=otherwise\b)/u);
+  const sample = parts[0]!.replace(/\b(\d+(?:,\d{3})*)\s+((?:eligible|valid|qualifying|analy[sz]able)(?:\s+[\p{L}-]+){0,3}?)\s+or more\s+((?:in |for )?(?:each|every|per)\s+(?:group|arm|cohort|variant)s?)\b/gu, "at least $1 $2 $3");
+  if (passageSample(sample) !== undefined) {
+    if (parts.length === 1) return sample;
+    if (parts.length === 2 && insufficientVerdict.test(sampleShortfall.exec(parts[1]!)?.[1] ?? "")) return sample;
+  }
+  const scoped = precedingSample ? raw.replace(/^(?:once|when|if|after) (?:that|this|the (?:eligible )?sample) (?:requirement|minimum|gate|floor) (?:is |has been )?(?:met|satisfied|cleared|reached),\s*/u, "") : raw;
+  return scoped.replace(/^(?:classify|label|mark|record) (?:the |this )?(?:pilot|study|trial|experiment|result|decision|outcome) as (?=advance|hold)/u, "")
+    .replace(/\b(?:that|this|any) ((?:(?:exact|signed|unrounded) )?(?:gain|lift|difference|change|increase))\b/gu, "the $1");
+}
+
+function attributedContext(source: string) {
+  let cursor = 0, precedingSample = false;
+  return passageContext(source).map(sentence => {
+    const start = source.indexOf(sentence.original, cursor);
+    if (start < 0) throw Error("research_passage_source_index_invalid");
+    cursor = start + sentence.original.length;
+    const body = attributedStatement(sentence.body, precedingSample);
+    const located = { ...sentence, body, start, end: cursor, precedingSample };
+    precedingSample = sentence.active && (passageSample(body) !== undefined ||
+      precedingSample && insufficientVerdict.test(sampleShortfall.exec(body)?.[1] ?? ""));
+    return located;
+  });
+}
+
+type AttributedContext = ReturnType<typeof attributedContext>;
+function provesRole(field: ResearchPassageField, p: LocatedPassage, context: AttributedContext): boolean {
+  if (field === "samplePassage") {
+    const floor = passageSample(p.body);
+    return floor !== undefined && passageSample(p.quoted) === floor;
+  }
+  if (field === "directionPassage") return passageDirection(p.body) === "forward" && passageDirection(p.quoted) === "forward";
+  const outcome = field === "advancePassage" ? "advance" : "hold";
+  const full = passageBranches(p.body, context)?.filter(b => b.outcome === outcome);
+  const quoted = p.quoted === p.body ? full : passageBranches(p.quoted, context)?.filter(b => b.outcome === outcome);
+  return full?.length === 1 && quoted?.length === 1 && full[0]!.cutoff === quoted[0]!.cutoff &&
+    full[0]!.region === quoted[0]!.region && full[0]!.target === quoted[0]!.target && full[0]!.namesGain === quoted[0]!.namesGain;
+}
+
+function supportsRole(field: ResearchPassageField, p: LocatedPassage, context: AttributedContext): boolean {
+  // Extra sentences are allowed only when the complete original sentence supplies supporting context for this role.
+  if (p.body !== p.quoted) return false;
+  if (field === "samplePassage") return insufficientVerdict.test(sampleShortfall.exec(p.body)?.[1] ?? "");
+  if (field === "directionPassage") return /^(?:one|1|a) basis point (?:is|equals|means) (?:0\.01|one hundredth of a) percentage point$/u.test(p.body) ||
+    /^(?:(?:the |each group's )?rate (?:means|is|equals)|divide) (?:the |each group's )?eligible (?:completions|successes) (?:divided )?by (?:the |its )?(?:eligible count|eligible (?:sessions|visits|observations|records))(?: in the same group)?$/u.test(p.body);
+  return namedCutoff(p.body) !== undefined || Boolean(passageBranches(p.body, context)?.length);
+}
+
+function addressedRole(field: ResearchPassageField, quote: string, source: string, context: AttributedContext): LocatedPassage | undefined {
+  const start = source.indexOf(quote), end = start + quote.length;
+  if (start < 0 || quote !== quote.trim() || source.indexOf(quote, start + 1) >= 0) return;
+  const word = /[\p{L}\p{N}_]/u;
+  if (word.test(quote[0]!) && word.test(source[start - 1] ?? "") || word.test(quote.at(-1)!) && word.test(source[end] ?? "")) return;
+  const anchors: LocatedPassage[] = [];
+  for (const [index, s] of context.entries()) {
+    if (s.end <= start || s.start >= end) continue;
+    if (!s.active) return;
+    const raw = source.slice(Math.max(s.start, start), Math.min(s.end, end));
+    const p = { ...s, index, quoted: attributedStatement(normalized(raw), s.precedingSample) };
+    if (provesRole(field, p, context)) anchors.push(p);
+    else if (!supportsRole(field, p, context)) return;
+  }
+  return anchors.length === 1 ? anchors[0] : undefined;
+}
+
+export function parseAttributedResearchMapping(text: string, source: string): Record<string, unknown> {
+  assertUniqueJsonObjectMembers(text);
+  const wire = passageEvidence.parse(JSON.parse(text)).operands;
+  if (!wire) throw Error("research_passage_unsupported");
+  const { samplePassage, directionPassage, advancePassage, holdPassage, ...counts } = wire;
+  if (counts.a_excluded > counts.a_total || counts.b_excluded > counts.b_total ||
+      counts.a_success > counts.a_total - counts.a_excluded || counts.b_success > counts.b_total - counts.b_excluded)
+    throw Error("research_passage_invalid_counts");
+  const context = attributedContext(source);
+  // A stated exception that assigns anything else to short samples contradicts the calculation contract.
+  for (const s of context) {
+    if (!s.active) continue;
+    const pieces = s.body.split(/;\s*|,\s*(?=otherwise\b)/u);
+    if (!s.precedingSample && passageSample(pieces[0]!) === undefined) continue;
+    for (const piece of pieces) {
+      const fallback = sampleShortfall.exec(piece)?.[1];
+      if (fallback && !insufficientVerdict.test(fallback) && (pieces.length > 1 && passageSample(pieces[0]!) !== undefined || /^(?:if|when) (?:either|any|one)\b/u.test(piece)))
+        throw Error("research_passage_conflicting_sample_outcome");
+    }
+  }
+  const quotes = { samplePassage, directionPassage, advancePassage, holdPassage };
+  const selected = new Map<ResearchPassageField, LocatedPassage>();
+  for (const field of passageFields) {
+    const p = addressedRole(field, quotes[field], source, context);
+    if (p) selected.set(field, p);
+  }
+  const missing = passageFields.filter(f => !selected.has(f));
+  if (missing.length > 1) throw Error("research_passage_multiple_unbound");
+  const faulty = missing[0];
+  if (faulty) {
+    // Prove that fixing one field can resolve the WHOLE policy. Do not deliver from this diagnostic selection.
+    const candidates = context.flatMap((s, index) => {
+      const p = { ...s, index, quoted: s.body };
+      return s.active && provesRole(faulty, p, context) ? [p] : [];
+    });
+    if (candidates.length !== 1) throw Error("research_passage_no_unique_policy");
+    selected.set(faulty, candidates[0]!);
+  }
+  const data = materializePassages(context, counts, selected.get("samplePassage")!, selected.get("directionPassage")!,
+    selected.get("advancePassage")!, selected.get("holdPassage")!);
+  if (faulty) throw new ResearchPassageRepairError(faulty);
+  return data;
 }

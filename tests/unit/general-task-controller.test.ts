@@ -1423,7 +1423,7 @@ describe("desktop general-task host controller", () => {
     return { requests, create };
   }
   const blobPath = (f: ReturnType<typeof fixture>, id: string, sha256: string) => join(f.root, "tasks", "checkpoints", id, sha256);
-  it.each([[14, true], [15, true], [16, true], [17, true], [18, true], [19, true], [14, false], [15, false], [16, false], [17, false], [18, false], [19, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
+  it.each([[14, true], [15, true], [16, true], [17, true], [18, true], [19, true], [20, true], [14, false], [15, false], [16, false], [17, false], [18, false], [19, false], [20, false]] as const)("reconstructs the v%i opt-in research calculation before desktop export (complete evidence=%s)", async (version, complete) => {
     const f = fixture(), path = join(f.root, "groups.md");
     const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
     const sampleRequirement = "at least 10 eligible observations per group", gainRequirement = "gain of at least 10 percentage points";
@@ -1431,16 +1431,17 @@ describe("desktop general-task host controller", () => {
     const observations = "Amber: 4 successes among 10, none excluded. Blue: 6 successes among 10, none excluded.";
     const passages = { samplePassage: "Each group requires at least 10 eligible observations.", directionPassage: "The gain is B minus A.",
       advancePassage: "Advance when the gain is at least 10 percentage points.", holdPassage: "Hold when the gain is below 10 percentage points." };
-    const source = version === 19 ? [observations, ...Object.values(passages)].join(" ") : version === 18 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points; below that mark, hold." : version === 17 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points."
+    const attributed = "Group A (Amber) recorded 10 total, 0 excluded and 4 eligible successes. Group B (Blue) recorded 10 total, 0 excluded and 6 eligible successes.";
+    const source = version >= 19 ? [version === 20 ? attributed : observations, ...Object.values(passages)].join(" ") : version === 18 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points; below that mark, hold." : version === 17 ? observations + " Require at least 10 eligible observations per group. Advance if the B-minus-A gain is at least 10 percentage points."
       : observations + " Require " + rules + ".";
     const operands = { ...counts, min_n: 10, min_lift_bp: 1000 };
-    const mapping = version === 19 ? { ...counts, ...passages } : version >= 17 ? { ...counts, sampleClauseId: 3, gainClauseId: 4 } : version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
+    const mapping = version >= 19 ? { ...counts, ...passages } : version >= 17 ? { ...counts, sampleClauseId: 3, gainClauseId: 4 } : version === 14 ? operands : { ...counts, sampleRequirement, gainRequirement };
     const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
     const { requests } = runnerBacked(f, [[{ structuredReply: JSON.stringify({ operands: complete ? mapping : null }) }, { structuredReply: selection }]]);
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
-    expect(storedRecord(f, task.id).version).toBe(19);
+    expect(storedRecord(f, task.id).version).toBe(20);
     if (version === 14) {
       // Frozen at original desktop creation for exactly this goal, source and deliverable.
       rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
@@ -1457,6 +1458,9 @@ describe("desktop general-task host controller", () => {
     } else if (version === 18) {
       rewriteRecord(f, task.id, { version, phaseIdentity: "ce46dc8bc136de4aefc6d10a2296acf78399294463a5c77c6f87b0a1e27648db",
         attestationIdentity: "d9d0a53a23475f4519e963e8ab6a1967c2b364f8e1714929c7f1a4c3b15f42e0" });
+    } else if (version === 19) {
+      rewriteRecord(f, task.id, { version, phaseIdentity: "b3e177e3f26faf12c6d729957be10034cbb655888ecfc257cb84f7bd1e1d8655",
+        attestationIdentity: "1c70843d7449a1317e9f19368cdf492469d94856f9a9c9a4bf35935cd2b87875" });
     }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);
@@ -1487,6 +1491,49 @@ describe("desktop general-task host controller", () => {
       .run(digest("different"), task.id);
     expect(() => reopened.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
   });
+  it.each(["correct", "still_wrong", "rewrites_counts", "invalid_counts"] as const)(
+    "uses one source-only passage repair and binds its replies at export (%s)", async variant => {
+      const f = fixture(), path = join(f.root, "study.txt");
+      const counts = { a_total: 10, a_excluded: 0, a_success: 4, b_total: 10, b_excluded: 0, b_success: 6 };
+      const rules = { samplePassage: "Each group requires at least 10 eligible observations.", directionPassage: "The gain is B minus A.",
+        advancePassage: "Advance when the gain is at least 10 percentage points.", holdPassage: "Hold when the gain is below 10 percentage points." };
+      const source = ["Group A (Amber) recorded 10 total, 0 excluded and 4 eligible successes.",
+        "Group B (Blue) recorded 10 total, 0 excluded and 6 eligible successes.", ...Object.values(rules)].join("\n");
+      const mapping = JSON.stringify({ operands: { ...counts, ...rules, b_success: variant === "invalid_counts" ? 4 : 6, holdPassage: "Not in the original." } });
+      const repair = JSON.stringify({ replacementPassage: variant === "still_wrong" ? "Another invented rule." : rules.holdPassage,
+        ...(variant === "rewrites_counts" ? { b_success: 5 } : {}) });
+      const selection = JSON.stringify({ firstLabel: "Amber", secondLabel: "Blue", guidance: "unstated", passages: [] });
+      const { requests } = runnerBacked(f, [[mapping, repair, selection].map(structuredReply => ({ structuredReply }))]);
+      writeFileSync(path, source);
+      const task = f.controller.create({ calculation: "research", goal: "Apply the registered decision.", outputName: "decision.txt",
+        profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      const view = f.controller.get(task.id);
+      const events = f.executions[0]!.store.events(task.id);
+      const stages = events.filter(e => e.type === "model_finished").map(e => e.calculationStage);
+      expect(stages).toEqual(variant === "correct" ? ["mapping", "passage_repair", "selection"]
+        : variant === "invalid_counts" ? ["mapping"] : ["mapping", "passage_repair"]);
+      expect(requests).toEqual([stages.length]);
+      expect(f.executions[0]!.contract.maxModelCalls).toBe(3);
+      if (variant !== "correct") {
+        expect(view).toMatchObject({ status: "incomplete", canResume: false, artifacts: [] });
+        expect(events.filter(e => e.type === "calculation_evidence_rejected")).toHaveLength(1);
+        return;
+      }
+      expect(events).toContainEqual(expect.objectContaining({ type: "calculation_passage_repair_requested", field: "holdPassage" }));
+      expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_rendered", repairField: "holdPassage",
+        originalMappingSha256: digest(mapping), repairReplySha256: digest(repair) }));
+      expect(view.status).toBe("submitted");
+      const ref = { id: task.id, path: view.artifacts[0]!.path, sha256: view.artifacts[0]!.sha256 };
+      const { bytes } = f.controller.artifact(ref);
+      f.controller.recordArtifactExport(ref, bytes);
+      await f.controller.close(); f.changeRuntime();
+      const restored = new GeneralTaskController(f.options); cleanup.push(() => restored.close());
+      expect(restored.artifact(ref).bytes).toEqual(bytes);
+      f.db.prepare("UPDATE private_agent_events SET value = json_set(value, '$.repairReplySha256', ?) WHERE job_id = ? AND json_extract(value, '$.type') = 'calculation_decision_rendered'")
+        .run(digest("changed"), task.id);
+      expect(() => restored.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
+    });
   const observationSha = (f: ReturnType<typeof fixture>, id: string) => (f.executions[0]!.store.events(id).find(event => event.executionCapture === "retained")!.executionObservation as { sha256: string }).sha256;
   const writes = (path: string, content: string) => ({ name: "write_file", args: { path, content } });
   it("submits a queued v6 HTML job with its original phase, attestation and excerpt verdict", async () => {

@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { SoarConfig } from "../config";
 import { GENERAL_TASK_CALCULATION_OUTPUT_NAME, GeneralTaskCalculationSchema, type GeneralTaskCalculation } from "../../shared/general-task-contracts";
-import { CalculationWriting, calculationSource, calculationRevisions, hasCalculationRevision } from "../private-agent/calculation-writing";
+import { CalculationWriting, calculationSource, calculationCallLimit, calculationRevisions, hasCalculationRevision } from "../private-agent/calculation-writing";
 import { GeneralTaskCreateInputSchema, GeneralTaskArtifactRefSchema, GeneralTaskIdSchema, GeneralTaskPublicSourcesSchema,
   GeneralTaskConsultationRefSchema, GeneralTaskConsultationDecisionSchema, GeneralTaskBundleRefSchema,
   GeneralTaskVerdictInputSchema, GeneralTaskVerdictSchema, generalTaskConsultationFilesFit,
@@ -398,7 +398,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   calculation?: GeneralTaskCalculation;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
@@ -518,7 +518,7 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
         (record.version >= 14 ? !GeneralTaskCalculationSchema.safeParse(record.calculation).success || record.profile !== "heavy" ||
           record.publicSources !== undefined || record.outputName !== GENERAL_TASK_CALCULATION_OUTPUT_NAME || !record.inputs.length : record.calculation !== undefined) ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
@@ -711,7 +711,7 @@ export class GeneralTaskController {
       ...(reviewVersion ? { submissionReview: { version: reviewVersion, task: record.goal } } : {}),
       requiredArtifacts: [{ path: target, description: "The user's requested deliverable." }, ...(ledger ? [{ path: CLAIMS_LEDGER_PATH, description: "Claims ledger: one verbatim source quote per material claim." }] : [])],
       requiredChecks: [structureCheck, ...(ledger ? [CLAIMS_LEDGER_CHECK_ID] : [])],
-      maxModelCalls: record.calculation ? 2 : this.writeLimits(record).modelCalls, maxToolCalls: this.writeLimits(record).toolCalls, maxElapsedMs: this.writeLimits(record).elapsedMs },
+      maxModelCalls: record.calculation ? calculationCallLimit(record.calculation, hasCalculationRevision(record.version) ? calculationRevisions[record.version] : undefined) : this.writeLimits(record).modelCalls, maxToolCalls: this.writeLimits(record).toolCalls, maxElapsedMs: this.writeLimits(record).elapsedMs },
       files: reviewVersion ? [...files, capacityReportFile()] : files,
     checks: [...(ledger ? [ledger.check] : []), { id: structureCheck, python: `import base64, hashlib, json\nfrom pathlib import Path\nspec=json.loads(base64.b64decode('${expected}'))\nfor item in spec['inputs']:\n    p=Path(item['path'])\n    assert p.is_file() and not p.is_symlink() and hashlib.sha256(p.read_bytes()).hexdigest()==item['sha256']\np=Path(spec['target'])\nassert p.is_file() and not p.is_symlink() and p.stat().st_size>0` }],
       ...(firstLedgerCheck ? { claimsCheckOnFirstLedger: true as const } : {}) };
@@ -796,7 +796,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.calculation ? 19 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.calculation ? 20 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       !this.options.testing?.plainHeavyHtml && reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);

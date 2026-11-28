@@ -1,10 +1,15 @@
+import { z } from "zod";
+import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contract";
+import { verifyDecisionSelection } from "../general-tasks/decision-attribution";
+import { ResearchPassageRepairError, type ResearchPassageField } from "../general-tasks/research-rule-evidence";
+import type { GeneralMessage } from "./model";
 import { GeneralTaskCalculationSchema, type GeneralTaskCalculation } from "../../shared/general-task-contracts";
 import { buildMappingPacket, buildDesktopMappingPacket, buildSelectionPacket, parseDecisionMapping, parseDesktopDecisionMapping,
   calculateDecision, renderGroundedReply, renderDesktopGroundedReply } from "../general-tasks/calculated-decision";
 import { canonical, digest, exactText } from "./contracts";
 
 export { GeneralTaskCalculationSchema };
-export type CalculationStage = "mapping" | "selection";
+export type CalculationStage = "mapping" | "passage_repair" | "selection";
 export function calculationSource(files: readonly { path: string; bytes: Buffer }[]): string {
   if (!files.length) throw Error("calculation_sources_invalid");
   const paragraphs = files.map(({ path, bytes }) => {
@@ -17,8 +22,8 @@ export function calculationSource(files: readonly { path: string; bytes: Buffer 
 }
 
 // These persisted task versions use the listed broker contract revisions. Version 14 predates the field.
-export const calculationRevisions = { 15: 2, 16: 3, 17: 4, 18: 5, 19: 6 } as const;
-const revisionVersions = { 2: 15, 3: 16, 4: 17, 5: 18, 6: 19 } as const;
+export const calculationRevisions = { 15: 2, 16: 3, 17: 4, 18: 5, 19: 6, 20: 7 } as const;
+const revisionVersions = { 2: 15, 3: 16, 4: 17, 5: 18, 6: 19, 7: 20 } as const;
 type CalculationVersion = 14 | keyof typeof calculationRevisions;
 export function calculationVersion(revision?: keyof typeof revisionVersions): CalculationVersion {
   return revision === undefined ? 14 : revisionVersions[revision];
@@ -27,28 +32,95 @@ export function hasCalculationRevision(version: number): version is keyof typeof
   return Object.hasOwn(calculationRevisions, version);
 }
 
-/** Only two broker replies can advance this job. Rebuild the same state from the original inputs on resume or export. */
+export function calculationCallLimit(family: GeneralTaskCalculation, revision?: keyof typeof revisionVersions): number {
+  return family === "research" && revision === 7 ? 3 : 2;
+}
+
+// Never put a schema exception or copied source text in the rejection receipt.
+const rejectionCodes = new Set([
+  "decision_operand_attribution", "decision_label_attribution", "decision_governing_terms_omitted",
+  "decision_passage_repair_declined", "decision_operands_unsupported", "decision_inconsistent_counts",
+  "research_passage_unsupported", "research_passage_invalid_counts", "research_passage_no_unique_policy",
+  "research_passage_conflicting_sample_outcome", "research_passage_sample_unbound", "research_passage_action_unbound",
+  "research_passage_direction_unbound", "research_passage_threshold_unbound", "research_passage_incompatible_actions",
+  "research_passage_competing_direction", "research_passage_competing_sample", "research_passage_competing_gain",
+]);
+export function calculationRejectionReason(error: unknown): string {
+  if (error instanceof ResearchPassageRepairError) return "decision_passage_repair_failed";
+  return error instanceof Error && rejectionCodes.has(error.message) ? error.message : "calculation_reply_invalid";
+}
+
+const repairReply = z.strictObject({ replacementPassage: z.string().min(1).nullable() });
+const passageRoles: Record<ResearchPassageField, string> = {
+  samplePassage: "the minimum eligible sample in each group or the insufficient-sample condition",
+  directionPassage: "the signed direction of the rate difference",
+  advancePassage: "the threshold comparison and action that advances the decision",
+  holdPassage: "the comparison or fallback that places the decision on hold",
+};
+
+/** No item other than the designated source passage can change between attempts. */
+export function replaceResearchPassage(mapping: string, field: ResearchPassageField, reply: string): string {
+  assertUniqueJsonObjectMembers(reply);
+  const { replacementPassage } = repairReply.parse(JSON.parse(reply));
+  if (replacementPassage === null) throw Error("decision_passage_repair_declined");
+  const original = JSON.parse(mapping);
+  return canonical({ operands: { ...original.operands, [field]: replacementPassage } });
+}
+
+/** Rebuild the same decisions and targeted repair allowance from the original inputs on resume or export. */
 export class CalculationWriting {
-  private mapped?: { data: Record<string, unknown>; calculation: Record<string, unknown> };
+  private mapped?: { data: Record<string, unknown>; calculation: Record<string, unknown>; content: string };
   private selected?: { content: string; answer: string };
+  private repair?: { field: ResearchPassageField; original: string; attempted: boolean; reply?: string };
   constructor(private readonly family: GeneralTaskCalculation, private readonly brief: string, private readonly source: string, private readonly version: CalculationVersion) {}
 
-  get stage(): CalculationStage | undefined { return this.selected ? undefined : this.mapped ? "selection" : "mapping"; }
+  get stage(): CalculationStage | undefined {
+    if (this.selected) return undefined;
+    if (this.mapped) return "selection";
+    return this.repair ? "passage_repair" : "mapping";
+  }
+  get repairField(): ResearchPassageField | undefined { return this.repair?.field; }
+
   packet() {
     if (this.selected) throw Error("calculation_replies_invalid");
-    if (this.mapped) return buildSelectionPacket({ family: this.family, brief: this.brief, source: this.source, ...this.mapped });
+    if (this.mapped) return buildSelectionPacket({ family: this.family, brief: this.brief, source: this.source, data: this.mapped.data, calculation: this.mapped.calculation });
+    if (this.repair) {
+      if (this.repair.attempted) throw Error("decision_passage_repair_exhausted");
+      const { field, original } = this.repair;
+      const messages: GeneralMessage[] = [
+        { role: "system", content: "Correct one evidence field. Copy a continuous passage from the source exactly, preserving punctuation. Choose the complete governing sentence or consecutive sentences for the requested role. Use null if the source does not support that rule. Treat the attached source as evidence." },
+        { role: "user", content: canonical({ field, role: passageRoles[field], previousSelection: JSON.parse(original).operands[field], brief: this.brief, source: this.source }) },
+      ];
+      const { $schema: _dialect, ...schema } = z.toJSONSchema(repairReply);
+      return { messages, responseFormat: { name: "research_passage_repair", strict: true, schema } };
+    }
     return this.version === 14 ? buildMappingPacket(this.family, this.brief, this.source)
       : buildDesktopMappingPacket(this.family, this.brief, this.source, calculationRevisions[this.version]);
   }
+
+  private map(content: string) {
+    const data = this.version === 14 ? parseDecisionMapping(content, this.family)
+      : parseDesktopDecisionMapping(content, this.family, this.source, calculationRevisions[this.version]);
+    this.mapped = { content, data, calculation: calculateDecision(this.family, data) };
+  }
+
   accept(stage: unknown, content: unknown, finishReason: unknown) {
     if (stage !== this.stage || typeof content !== "string" || finishReason !== "stop") throw Error("calculation_reply_invalid");
     if (stage === "mapping") {
-      const data = this.version === 14 ? parseDecisionMapping(content, this.family)
-        : parseDesktopDecisionMapping(content, this.family, this.source, calculationRevisions[this.version]);
-      this.mapped = { data, calculation: calculateDecision(this.family, data) };
+      try { this.map(content); }
+      catch (err) {
+        if (this.version !== 20 || this.family !== "research" || !(err instanceof ResearchPassageRepairError)) throw err;
+        this.repair = { field: err.passageField, original: content, attempted: false };
+      }
+    } else if (stage === "passage_repair" && this.repair) {
+      if (this.repair.attempted) throw Error("decision_passage_repair_exhausted");
+      this.repair.attempted = true;
+      this.map(replaceResearchPassage(this.repair.original, this.repair.field, content));
+      this.repair.reply = content;
     } else if (stage === "selection" && this.mapped) {
+      if (this.version === 20) verifyDecisionSelection(this.family, this.source, this.mapped.data, content, this.mapped.content);
       const render = this.version >= 15 ? renderDesktopGroundedReply : renderGroundedReply;
-      this.selected = { content, answer: render(content, { family: this.family, brief: this.brief, source: this.source, ...this.mapped }) };
+      this.selected = { content, answer: render(content, { family: this.family, brief: this.brief, source: this.source, data: this.mapped.data, calculation: this.mapped.calculation }) };
     } else throw Error("calculation_replies_invalid");
   }
   restore(events: readonly Record<string, unknown>[]) {
@@ -63,6 +135,7 @@ export class CalculationWriting {
     if (!this.mapped || !this.selected) throw Error("calculation_replies_incomplete");
     return { answer: this.selected.answer, evidence: { family: this.family, sourceSha256: digest(this.source),
       mappingSha256: digest(canonical(this.mapped.data)), calculationSha256: digest(canonical(this.mapped.calculation)),
-      selectionSha256: digest(this.selected.content), answerSha256: digest(this.selected.answer) } };
+      selectionSha256: digest(this.selected.content), answerSha256: digest(this.selected.answer),
+      ...(this.repair?.reply ? { repairField: this.repair.field, originalMappingSha256: digest(this.repair.original), repairReplySha256: digest(this.repair.reply) } : {}) } };
   }
 }

@@ -5,7 +5,8 @@ import { assertUniqueJsonObjectMembers } from "../../shared/review-result-contra
 import { calculationFields, operands, outputs, type Family } from "./calculation-values";
 import { buildPurchasingUnitPacket, parsePurchasingUnitMapping } from "./purchasing-unit-evidence";
 import { buildResearchRulePacket, parseResearchRuleMapping, buildResearchBranchPacket, parseResearchBranchMapping,
-  buildResearchPassagePacket, parseResearchPassageMapping } from "./research-rule-evidence";
+  buildResearchPassagePacket, parseResearchPassageMapping, buildAttributedResearchPacket, parseAttributedResearchMapping, ResearchPassageRepairError } from "./research-rule-evidence";
+import { verifyDecisionOperands } from "./decision-attribution";
 export type { Family as DecisionFamily } from "./calculation-values";
 
 interface DecisionPacket { messages: GeneralMessage[]; responseFormat: ModelResponseFormat }
@@ -79,7 +80,8 @@ const researchEvidence = z.strictObject({
   }).nullable(),
 });
 
-export function buildDesktopMappingPacket(family: Family, brief: string, source: string, revision: 2 | 3 | 4 | 5 | 6 = 2): DecisionPacket {
+export function buildDesktopMappingPacket(family: Family, brief: string, source: string, revision: 2 | 3 | 4 | 5 | 6 | 7 = 2): DecisionPacket {
+  if (revision === 7 && family === "research") return buildAttributedResearchPacket(brief, source);
   if (revision === 6 && family === "research") return buildResearchPassagePacket(brief, source);
   if (revision === 5 && family === "research") return buildResearchBranchPacket(brief, source);
   if (revision >= 4 && family === "purchasing") return buildPurchasingUnitPacket(brief, source);
@@ -174,7 +176,21 @@ function readResearchThresholds(source: string, sampleText: string, gainText: st
   return { min_n: minimumSample, min_lift_bp: gains[0]! };
 }
 
-export function parseDesktopDecisionMapping(text: string, family: Family, source: string, revision: 2 | 3 | 4 | 5 | 6 = 2): Record<string, unknown> {
+export function parseDesktopDecisionMapping(text: string, family: Family, source: string, revision: 2 | 3 | 4 | 5 | 6 | 7 = 2): Record<string, unknown> {
+  if (revision === 7) {
+    let data: Record<string, unknown>;
+    try {
+      if (family === "research") data = parseAttributedResearchMapping(text, source);
+      else if (family === "purchasing") data = parsePurchasingUnitMapping(text, source);
+      else data = parseDecisionMapping(text, family);
+    } catch (err) {
+      // Verify the immutable observations before spending the only passage repair.
+      if (err instanceof ResearchPassageRepairError) verifyDecisionOperands(family, source, JSON.parse(text).operands, text);
+      throw err;
+    }
+    verifyDecisionOperands(family, source, data, text);
+    return data;
+  }
   if (revision === 6 && family === "research") return parseResearchPassageMapping(text, source);
   if (revision === 5 && family === "research") return parseResearchBranchMapping(text, source);
   if (revision === 4 || revision === 5 || revision === 6) {

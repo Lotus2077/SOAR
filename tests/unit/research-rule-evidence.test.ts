@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildResearchRulePacket, parseResearchRuleMapping, researchRuleClauses } from "../../src/main/general-tasks/research-rule-evidence";
+import { buildResearchBranchPacket, parseResearchBranchMapping, buildResearchRulePacket, parseResearchRuleMapping, researchRuleClauses } from "../../src/main/general-tasks/research-rule-evidence";
 import { calculateDecision } from "../../src/main/general-tasks/calculated-decision";
 
 const direction = "The study defines its gain as the rate for B minus the rate for A.";
@@ -118,5 +118,61 @@ describe("research source-clause evidence", () => {
     expect(clauses.map(c => c.id)).toEqual([1, 2, 3]);
     expect(clauses[0]!.text).toBe("The minimum is 1.25 percentage points; otherwise hold.");
     expect(JSON.parse(buildResearchRulePacket("Decide", source).messages[1]!.content!)).toEqual({ brief: "Decide", sourceClauses: clauses });
+  });
+});
+
+describe("research branch pairs", () => {
+  const amount = "300 basis points", sampleFloor = "At least 30 eligible records per arm are required.";
+  function paired(policy: string[], selected = 0) {
+    return parseResearchBranchMapping(JSON.stringify({ operands: { ...counts, sampleClauseId: 2, gainClauseId: selected + 3 } }),
+      [direction, sampleFloor, ...policy].join("\n"));
+  }
+  it.each([
+    [["With both sample minima met, advance if the exact, unrounded gain reaches 300 basis points; below that mark, hold."], 0],
+    [["Otherwise advance on an exact B-minus-A gain of at least 300 basis points and hold on a smaller gain."], 0],
+    [["If the gain is below 3 percentage points, hold; otherwise, advance."], 0],
+    [["Hold if the gain falls short of 3 percentage points.", "At or above that cutoff, record advance."], 0],
+    [["Hold if the gain falls short of 3 percentage points.", "At or above that cutoff, record advance."], 1],
+    [["For gains below 300 basis points, hold.", "For gains of 3 percentage points or more, advance."], 0],
+    [["An exact gain of 3 percentage points or more earns advance.", "Below that mark the verdict is hold."], 1],
+    [["The exact gain threshold is 300 basis points.", "Hold if the gain is below that mark; otherwise advance."], 1],
+    [["The exact gain threshold is 300 basis points; below that mark, hold; at or above it, advance."], 0],
+    [["The exact gain threshold is 300 basis points.", "Below that mark, hold.", "At or above it, advance."], 2],
+    [["Hold: gain<3 percentage points; advance: gain>=300 basis points."], 0],
+  ] as const)("requires a shared inclusive upper interval and strict lower interval", (clauses, selected) => {
+    const result = paired([...clauses], selected);
+    expect(result).toMatchObject({ min_n: 30, min_lift_bp: 300 });
+    // B and A have 100 eligible records each. 72, 73, 74 against 70 are 2, 3, 4 percentage points.
+    for (const [success, expected] of [[72, "hold"], [73, "advance"], [74, "advance"]] as const)
+      expect(calculateDecision("research", { ...result, b_success: success }).status).toBe(expected);
+    expect(calculateDecision("research", { ...result, a_total: 29, a_success: 10 }).status).toBe("insufficient");
+  });
+  it.each([
+    [`Advance when the gain reaches ${amount}; hold at or below that mark.`],
+    [`Advance only when the gain exceeds ${amount}; below that mark, hold.`],
+    [`Hold if the gain is below ${amount}; otherwise hold.`],
+    [`Hold if the gain is 300 basis points or more; otherwise advance.`],
+    [`Advance if the gain is at least ${amount}.`, "Hold if the gain is less than 250 basis points."],
+    [`Advance if the gain is at least ${amount}.`, "Hold when the gain is below 350 basis points."],
+    [`Advance if the gain is at least ${amount}.`, "If the chart latency is below that mark, hold."],
+    [`Advance if the gain is at least ${amount}; if the A-minus-B gain is below that mark, hold.`],
+    [`Advance if the gain is at least ${amount}; do not hold when the gain falls below that mark.`],
+    ["Advance if the gain reaches the threshold; otherwise hold."],
+    ["The board threshold is 300 basis points.", "If the gain meets the threshold, advance; otherwise hold."],
+    ["Hold when the exact gain is below 3 percentage points."],
+    ["Advance if the gain is at least 3 percentage points.", "The worksheet is anonymous.", "The packet includes the two group counts.", "At equality, hold."],
+    ["Advance if the gain is at least 3 percentage points.", "The worksheet is anonymous.", "The packet includes the two group counts.", "The exact gain threshold is 320 basis points."],
+    [`Hold if the gain is below ${amount}; otherwise advance to production without review.`],
+    [`Advance if the gain is at least ${amount}; hold on a smaller sample.`],
+    [`Advance when the gain reaches ${amount}; at equality hold.`],
+  ])("withholds an incompatible or ungrounded partition: %s", (...clauses) => {
+    expect(() => paired(clauses)).toThrow();
+  });
+  it("preserves the two-ID wire and the previous single-outcome revision", () => {
+    const src = [direction, sampleFloor, "If the gain is below 3 percentage points, hold; otherwise advance."].join("\n");
+    const wire = JSON.stringify({ operands: { ...counts, sampleClauseId: 2, gainClauseId: 3 } });
+    expect(parseResearchBranchMapping(wire, src)).toMatchObject({ min_lift_bp: 300 });
+    expect(() => parseResearchRuleMapping(wire, src)).toThrow();
+    expect(buildResearchBranchPacket("Decide", src).responseFormat).toEqual(buildResearchRulePacket("Decide", src).responseFormat);
   });
 });

@@ -211,6 +211,10 @@ function directionDefinition(sentence: string): boolean {
 }
 
 export function parseResearchRuleMapping(text: string, source: string): Record<string, unknown> {
+  return readResearchMapping(text, source, false);
+}
+
+function readResearchMapping(text: string, source: string, useBranches: boolean): Record<string, unknown> {
   assertUniqueJsonObjectMembers(text);
   const mapped = evidence.parse(JSON.parse(text)).operands;
   if (!mapped) throw Error("research_rule_unsupported");
@@ -218,12 +222,17 @@ export function parseResearchRuleMapping(text: string, source: string): Record<s
   const sentences = researchRuleClauses(source).map(c => normalized(c.text));
   const sample = sentences[sampleClauseId - 1], gain = sentences[gainClauseId - 1];
   if (!sample || !gain) throw Error("research_rule_clause_missing");
-  const min_n = sampleValue(sample), min_lift_bp = gainValue(gain);
+  const policy = useBranches ? branchPolicy(sentences, gainClauseId - 1) : undefined;
+  const min_n = sampleValue(sample), min_lift_bp = useBranches ? policy?.cutoff : gainValue(gain);
   if (min_n === undefined || min_lift_bp === undefined) throw Error("research_rule_unsupported");
   const active = sentences.filter(s => !pastOrExample.test(s) && !presentation.test(s));
-  if (!(forward.test(gain) || active.some(directionDefinition)) || active.some(s => reverse.test(s))) throw Error("research_rule_direction_ambiguous");
+  if (!(forward.test(gain) || policy && [...policy.members].some(i => forward.test(sentences[i]!)) || active.some(directionDefinition)) || active.some(s => reverse.test(s))) throw Error("research_rule_direction_ambiguous");
   for (const [index, s] of sentences.entries()) {
-    if (index !== gainClauseId - 1 && operativeAlternative(s) && gainValue(s) !== min_lift_bp) throw Error("research_rule_competing_gain");
+    if (useBranches && !policy?.members.has(index)) {
+      const otherCutoff = namedCutoff(s);
+      if (gainPolicyMention(s) || otherCutoff !== undefined && otherCutoff !== min_lift_bp) throw Error("research_rule_competing_gain");
+    }
+    if (index !== gainClauseId - 1 && !policy?.members.has(index) && operativeAlternative(s) && gainValue(s) !== min_lift_bp) throw Error("research_rule_competing_gain");
     if (index !== sampleClauseId - 1 && !pastOrExample.test(s) && !presentation.test(s)) {
       for (const part of sampleParts(s)) {
         if (scopedSample.test(part) && sampleMeasure.test(part) && samplePolicy.test(part) &&
@@ -233,4 +242,143 @@ export function parseResearchRuleMapping(text: string, source: string): Record<s
     }
   }
   return operands.research.parse({ ...counts, min_n, min_lift_bp });
+}
+
+export function buildResearchBranchPacket(brief: string, source: string): { messages: GeneralMessage[]; responseFormat: ModelResponseFormat } {
+  const packet = buildResearchRulePacket(brief, source);
+  packet.messages[0]!.content += " If the protocol describes two outcomes, select the source sentence giving the gain comparison and its operative decision. Either order of advance and hold is valid. A shared numeric cutoff or the complementary decision may be in the immediately neighboring sentence. Keep the original sentence IDs.";
+  return packet;
+}
+
+type Outcome = "advance" | "hold";
+type GainBranch = { outcome: Outcome; region: "at_or_above" | "below" | "otherwise"; cutoff?: number; namesGain: boolean };
+
+function decisionScope(text: string): string {
+  // Remove only the already-validated sample prerequisite; an additional condition must not disappear.
+  return text.replace(/^(?:with|given|after)\s+(?:(?:both|the)\s+)?(?:(?:eligible\s+)?samples?\s+(?:minima|minimums|requirements|floors|gates)\s+(?:are\s+)?(?:met|satisfied)|(?:adequate|sufficient|eligible)\s+samples?|(?:arms|groups)\s+(?:eligible|qualified))\s*(?:,\s*|and\s+|\s+)/u, "")
+    .replace(/^otherwise\s+(?=(?:advance|hold)\s+(?:if|on|when|for)\s+)/u, "").trim();
+}
+function decisionParts(sentence: string): string[] {
+  return decisionScope(sentence).split(/\s*;\s*|,?\s+(?:and|but|whereas|while)\s+(?=(?:hold|advance|otherwise|if|when|below|at or above|for gains?)\b)|,\s*(?=otherwise\s+(?:hold|advance)\b)|,?\s+(?=otherwise\s+(?:hold|advance)\b)/u)
+    .map(s => s.trim()).filter(Boolean);
+}
+
+function branchCondition(part: string): { outcome: Outcome; test: string } | undefined {
+  const otherwise = /^(?:(?:otherwise|else|in all other cases),?\s+(?:(?:the )?(?:verdict|decision) is |record )?(advance|hold)|(advance|hold)\s+otherwise)$/u.exec(part);
+  if (otherwise) return { outcome: (otherwise[1] ?? otherwise[2]) as Outcome, test: "otherwise" };
+  const legacy = /\bhold\b/u.test(part) ? undefined : governingExpression(part);
+  if (legacy) return { outcome: "advance", test: legacy };
+  const branch = /^(?:(?:the\s+)?(?:decision|verdict|outcome)\s+is\s+|record\s+)?(hold|advance)(?:\s*:\s*|\s+)(?:(?:if|when|on|for|whenever)\s+)?(.+)$/u.exec(part);
+  if (branch) return { outcome: branch[1] as Outcome, test: branch[2]! };
+  const trailing = /^(?:(?:if|when|whenever|for)\s+)?(.+?)\s*(?:[,:]\s*(?:then\s+)?|\s+then\s+|\s+(?:earns?|yields?|gives?|means?|triggers?|results? in)\s+|\s+)(?:(?:the )?(?:decision|verdict|outcome) is |record |an? )?(advance|hold)$/u.exec(part);
+  if (trailing) return { outcome: trailing[2] as Outcome, test: trailing[1]! };
+}
+
+function cutoffExpression(text: string): { expr: string; cutoff?: number } | undefined {
+  const matches = [...text.matchAll(amountAndUnit)];
+  if (matches.length > 1) return;
+  const match = matches[0];
+  const cutoff = match && thresholdBasisPoints(match.groups!.amount!, match.groups!.unit!);
+  const marked = match ? text.slice(0, match.index) + "#" + text.slice(match.index! + match[0].length) : text;
+  const expr = marked.replace(/\b(?:the|this|that) (?:gain )?(?:threshold|cutoff|mark|floor|level|minimum|boundary) (?:of |at )?#/gu, "#")
+    .replace(/\b(?:(?:the|this|that|the same) (?:gain )?(?:threshold|cutoff|mark|floor|level|minimum|boundary|value|amount)|that much|threshold|cutoff)\b/gu, "#")
+    .replace(/\b(below|above|under|than|meets?|reach(?:es)?)\s+(?:it|that)$/u, "$1 #").replace(/^(?:it|that) or /u, "# or ")
+    .replace(/\b(gain|improvement|lift|change|difference)s\b/gu, "$1")
+    .replace(/\bat # or (more|higher|above|greater)\b/gu, "# or $1").replace(/(>=|<=|[><≥≤])/gu, " $1 ")
+    .replace(/\s+/gu, " ").trim();
+  if (/\d/u.test(expr) || expr.split("#").length > 2) return;
+  return { expr, cutoff };
+}
+
+function readBranch(part: string): GainBranch | undefined {
+  const binding = branchCondition(decisionScope(part));
+  if (!binding) return;
+  const { test, outcome } = binding;
+  if (test === "otherwise") return { outcome, region: "otherwise", namesGain: false };
+  const framed = cutoffExpression(test);
+  if (!framed) return;
+  const { expr, cutoff } = framed;
+  if (isLowerBound(expr)) return { outcome, region: "at_or_above", cutoff, namesGain: true };
+  if (/^(?:(?:an?|the|any)\s+)?(?:smaller|lower|lesser)\s+(?:gain|change|difference|improvement|lift)$/u.test(expr))
+    return { outcome, region: "below", namesGain: true };
+  const ge = "(?:at or above|at least|meets? or exceeds?|reach(?:es)? or exceeds?|equals? or exceeds?|reach(?:es)?|attains?|meets?|>=|≥)";
+  const lt = "(?:strictly (?:less than|below)|less than|below|under|falls? (?:below|short of)|<)";
+  const bound = new RegExp("^(?:(.+?)\\s+)?(" + ge + "|" + lt + ")\\s*#$", "u").exec(expr) ??
+    /^(?:(.+?)\s+(?:of\s+)?)?#\s+(or (?:more|higher|greater)|or above)$/u.exec(expr);
+  if (!bound) return;
+  const subject = (bound[1] ?? "").replace(/\s+(?:is|are|must be)$/u, "").trim();
+  const implicit = !subject || /^(?:it|anything|any value|values?|the (?:value|result))$/u.test(subject);
+  if (!implicit && !isGainMetric(subject)) return;
+  return { outcome, region: new RegExp("^" + lt + "$", "u").test(bound[2]!) ? "below" : "at_or_above", cutoff, namesGain: !implicit };
+}
+
+function namedCutoff(sentence: string): number | undefined {
+  if (pastOrExample.test(sentence) || presentation.test(sentence)) return;
+  const amounts = [...sentence.matchAll(amountAndUnit)];
+  if (amounts.length !== 1) return;
+  const amount = amounts[0]!, declaration = sentence.slice(0, amount.index) + "#" + sentence.slice(amount.index! + amount[0].length);
+  const rule = /^(?:(?:the|our) )?(?:(?:advancement|decision) )?(?:threshold|cutoff|floor|minimum) for (.+?) (?:is|equals|is set at) #$/u.exec(declaration) ??
+    /^(.+?) (?:threshold|floor|cutoff|minimum) (?:is|equals|is set at) #$/u.exec(declaration);
+  if (rule && isGainMetric(rule[1]!)) return thresholdBasisPoints(amount.groups!.amount!, amount.groups!.unit!);
+}
+
+function gainPolicyMention(sentence: string): boolean {
+  if (pastOrExample.test(sentence) || displayOnly.test(sentence)) return false;
+  if (presentation.test(sentence)) return decisionParts(sentence).some(part => branchCondition(part) !== undefined);
+  if (operativeAlternative(sentence)) return true;
+  return /\b(?:hold|advance)\b/u.test(sentence) &&
+    /\b(?:otherwise|smaller|higher|at equality|at the boundary|strictly|below|at or above|above|less than|at least|greater than|cutoff|threshold)\b|[<>≥≤]/u.test(sentence) &&
+    !/^(?:report|give|record) insufficient\b/u.test(sentence);
+}
+
+function branchPolicy(sentences: string[], selected: number): { cutoff: number; members: Set<number> } | undefined {
+  const chosen = sentences[selected]!;
+  if (pastOrExample.test(chosen) || presentation.test(chosen) || reverse.test(chosen)) return;
+  const members = new Set([selected]), branches: GainBranch[] = [], cutoffs = new Set<number>();
+  let named = false;
+  // A sample-insufficiency instruction may separate two branches of the sufficient-sample rule.
+  const sampleStop = /^(?:if|when|whenever) (?:either|any|one) (?:eligible )?(?:sample|arm|group)\b[^;]*(?:falls? (?:short|below)|miss(?:es)?)\b[^;]*(?:report|record|is|return) insufficient$/u;
+  for (const step of [-1, 1]) {
+    let next = selected + step;
+    for (let parts = 0; parts < 2; parts++, next += step) {
+      if (sampleStop.test(sentences[next] ?? "")) next += step;
+      const s = sentences[next];
+      if (!s || namedCutoff(s) === undefined && !gainPolicyMention(s)) break;
+      members.add(next);
+    }
+  }
+  for (const index of members) {
+    const sentence = sentences[index];
+    if (!sentence || pastOrExample.test(sentence)) continue;
+    if (presentation.test(sentence)) {
+      if (gainPolicyMention(sentence)) return;
+      continue;
+    }
+    for (const part of decisionParts(sentence)) {
+      const declared = namedCutoff(part);
+      if (declared !== undefined) { cutoffs.add(declared); named = true; continue; }
+      let rule = readBranch(part);
+      // A legacy single advancement criterion may also bind a sample requirement. Never bypass a hold branch.
+      if (!rule && !/\bhold\b/u.test(part)) {
+        const previous = gainValue(part);
+        if (previous !== undefined) rule = { outcome: "advance", region: "at_or_above", namesGain: true, cutoff: previous };
+      }
+      if (!rule) return;
+      branches.push(rule);
+      if (rule.cutoff !== undefined) cutoffs.add(rule.cutoff);
+      named ||= rule.namesGain;
+    }
+  }
+  if (cutoffs.size !== 1 || !named || !branches.length) return;
+  const high = branches.filter(b => b.outcome === "advance"), low = branches.filter(b => b.outcome === "hold");
+  const validHigh = high.length === 1 && high[0]!.region === "at_or_above";
+  const validLow = low.length === 1 && low[0]!.region === "below";
+  // An unqualified "otherwise" is the complement of the other branch within the same sufficient-sample scope.
+  if (!(validHigh && (low.length === 0 || validLow || low.length === 1 && low[0]!.region === "otherwise") ||
+        validLow && high.length === 1 && high[0]!.region === "otherwise")) return;
+  return { cutoff: [...cutoffs][0]!, members };
+}
+
+export function parseResearchBranchMapping(text: string, source: string): Record<string, unknown> {
+  return readResearchMapping(text, source, true);
 }

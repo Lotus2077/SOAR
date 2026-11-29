@@ -1,0 +1,7 @@
+# Desktop qualification after an inclusive research rule was withheld
+
+The [preceding build](grounded-desktop-confirmation-results-2026-11-28.md) delivered five correct decisions on six fresh assignments. Its host rejected the sixth research protocol before calculation. The model had correctly copied an inclusive comparison that governed advancement. The correction concerns how the host recognizes that comparison. An observation about past gains and a decision requiring strict improvement must retain their distinct meanings.
+
+Replay the withheld research case first through the ordinary General Task form, preview and export. Score its first attempt against its existing references. Keep the earlier nondelivery in the record. Then test the same frozen build on six new synthetic cases, purchasing, staffing and research twice in that order. Each role commits to its own reference before dispatch. Seal both replay verdicts, or the absence of an export, before the fresh phase. Complete the six positions with the frozen build regardless of the replay outcome.
+
+Use the [native desktop procedure and admission checks](grounded-desktop-qualification.md). Qualifying requires six verified native exports, six exact source mappings and computed decisions, and acceptance of all six by both the sourcing proxy and an independent blind reader. A withheld or failed task consumes its assigned position. Preserve each phase and build separately. This qualification uses the owned local model, public or synthetic inputs and zero weekly E5 positions.

@@ -1,34 +1,96 @@
 # SOAR handoff
 
-## Start here (2026-11-21)
+## Start here
 
-This section is the entrypoint for the next session. It replaces every earlier "next step" in
-this file; the rest of the file is the September 2026 record. "The session" is the coordinating
-session: it runs the lanes and the experiments on the owner's Mac, and it talks to the owner. The
-next session takes that role. The sources are the entry files of 2026-11-18 to 2026-11-21 under
-`docs/build-log/`, pull requests #155 to #209 and this restatement's, and `main` after the merge of #209.
+**November 29, 2026 UTC. SOAR v21 missed desktop qualification.** It exported **0/6 fresh decisions** and recovered **0/6 historical failures**. Both purchasing, both staffing and both research tasks stopped while reading the fresh sources. No export reached a grader. The stock E5 cohorts for the weeks beginning November 16 and 23 each finished at **0/8 qualifying jobs**. The six-case engineering trial added zero weekly starts. [Desktop results and score digests](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md) · [Stock E5 decision](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md)
 
-**In brief.**
-- **The measure.** The MVP exit is at least 6 of 8 real owner jobs accepted in each of two
-  consecutive weeks, across at least 3 families (docs/PLAN.md §1), in the normal app build
-  (BL-20261118-0418-owner-approves-desktop-first-order-and-log-layout, decision 4). On
-  2026-11-21 the owner let agents that mimic real users proxy E5's real jobs; whether such jobs
-  count toward this measure is open until E5's amendment and the owner's call
-  (BL-20261121-0611, decision 1).
+### Resume from the measured build
+
+This publication brings the pilot handoff and supporting reports to the main branch. The application on main retains its existing implementation. The [supporting studies](pilots/mvp-2026-11-29/experiments/) and [pilot decision records](pilots/mvp-2026-11-29/build-log/) document work on the local branch `pilot/executive-proxy-round-one`. The source measured for v21 is `f6d41bf`, its results commit is `963bf47`, and this handoff was prepared at `3d8f0a2`. To reproduce the study on the original machine, use the pilot worktree and confirm `git merge-base --is-ancestor 963bf47 HEAD` exits 0. Use Node 22.22.2 and pnpm 10.12.4. For operations from main, use its [E5 card](experiments/e5-card-2026-11-17.md).
+
+The v21 report links the registered procedure and lists the expected SHA-256 digests. The ignored study directory in the canonical checkout is `.soar/experiments/grounded-desktop-spans-20261129/`. Compare its `runtime.json`, `fresh-score.json` and `replay-score.json` to the published digests when resuming. Its `repository-check.log` records 4,725 passing tests and 89 skipped. All six rebuilt desktop assets matched registration. The twelve synthetic starts used 15 local model calls, plus one local doctor check, with zero provider fees. Keep sealed criteria, raw runs and grades in the ignored evidence area. [Procedure](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans.md) · [Verification entry](pilots/mvp-2026-11-29/build-log/BL-20261129-0038-source-span-desktop-result.md)
+
+### What the work established
+
+The desktop review route acquired version 2 receipts with the transport waiver. Its redundant receipt draft closed after verification, and the desktop review view and E5 proxy amendment merged. The pilot work below continued on the local branch. [Receipt contract](build-log/BL-20261121-0640-desktop-review-record-and-route.md) · [Receipt draft #211](https://github.com/Lotus2077/SOAR/pull/211) · [E5 amendment #214](https://github.com/Lotus2077/SOAR/pull/214) · [Desktop review #216](https://github.com/Lotus2077/SOAR/pull/216)
+
+| Work | Result that affects the next decision |
+| --- | --- |
+| Stock desktop and proxy intake, Nov 21–23 | The first five proxy starts yielded 0/5 qualifying jobs. Across the two fixed weeks, nine exports received material rejections, one acceptance fell below the Heavy workload threshold and six starts were void. All 16 starts came from proxies. One selected original in the second week still lacks its blind grade. [Stock decision](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [Product-brief ranking](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md) |
+| Local and cloud writing, Nov 23–24 | The cloud writer won the first client task. The three-task replication produced one clear cloud win and one deciding disagreement. Whole-document cloud review met its threshold on the original drafts. On fresh tasks, reviewers accepted the revised client and vendor documents. Only two of the required three pairs reached grading. A later staffing case stopped when the local finalizer could not recognize the shared worker. [Writer replication](pilots/mvp-2026-11-29/build-log/BL-20261123-1738-e5-three-case-writer-replication.md) · [Whole-document review](pilots/mvp-2026-11-29/build-log/BL-20261124-1448-whole-document-cloud-review.md) · [Fresh review results](pilots/mvp-2026-11-29/build-log/BL-20261124-1511-fresh-executive-cloud-review.md) · [Staffing transfer](pilots/mvp-2026-11-29/build-log/BL-20261124-1625-staffing-transfer.md) |
+| Executive pilot and purchasing, Nov 24–26 | Proxies could bring a community-grounded or synthetic writing task and give the participant verdict after freezing its criteria. Both proxies accepted the reviewed documents in the first executive pair. Purchasing work addressed authority, source references, fallback cost, table reconciliation and page fit. A build that recovered both known failures delivered three fresh one-page memos. Both readers accepted one. [Participant kit](pilots/mvp-2026-11-29/pilots/executive-workflows/START-HERE.md) · [First executive pair](pilots/mvp-2026-11-29/build-log/BL-20261124-1710-executive-proxy-round.md) · [Purchasing qualification](pilots/mvp-2026-11-29/build-log/BL-20261125-2328-purchasing-reference-batch.md) |
+| Harness and reviewer, Nov 26 | On the same assignments, the full and minimal workflows each earned two dual acceptances in twelve starts, on different tasks. They used 415 and 93 local calls respectively. The local reviewer caught seven of eight planted decision errors and stays advisory. [Matched comparison](pilots/mvp-2026-11-29/experiments/cross-workflow-harness-results-2026-11-26.md) · [Reviewer calibration](pilots/mvp-2026-11-29/experiments/decision-review-shadow-results-2026-11-26.md) |
+| Calculation and final writing, Nov 27 | Direct local reasoning, local scripts and cloud-written scripts each calculated 6/6 correctly. Both graders accepted the same 3/6 final answers in each arm. In a separate matched trial with verified inputs, the source-grounded writer earned 6/6 dual acceptances and the original earned 5/6. Obtaining those inputs from ordinary documents remained an end-to-end problem. [Script comparison](pilots/mvp-2026-11-29/experiments/calculation-script-authorship-results-2026-11-27.md) · [Writer comparison](pilots/mvp-2026-11-29/experiments/source-grounded-final-writing-results-2026-11-27.md) |
+
+Each desktop version below received six **different fresh tasks**. The figures are first-attempt passes against a 6/6 gate. Comparing versions on identical documents requires a separate paired test.
+
+| Fresh desktop result | What changed or failed |
+| --- | --- |
+| [v14 · 4/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-qualification-results-2026-11-28.md) · [v15 · 5/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-confirmation-results-2026-11-28.md) · [v16 · 3/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-gain-rule-results-2026-11-28.md) | All six v14 tasks exported, with errors in research thresholds and a staffing instruction. V15 recovered both on replay and withheld one fresh research decision. V16 exposed a purchasing unit error and two more research holds. |
+| [v17 · 4/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-roles-results-2026-11-28.md) · [v18 · 3/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-branch-rules-results-2026-11-28.md) · [v19 · 4/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-passages-results-2026-11-28.md) | Binding units, advance/hold conditions and then exact policy passages recovered known failures. Both fresh research tasks withheld in every batch. The [harness audit](pilots/mvp-2026-11-29/experiments/decision-harness-audit-2026-11-28.md) also demonstrated cases where a wrong role or quantity could pass verification. |
+| [v20 · 1/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-attribution-results-2026-11-28.md) · [v21 · 0/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md) | V20 added attribution checks and one targeted passage retry. Both readers accepted one staffing export. V21 bound names, values, units and research rules to exact source spans and narrowed the retry to one sentence ID. All twelve native starts withheld. Two historical tasks reached exact arithmetic and stopped at final selection. |
+
+### Next engineering experiment (proposed)
+
+Four fresh v21 tasks first failed because the host could not recognize a source role, one because the model cited the wrong demand passage, and one because the model exhausted its output limit before returning a mapping. On previously seen controls, revisions let five of six valid submissions and one valid retry pass. On a second author's unopened documents, **zero of three valid submissions passed**. With every valid submission withheld, the seven paired swapped-fact controls earned no rejection credit. An independent calculation reproduced all numeric reference fields across the twelve native cases. [Control banks, native first attempts and arithmetic audit](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md)
+
+1. Preflight the references on independently written purchasing, staffing and research documents. For research, record sample sufficiency and the operating action separately. One v21 source required a hold when the sample was too small, while the calculator reported only “insufficient.” Freeze both readings before the comparison.
+2. Compare v21's open-ended citations with a route that offers the model excerpts from the actual rows, columns or paragraphs **on the same documents**. Preserve each candidate's original offsets, entity and unit. Let the model flag a missing candidate. Start with the source-span resolver (`src/main/general-tasks/decision-source-spans.ts` in the pilot checkout), research sentence selector (`src/main/general-tasks/research-sentence-rules.ts` in the pilot checkout) and decision verifier (`src/main/general-tasks/span-decision.ts` in the pilot checkout).
+3. Score each stage separately. Was the correct evidence offered? Did the model select it? Did the host accept the supported name, value, unit and rule and reject a matched swap? Did the exported answer give the action the source required? Keep exposed replays separate from first-use controls. Preserve each assigned first attempt, including a hold.
+4. Use the existing desktop gate for any subsequent pilot qualification. Freeze the build and both graders' criteria before six new normal desktop tasks, two per workflow. All six must deliver, map and calculate correctly, and receive both acceptances. A component pass or corrected replay earns no fresh or weekly credit. [Desktop qualification procedure](pilots/mvp-2026-11-29/experiments/grounded-desktop-qualification.md)
+
+### Weekly MVP and owner check
+
+Weekly admission remains on hold for v21. E5 requires at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. For proxy jobs the Heavy threshold is 15 tool calls or an estimated 30 minutes saved. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. The sourcing proxy gives the participant verdict under the owner's adopted amendment. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. [E5 card, Amendment 1](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
+
+The next owner-verdict check falls on **November 29 at 05:32:49 UTC**. Reconcile actual owner starts, verdicts and declared absence. Seven elapsed days without an owner verdict trigger an E5 pause and owner discussion. Declared unavailability suspends that clock. November 30 at 00:00 UTC is the earliest possible new weekly cohort, subject to the check and admission gates. December 5 UTC is the earliest formal O5 close. Preserve the two completed cohorts. For any eligible dispatch, apply the card's privacy, sampling, daily doctor and idle-host checks. Metered proxy work uses prepaid credits at USD 0.04 each under the existing USD 8 task and USD 300 program limits and its specific permissions. [Stock decision and calendar](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md)
+
+## Earlier project decisions and execution history
+
+The following notes preserve individual experiments, owner decisions and the original lane assignments. References to pilot commits, source files, commands, local evidence and operator packages describe the pilot checkout. Read “next” in these notes relative to the result beside it. For the current checkout, engineering proposal and E5 clock, use [Start here](#start-here).
+
+**November session record.**
+
+- **The measure.** Read each UTC Monday–Sunday week's first eight real job starts in the
+  normal app. At least six must be accepted across at least three families in each of two
+  consecutive weeks. Eligible community-sourced proxy jobs can supply all eight for now.
+  Report owner and proxy counts separately. PLAN.md §1's weekly private job applies once
+  Tier O opens for the bar. E5 admits public or synthetic proxy material only.
 - **The order.** The owner approved local research in the desktop before the paid experiments
-  E3 and E4 (the same entry, #155).
-- **The state.** E2 and E6 are done and recorded, and no harness run is using the endpoint.
+  E3 and E4 (BL-20261118-0418, #155).
+- **The state.** E2 and E6 are done and recorded.
+  - **Version 21 qualified on 0/6 fresh desktop tasks and recovered 0/6 historical holds.** The new route verifies exact source spans and uses sentence IDs for research retries. On fresh tasks, four first stopped when the host missed a source role, one on a wrong model citation and one at the output limit. Two historical tasks reached exact arithmetic and stopped on final selection. Zero exports reached either grader. A fresh reference also exposed a difference between sample sufficiency and the action required by the source. Keep weekly admission on hold. Compare source selection within host-identified rows, columns or passages with open-ended citation on the same documents, measuring whether the correct choice was offered. [Version 21 results and qualification evidence](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md)
+  - **Version 20 passed 1/6 fresh desktop tasks and 2/3 historical replays.** Both graders accepted one fresh staffing export. Four of the five fresh holds had correct model extractions that the host could not verify. The fifth also contained a model quotation error. On the only native retry, the model repeated its bad passage. The 25/25 reserve controls used the same sentence templates as the primary panel. Keep weekly admission on hold. Next, bind each fact to an exact source span and test the verifier on independently written layouts before starting another desktop batch. [Version 20 results and verifier diagnosis](pilots/mvp-2026-11-29/experiments/grounded-desktop-attribution-results-2026-11-28.md)
+  - **Version 19 passed 4/6 fresh native desktop tasks against a 6/6 gate.** Both purchasing and both staffing exports had exact calculations and two accepting verdicts. Both fresh research tasks stopped during mapping. The revised reader passed 14/14 host controls on full protocols and recovered two of the three prior desktop failures. The purchasing mapper extracted both quotes correctly twice when given the original request again. Keep the build outside weekly admission. Across workflows, the verifier can also admit a wrong source role or number. Next, bind consequential values and actions to the correct entity, retain specific failure reasons and compare whole routes on the same new documents. [Version 19 results](pilots/mvp-2026-11-29/experiments/grounded-desktop-passages-results-2026-11-28.md) · [Systematic harness audit](pilots/mvp-2026-11-29/experiments/decision-harness-audit-2026-11-28.md)
+  - **Version 18 passed 3/6 on its own fresh cases.** The research reader passed 33 independently frozen wording controls and both historical replays. Both graders accepted one purchasing and two staffing exports. The host withheld both new research policies after the mapper selected them. The other purchasing task returned no quote selections. [Version 18 results](pilots/mvp-2026-11-29/experiments/grounded-desktop-branch-rules-results-2026-11-28.md)
+  - **Version 17 passed 4/6 on its own fresh cases.** All three preceding failures passed replay and its independent offline panel passed 39/39. Both readers accepted the four purchasing and staffing exports. Both research cases stopped when the host could not link the advancement threshold to its fallback. These became the two version 18 replays. [Version 17 results](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-roles-results-2026-11-28.md) · [Earlier 3/6 result](pilots/mvp-2026-11-29/experiments/grounded-desktop-gain-rule-results-2026-11-28.md)
+  - **The preceding writer-only comparison gained one fresh acceptance.** With verified inputs, both graders accepted 6/6 revised answers and 5/6 original answers on the same fresh tasks. The original research note claimed no action had been taken when the charter recorded only permission. The revised writer renders verified numbers locally and selects exact labels and passages from the source. [Final-writer result](pilots/mvp-2026-11-29/experiments/source-grounded-final-writing-results-2026-11-27.md)
+  - **Changing the calculation script author produced no gain on the preceding six cases.** Direct local reasoning, local scripts and cloud scripts each calculated 6/6 exactly. Keep cloud script authoring optional. [Calculation comparison](pilots/mvp-2026-11-29/experiments/calculation-script-authorship-results-2026-11-27.md)
+  - **General harness reliability.** The matched desktop workflows each earned two dual acceptances out of twelve. In the follow-up calibration the local reviewer found seven of eight planted decision errors and cleared all eight usable controls. It calculated a payment correctly from sources, then approved a higher transfer in the final memo. Keep the reviewer in shadow mode. Bind final payment instructions to verified payable amounts and recheck on fresh pairs before testing a repair workflow. V13 resolved the historical supplier headings and exposed the next real corrections, a missing charge and an oversized memo. [Reviewer result](pilots/mvp-2026-11-29/experiments/decision-review-shadow-results-2026-11-26.md) · [Purchasing replays](pilots/mvp-2026-11-29/build-log/BL-20261126-1306-supplier-heading-replays.md) · [Matched study](pilots/mvp-2026-11-29/experiments/cross-workflow-harness-results-2026-11-26.md)
+  - **Hold the local purchasing build outside the weekly cohort.** Build `478b16f` fixed the two historical examples. All three fresh tasks delivered one-page memos and one earned both acceptances. The rejected memos overstated a fallback window or skipped a cheaper fallback. All three combined their offers in one attachment and took the ordinary-prose path. Address financial-comparison routing for shared attachments and verify derived timing and fallback order before nominating another build. [Fresh decision](pilots/mvp-2026-11-29/build-log/BL-20261125-2328-purchasing-reference-batch.md) · [Previous batch](pilots/mvp-2026-11-29/build-log/BL-20261125-2025-vendor-batch-decision.md) · [Qualification card](pilots/mvp-2026-11-29/experiments/vendor-decision-qualification.md)
+  - **E5 decision for the stock desktop.** The first five proxy jobs yielded zero qualifying acceptances against three required. The two weekly cohorts each finished at 0/8 against six required. Across the 16 starts, nine exports were rejected for material errors, one was accepted below the Heavy floor and six starts were void. Fixing delivery alone could not have made either week pass. The owner supplied no jobs in these cohorts, so their own acceptance is still unmeasured. The proxy decision is fixed. December 5 UTC is the earliest formal closing entry under O5. [Decision and evidence](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md)
+  - **Executive pilot accepts proxy participants.** The owner gives each eligible proxy the same participant credit as a person. For each fresh task, freeze its answer and criteria before testing SOAR. Keep the sourcing verdict, independent grade and actual use separately attributed. [Participant guide](pilots/mvp-2026-11-29/pilots/executive-workflows/START-HERE.md) · [Operator card](pilots/mvp-2026-11-29/experiments/executive-prospect-pilot.md)
+  - **In the first executive pair, both participants accepted their reviewed documents.** Two proxies brought fresh, community-grounded cases with independently verified answers. The blind graders confirmed both deliveries and accepted one of the two local originals. The local client email added a production commitment, while the local vendor memo got the costs and purchasing authority right. The two cloud reviews cost USD 0.024776 in total. [Pilot result](pilots/mvp-2026-11-29/build-log/BL-20261124-1710-executive-proxy-round.md)
+  - **The second executive pair reached the workflow decision.** Across both pairs the reviewed vendor memos qualified twice and the reviewed client emails once. Blind graders accepted one of the four local originals. Vendor memos can proceed in the coordinator-assisted pilot. The shipping reply gave contradictory cutoff instructions after the host applied only part of a cloud correction. Resolve outstanding deadline or authorization corrections and verify the rendered email before expanding that workflow. [Replication and offline diagnosis](pilots/mvp-2026-11-29/build-log/BL-20261124-1724-executive-proxy-replication.md)
+  - **Client email delivery now has a separate release check.** The operator binds the source, editor reply and host evidence to the final rendered email. A changed or repaired copy needs an independent reader's decision. Only the verified HTML and its matching receipt go to delivery. The shipping case serves as the regression. [Release check](pilots/mvp-2026-11-29/build-log/BL-20261124-1737-client-delivery-check.md) · [Operator instructions](pilots/mvp-2026-11-29/experiments/executive-prospect-pilot.md#client-release)
+  - **The fresh client email passed on its first release decision.** Both the sourcing proxy and blind grader accepted the reviewed email with two minutes of cleanup. The local original promised space the source never guaranteed. Across five jobs, the reviewed documents earned four confirmed acceptances and the local originals earned one blind acceptance. All five had fewer than 15 native tool actions and manual baselines below 30 minutes. [Fresh result](pilots/mvp-2026-11-29/build-log/BL-20261124-1753-fresh-client-release.md)
+  - **Vendor decision memos are approved for desktop qualification.** The normal app honored exact cloud-send consent in a synthetic control but exported a deliberately changed quantity after review. Its verdict receipt could not verify the final bytes. The owner approved vendor memos first, retaining the workload threshold and testing a substantial multi-quote purchase. The first reviewed receipt must bind the exact approved packet and delivered memo. [Desktop control](pilots/mvp-2026-11-29/build-log/BL-20261124-1800-desktop-assisted-mvp-baseline.md) · [Approved scope](pilots/mvp-2026-11-29/experiments/e5-assisted-arm-proposal.md)
+  - **The cloud reviewer caught the purchasing defects and SOAR withheld the memo.** The mock sourcing proxy and blind grader had independently rejected the same local draft for an unsupported approval and incorrect intermediate calculations despite correct final costs. One prepaid review proposed one edit and raised 11 flags, including both errors. The editing rules withheld the entire memo. No reviewed export reached a participant or grader. The turn cost USD 0.019642 and added zero weekly jobs. [Local result](pilots/mvp-2026-11-29/build-log/BL-20261124-1838-vendor-desktop-purchasing-result.md) · [Review result](pilots/mvp-2026-11-29/build-log/BL-20261125-0638-vendor-prepaid-review-held.md)
+  - **The next purchasing build must say what to do after each possible clearance result.** On a fresh offline two-bid case, a writer with manually mapped inputs got both invoices and order authority right. The sourcing proxy and blind grader rejected the memo because it omitted the conditional award and fallback. The verifier caught changes to the final text but accepted an incorrect month assignment and an unsupported clearance status at extraction. Verify the source bindings and both decision branches on fresh material before desktop qualification. [Offline control](pilots/mvp-2026-11-29/build-log/BL-20261125-1232-vendor-memo-offline-control.md)
+  - **A fresh purchasing memo passed both readers offline.** The sourcing proxy would use it as delivered. The blind reader accepted it with four minutes of optional polish. The memo gave both contingent awards, signing authority and per-month calculations. The strict verifier withheld on the price wording. The accepted version used two agents' extractions and a third agent's independent reading of the clauses. The maintained command reproduced the graded memo and rejected eight incorrect input mappings and two altered exports. The desktop comparison uses the original sources. This pilot adds zero weekly E5 jobs. [Purchasing qualification](pilots/mvp-2026-11-29/build-log/BL-20261125-1311-purchasing-memo-witnessed.md)
+  - **The normal desktop also delivered an accepted purchasing memo on the same case.** The local vendor workflow took 54 seconds and eight tool calls. The sourcing proxy would use its exact export as delivered and the independent reader found no material errors. Separately, one of the two desktop source readers attached an adjacent booking instruction to the signer and the witnessed command withheld. Next, test the ordinary vendor workflow on a fresh, substantial purchase with a frozen answer and participant timing. This comparison adds zero weekly E5 jobs. [Desktop result](pilots/mvp-2026-11-29/build-log/BL-20261125-1328-purchasing-memo-desktop-transfer.md)
+  - **A fresh three-bid desktop memo reached the correct decision but both readers required revision.** The sourcing proxy and blind reader found a duplicated cost component in the board table. The 908-word export also exceeded their reading of the one-page brief. The proxy estimated 13 minutes saved against 28 minutes of manual work. The run took nine tool calls, below the other Heavy threshold. Its v3 receipt records the proxy rejection and the qualification registry verified the exact export. Next, make the displayed cost rows reconcile and check the requested page length before another fresh trial. [Fresh trial and timing](pilots/mvp-2026-11-29/build-log/BL-20261125-1445-fresh-three-bid-desktop.md)
+  - **The new desktop produced a reconciled, one-page memo on fresh bids. Both readers still required revision.** Version 9 builds each displayed supplier total from the charge rows and checks requested page fit in Chromium. The first two drafts overflowed, and the third fit. Both readers verified all costs and advances. A missing refund condition and unsupported fee wording prevented acceptance. The proxy estimated 16 minutes saved against 27 minutes usual work, and the run used 37 tool calls. The next gate is preserving the source conditions and decision rationale while shortening the document. [Build](pilots/mvp-2026-11-29/build-log/BL-20261125-1643-vendor-cost-table-page-fit.md) · [Fresh trial](pilots/mvp-2026-11-29/build-log/BL-20261125-1703-fresh-cost-page-desktop.md)
   - **The research beta is cut** on the owner's go (#205, #208): `owner-v0.3.0-research-beta.1`
     at 9812bd8, in its own worktree, checked, with its doctor ready. E2's fresh check (#209) met
     the beta's 3-of-4 reading on two fresh tasks, so the beta stays. No beta job has run yet.
-  - **E5's build** passed `pnpm check`, its doctor and the owner's rehearsal (#208), so day 1 is
-    open; no real job has run yet. On 2026-11-21 the owner let agents that mimic real users
-    proxy E5's real jobs by dispatching real tasks, once an E5 amendment registers it
-    (BL-20261121-0611-owner-e5-proxy-jobs-and-13b-answers, decision 1).
-  - **Document review** stays the single sample (E6, #202). 13b's design (#203) is merged, and
-    the owner answered its three questions on 2026-11-21 (the same entry), so its code is next.
-- **First,** see what moved: `gh pr list --state open`, `git log --oneline -5 origin/main` and
-  `ls docs/build-log | tail`. Then 13b's code (§5, item 1) and E5's amendment (§5, item 2).
+  - **E5 first week: 0/8 qualifying, with the first five fixed at 0/5.** Eight proxy starts yielded one raw acceptance below the Heavy floor, four material-content rejections and three voids. All five priority groups are represented among the seven ranked starts. One researcher start predated the change. All three real blind grades agreed with their sourcing proxies. The weekly decoy's original split verdict remains in the sample. The one-sentence generation check helped on the first synthetic dossier. Both versions of the executive memo still recommended an action beyond the authority given (BL-20261122-0855-e5-executive-evidence-check). See BL-20261122-0838-e5-first-eight-and-paired-test.
+  - **November 23 E5 finished at 0/8 qualifying jobs.** All eight starts came from first-priority owner/executive workflows sourced by proxies. The SOAR owner supplied zero starts or verdicts. Five sourcing proxies rejected their exports. The old reader's size limit voided two jobs, and the static handoff correctly refused one website containing enabled radio controls. Even a complete blind sample would leave the week below the 6/8 bar. See BL-20261123-0026-e5-second-week-results and BL-20261123-0737-e5-v4-ranked-jobs.
+  - **One of two randomly selected originals received a blind grade.** Slot 8's blind grader and sourcing proxy each rejected the deck. Slot 1 keeps its missing grade, which blocks weekly sample certification. Both fresh reviewers rejected the weekly decoy and identified the planted defect. Two rejected real exports met the Heavy floor. One was a staffing website that identified the wrong roles and weeks for action despite an estimated four-minute repair.
+  - **Document review** stays on the single sample selected by E6. The desktop route, exports
+    and review view reached main through #212, #213 and #216. The beta-folder and
+    credential-scan changes are tracked separately in [PR #217](https://github.com/Lotus2077/SOAR/pull/217).
+- The current [weekly MVP and owner check](#weekly-mvp-and-owner-check) gives the decision and the calendar after both weeks finished.
 - **Not without the owner, each asked by name:** a serving card's adoption commit (Amendment 8,
   item 5); a new outside destination (BL-20261117-0940-owner-direction-decisions-delegated,
   decision 5); #105's residues (BL-20261117-0941-group-a-decided-under-delegation, decision 1).
@@ -38,20 +100,11 @@ next session takes that role. The sources are the entry files of 2026-11-18 to 2
   E5 jobs and verdicts, lines in `.env.local`, keys and every step that needs the owner's hands
   are the owner's (BL-20261117-0940, decision 7).
 
-### 1. Get the work
+### 1. November 21 checkout and merge record
 
-`main` is past 734e702, the merge of #195, only by docs pull requests (#196 to #209 and this
+At this checkpoint, `main` was past 734e702, the merge of #195, only by docs pull requests (#196 to #209 and this
 restatement). The main checkout was held at 734e702 for E2's second batch and E6, and at 69ee783
-for E2's fresh check; all are done, and it follows `main` again. Do other work in a separate
-worktree. Select
-Node 22.22.2 and pnpm 10.12.4 first ("Setup and safe verification" below): `.npmrc` sets
-`engine-strict=true`, so another Node major fails the install.
-
-```sh
-git fetch origin main
-git checkout main
-pnpm install --frozen-lockfile
-```
+for E2's fresh check. For v21, use the [pilot worktree](#resume-from-the-measured-build).
 
 CI runs on pull requests and on pushes to `main`. These merged from 04:31 UTC on 2026-11-18 to
 2026-11-21; the draft #86 is open, and #181 is closed unmerged (§4).
@@ -81,7 +134,7 @@ before any run. E2's first batch and E0's r3 runs were made at 2996218 (freeze `
 E2's second batch and E6 were made at 734e702, and E2's fresh check at 69ee783, whose source is
 the same.
 
-### 2. Read, in this order
+### 2. Reading order for the November 21 baseline
 
 1. This section.
 2. `AGENTS.md` and `CONTRIBUTING.md`, for the log's layout and rules (#159).
@@ -205,9 +258,9 @@ the same.
   review-1 in the desktop as an opt-in beta route for one .docx, local only, with a record
   version 5, an export allowlist and a scan of the document's text; 5 to 7 days in six parts.
 - **The owner's decisions of 2026-11-21** (BL-20261121-0611-owner-e5-proxy-jobs-and-13b-answers):
-  - E5's real jobs may be proxied by strong agents that mimic users, grounded in real user
-    communities' needs, dispatching real tasks, once an E5 amendment registers it. Who gives the
-    verdicts, and whether such jobs count toward the MVP measure, are open until then.
+  - The owner subsequently chose the sourcing proxy to judge its export against pre-dispatch
+    criteria. A fresh blind grader checks the sample. Accepted eligible proxy jobs count
+    toward the MVP measure (BL-20261121-1701, BL-20261121-1705).
   - 13b may run on the owner's real private documents, on its local route only; the owner
     waived PLAN.md §3's Phase 3 preconditions for Tier O for 13b ("Waive them for 13b"), accepting
     a plain-HTTP endpoint and an unverified box.
@@ -231,12 +284,9 @@ the same.
   session's choices under it (BL-20261117-0941); E5's, E2's and E6's cards, `Approved`. The
   2026-11-17 serving card (BL-20261117-1616) stays as committed; no run reads it now (#184).
 
-### 4. Still open, and what each blocks
+### 4. Earlier blockers and subsequent decisions
 
-1. **E5's proxy jobs** need an amendment to E5's card before any counts. It registers where the
-   needs come from, how an agent turns one into a task, who gives the verdict and by what rule,
-   and the agents' cost and destinations. Whether the counts reach the MVP measure is the owner's
-   call. The owner's own jobs count meanwhile; none has run yet.
+1. **E5's first weekly reading.** Eight starts supplied zero qualifying jobs. Unsupported commitments and capability claims, two tooling faults, one passive-format refusal and an acceptance below the Heavy floor explain the shortfall. The evidence-check instruction failed to reproduce its benefit on a second dossier. The second week subsequently ran with fresh sampling and a weekly decoy and also scored 0/8. Both cohorts are fixed. [Stock decision](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md)
 2. **13b's code** (lane S-desk), per #203 and the owner's answers of 2026-11-21; then one
    announced synthetic desktop run before an owner build. After that the owner may use it on real
    private documents; the Tier O preconditions are waived for 13b (BL-20261121-0611, decision 2).
@@ -249,7 +299,7 @@ the same.
 5. **The selection rule's tie step.** In every E6 loop both steps chose sample a on a tie, and in
    one loop that kept a rejected draft over an accepted repair. It may ground a later card, "a
    later lever under its own entry"; none is planned.
-6. **E3 and E4** have no cards. They stay as the paid assist question (BL-20261118-0418). A
+6. **E3** now has a [proposed closed-corpus research card](pilots/mvp-2026-11-29/experiments/e3-card-2026-11-24.md). Its all-cloud comparison specifies 117 calls, while the headless Heavy driver currently allows 80. E4 still has no card. They stay as the paid research assist question (BL-20261118-0418). A
    reviewer of #191 read E3's frozen f1-f3 briefs, which #191 discloses; this goes to the owner
    with E3's items.
 7. **The draft #86** (the Rayline evaluation of 2026-11-13) adds a paragraph inside an earlier
@@ -257,13 +307,36 @@ the same.
    Entries on `main` from #90, #91 and #104 cite its entry, BL-20261113-0730, which reaches
    `main` only with #86.
 
-### 5. Act next, in this order
+### 5. Previous run order and scoped authorizations
 
-1. **13b's code** by lane S-desk, in the design's six parts, each a pull request with one light
+These were the assignments at the time. For current work, see the [proposed engineering comparison](#next-engineering-experiment-proposed) and the [weekly admission decision](#weekly-mvp-and-owner-check).
+
+1. **Check the owner-verdict clock before the next weekly cohort.** The November 23 week has all eight starts. The seven-day owner check falls on November 29 at 05:32:49 UTC. If seven days have passed without an owner verdict, pause E5 and talk with the owner. A declared owner absence pauses the clock. November 30 at 00:00 UTC is the earliest start of the next first-eight cohort, subject to that gate and fresh daily checks. V4 carries the scoped transport approval from BL-20261123-0722-e5-v4-prospective-release. V2 and v3 retain the hold.
+   - **Desktop export fixes in draft #237.** The final candidate completed both source reviews in one turn and its staffing export included the calculated table. The scanner withheld that file. Both client drafts asserted an unrecorded request had been logged. The baseline had two material errors and the revised draft had four. Future website intake supplies passive views and visible sections. See BL-20261123-1048-desktop-source-review.
+   - **One-case writer comparison in draft #238.** The owner approved one metered writing turn. On the same fresh synthetic client email, both blind readers passed GPT-6.2 Sol with zero material errors and rejected local RM-01 with four. The paid turn settled at USD 0.002048. The direct comparison ran outside the desktop and earned zero E5 credit. Keep the counted build. Replication on fresh tasks would precede a routing proposal. See BL-20261123-1553-e5-one-case-writer-comparison and the E5 card.
+   - **Three-case replication in draft #239.** The vendor memo favored Codex, the staffing handoff tied, and readers split on the local client reply. Codex passed every blind grade. One clear win and a deciding disagreement fall short of the registered two-win desktop-pilot threshold. Keep the existing route and inspect unsupported approvals and timing promises in local drafts. All six standalone answers earned zero E5 credit. The three paid turns together cost USD 0.009818. See BL-20261123-1738-e5-three-case-writer-replication.
+   - **First local–cloud executive editing pilot, November 24.** The stock desktop produced three synthetic drafts. A prepaid cloud editor revised one designated paragraph in each of the two eligible exports. Blind readers agreed the client reply improved from four material errors to two and the vendor memo from two to one. Notes and tables still contained unsupported claims, so neither finished document passed. The staffing export stayed local after the scanner joined numbers from three table cells into a false IPv4 match. Two edits cost USD 0.008660 combined. Zero cases qualified and zero E5 jobs or owner verdicts were recorded. [Experiment entry](pilots/mvp-2026-11-29/build-log/BL-20261124-1414-local-cloud-collaboration.md)
+   - **Whole-document review met the two-case threshold on the same three originals.** A prospectively corrected scanner admitted the original staffing export. Six fresh blind readers graded the local and assisted copies. Both readers accepted the revised client reply and both accepted the revised vendor memo with zero material errors. Both still rejected the staffing handoff because it assigned the entire shortage to one type of work without evidence. No reader found a new material error. Three cloud reviews cost USD 0.052864. The next test is on fresh synthetic executive work, including a staffing decision with known totals and uncertain allocation. These reused jobs earn zero weekly E5 credit. [Experiment entry](pilots/mvp-2026-11-29/build-log/BL-20261124-1448-whole-document-cloud-review.md)
+   - **Fresh executive validation completed two of three pairs.** On the client reply and vendor memo, both blind readers rejected the native draft and accepted the cloud-reviewed export with zero remaining material errors. The staffing draft stayed local. A period followed by a line feed in visible text triggered the local-path detector after JSON serialization. Its local draft got the 12-hour shortfall right, guaranteed an unsupported pickup and misstated a line-item calculation. Two reviews cost USD 0.065888. The registered rule required three complete pairs. Fix the serialization false positive offline with tests that still reject real paths, then register a fresh staffing case to test arithmetic and unsupported deadline guarantees. Weekly E5 credit remains zero for this study. [Fresh validation entry](pilots/mvp-2026-11-29/build-log/BL-20261124-1511-fresh-executive-cloud-review.md)
+   - **Fresh staffing confirmation delivered both exports.** The serializer correction passed the historical regression and continued to reject genuine paths. Both readers accepted the revised calculations and timing claims but rejected the overall handoff. It omitted the 164-minute net shortage and put the decision after the numbers. The review cost USD 0.013134. The next experiment uses a local source calculation and puts the reviewed decision first. [Staffing confirmation](pilots/mvp-2026-11-29/build-log/BL-20261124-1535-staffing-confirmation.md)
+   - **The repaired staffing handoff passed both new blind readers.** A local finishing step moved the reviewed decision to the opening and stated the 164-minute deficit calculated from 754 minutes needed and 590 booked. Both readers rejected the earlier assisted copy and accepted this version. The repair used zero model turns. This establishes one usable handoff on a previously examined case and earns zero weekly E5 credit. The separately authorized unseen case is recorded in the next entry. [Repair and blind grades](pilots/mvp-2026-11-29/build-log/BL-20261124-1613-staffing-local-finish.md)
+   - **The unseen staffing test stopped before grading.** One stock local draft and one USD 0.016884 cloud review completed. The deterministic finisher could not recognize a shared resource described as the only person qualified for the work. It produced no finished export. The previous repaired case keeps both of its acceptances. [Transfer result](pilots/mvp-2026-11-29/build-log/BL-20261124-1625-staffing-transfer.md)
+   - **Keep staffing out of the local–cloud pilot.** An independent offline check gave the existing reader and a candidate three clear shift notes and three ambiguous ones. Both withheld all six. Neither produced a complete calculation on clear evidence. Client replies and vendor memos remain candidates for a narrower trial. [Offline staffing results](pilots/mvp-2026-11-29/build-log/BL-20261124-1643-staffing-source-bindings.md)
+   - For new intake, start with a public request from the highest-ranked customer
+   group with a suitable need. The order is (1) high-net-worth business owners and
+   executives, including private offices, (2) independent wealth advisers and owner-led
+   registered investment advisers, (3) independent consultants and fractional executives,
+   (4) boutique law-firm partners, then (5) private-practice direct primary care and
+   concierge physicians. Use explicit professional context and never infer a poster's wealth.
+   Amendment 1 point 2 records the reserve, co-design, later and channel groups. Apply its
+   public/synthetic-only and confidentiality rules. Log the need and freeze the persona's
+   acceptance notes. Check the day's price and reserve within USD 8 per task and
+   USD 300 total including prior spend. Scan each handoff, run the same-day doctor, confirm an
+   idle exclusive endpoint and record the sampling decision at dispatch. The sourcing proxy
+   judges the exported work. Keep its `proxy_agent` row and the blind grade attributed separately.
+2. **13b's code** by lane S-desk, in the design's six parts, each a pull request with one light
    review, merged on green CI. The gated Playwright case and the synthetic desktop run are
    announced first. An owner build of 13b follows the synthetic run.
-2. **E5's amendment for proxy jobs,** drafted by the session under the review's rules (under 200
-   lines, one light review, the owner's reading choices named), before any proxy job.
 3. **The owner's jobs** in E5's build and in the beta, whenever the owner runs them: one at a time
    on an idle endpoint, with no harness run meanwhile (E5's card, O10); the doctor before each
    day's first E5 job; receipts saved to the ignored folders and rowed by reviewed pull requests
@@ -314,7 +387,7 @@ the same.
   - Since the owner's delegation, the session merges its own and the lanes' pull requests,
     records and amendments included, once the review is clean and CI is green. It records each
     decision in an entry before acting on it and reports it to the owner, and it asks the owner
-    by name only for the items under "Not without the owner" (In brief; BL-20261117-0940,
+    by name only for the items under "Not without the owner" (November session record, BL-20261117-0940,
     decision 5; BL-20261118-0418).
   - The owner's permission settings refuse a force-push: bring `main` into a branch with a merge.
     Entry files never conflict, so ready PRs merge in any order.

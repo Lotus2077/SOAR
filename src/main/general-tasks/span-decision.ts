@@ -88,10 +88,11 @@ export function renderSpanSelection(input: WriterInput, content: string) {
   const first = verifyDecisionLabel(input.family, input.source, "first", pick.firstLabel);
   const second = verifyDecisionLabel(input.family, input.source, "second", pick.secondLabel);
   const texts = sentences.map(s => s.text);
-  verifyOperatingPassages(texts, pick.passages);
+  // Initialling a document may be its approval condition even without the word "approve".
+  verifyOperatingPassages(texts, pick.passages, /\b(?:must|needs? to|has to|is required to)\s+initial\b/iu);
+  const selected = new Set(pick.passages);
   const rendered = canonical({ ...pick, firstLabel: first.label, secondLabel: second.label });
   const answer = renderSentenceSelection(rendered, input, texts);
-  const selected = new Set(pick.passages);
   const evidence = { firstLabel: first.evidence, secondLabel: second.evidence, guidance: sentences.filter(s => selected.has(s.id)) };
   return { answer, evidence };
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { sourceSentences } from "./decision-source-spans";
+import { roleHeadings, sourceSentences, type SourceSentence } from "./decision-source-spans";
 import {
   attributedStatement, namedCutoff, passageFields, passageSample, provesRole, researchPolicySentences,
   researchPolicyValues, ResearchPassageRepairError, verifySampleShortfalls,
@@ -13,6 +13,38 @@ export const researchRuleIdsSchema = z.strictObject({
 });
 export type ResearchRuleIds = z.infer<typeof researchRuleIdsSchema>;
 
+// Resolve words such as "new layout" from their declarations, never from presumed
+// synonyms or textual order. The same entity map is used to verify the measured counts.
+function declaredAliases(sentences: SourceSentence[], active: boolean[]) {
+  const aliases = new Map<string, { side: string; id: number }>();
+  for (const heading of roleHeadings("research", sentences)) {
+    if (!active[heading.id - 1]) continue;
+    const side = heading.role === "first" ? "a" : "b";
+    const label = heading.alias.toLowerCase();
+    const names = new Set([heading.name.toLowerCase()]);
+    if (/^(?:baseline|control|original|existing|alternative|intervention|new|revised)$/u.test(label)) {
+      // Keep an explicit noun ("new layout") together with its qualifier.
+      const declared = new RegExp("\\b" + label + "(?: (?:group|arm|layout|version|condition|format))?\\b", "u")
+        .exec(sentences[heading.id - 1]!.text.toLowerCase());
+      if (declared) names.add(declared[0]);
+    }
+    for (const name of names) {
+      if (name.length < 2 || /^(?:the )?(?:group|arm) [ab]$/u.test(name)) continue;
+      const other = aliases.get(name);
+      if (other && other.side !== side) throw Error("research_passage_competing_direction");
+      aliases.set(name, { side, id: heading.id });
+    }
+  }
+  const patterns = [...aliases.keys()].sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
+  const match = patterns.length ? new RegExp("(?<![\\p{L}\\p{N}_])(?:" + patterns.join("|") + ")(?![\\p{L}\\p{N}_])", "gu") : undefined;
+  return (statement: string, used: Set<number>) => match ? statement.replace(match, name => {
+    const alias = aliases.get(name)!;
+    used.add(alias.id);
+    return alias.side;
+  }) : statement;
+}
+
 // Keep the complete sentence for scope and conflict checks. Only normalize constructions with
 // the same actor, comparison, outcome and equality behavior as the shared policy interpreter.
 function ruleStatement(raw: string, precedingFloor: number | undefined) {
@@ -24,6 +56,10 @@ function ruleStatement(raw: string, precedingFloor: number | undefined) {
     .replace(/\b([ab])'s(?=\s+(?:in|as) (?:percentage|basis) points?)/gu, "$1's rate")
     .replace(/\breaches (\d+(?:\.\d+)? (?:basis points?|percentage points?|bps?|pp)) or (?:more|higher|above)\b/gu, "is at least $1")
     .replace(/\b(?:it|that (?:gain|difference|change)) falls below\b/gu, "it is below");
+
+  // A threshold may be the subject and the decision its predicate.
+  body = body.replace(/^(.+?) (?:warrants?|justif(?:ies|y)|calls? for) (advancing|holding) (?:the )?b$/u,
+    (_match, condition: string, action: string) => (action === "advancing" ? "advance" : "hold") + " b if " + condition);
 
   // Negation of the relative interpretation leaves the explicit signed subtraction in force.
   body = body.replace(/(\bin percentage points?),? (?:and )?not (?:as )?(?:a |the )?(?:percentage|percent) of (?:group |arm )?[ab]$/u, "$1");
@@ -52,11 +88,16 @@ export function verifyResearchRuleIds(source: string, input: unknown) {
   const rules = researchRuleIdsSchema.parse(input);
   const sentences = sourceSentences(source);
   let priorFloor: number | undefined;
-  const context = researchPolicySentences(sentences).map((sentence, index) => {
+  const statements = researchPolicySentences(sentences);
+  const bindAliases = declaredAliases(sentences, statements.map(s => s.active));
+  const context = statements.map((sentence, index) => {
     const precedingSample = priorFloor !== undefined;
-    const body = sentence.active ? ruleStatement(sentence.body, priorFloor) : sentence.body;
+    const aliases = new Set<number>();
+    const referencesRoles = /\b(?:advanc(?:e|ing)|hold(?:ing)?|gain|lift|differenc(?:e|es)|rates?|subtract(?:ing)?)\b/u.test(sentence.body);
+    const statement = referencesRoles ? bindAliases(sentence.body, aliases) : sentence.body;
+    const body = sentence.active ? ruleStatement(statement, priorFloor) : sentence.body;
     priorFloor = sentence.active ? passageSample(body) : undefined;
-    return { ...sentence, index, body, quoted: body, precedingSample };
+    return { ...sentence, index, body, quoted: body, precedingSample, aliases };
   });
   verifySampleShortfalls(context);
 
@@ -86,6 +127,11 @@ export function verifyResearchRuleIds(source: string, input: unknown) {
   if (faulty) throw new ResearchPassageRepairError(faulty);
 
   const evidence = passageFields.map(field => ({ field, ...sentences[selected.get(field)!.index]! }));
+  for (const field of passageFields) {
+    for (const aliasId of selected.get(field)!.aliases) {
+      evidence.push({ field, ...sentences[aliasId - 1]! });
+    }
+  }
   // A pair of decisions can cite a separately stated gain cutoff in a neighboring sentence.
   // Record that source span too, so it is possible to review the unit and comparison together.
   for (const field of ["advancePassage", "holdPassage"] as const) {

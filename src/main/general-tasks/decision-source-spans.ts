@@ -53,17 +53,22 @@ export function sourceSentences(source: string): SourceSentence[] {
 function resolveIn(sentences: SourceSentence[], span: DecisionSpan): ResolvedDecisionSpan {
   const s = sentences[span.sentenceId - 1];
   if (!s || !span.quote.trim() || span.quote !== span.quote.trim()) throw Error("decision_span_invalid");
-  const i = s.text.indexOf(span.quote);
-  if (i < 0) throw Error("decision_span_invalid");
-  if (s.text.indexOf(span.quote, i + 1) >= 0) throw Error("decision_span_ambiguous");
-  const j = i + span.quote.length;
   const word = /[\p{L}\p{N}_]/u;
-  if (
-    (word.test(span.quote[0]!) && word.test(s.text[i - 1] ?? "")) ||
-    (word.test(span.quote.at(-1)!) && word.test(s.text[j] ?? ""))
-  )
-    throw Error("decision_span_invalid");
-  return { ...span, start: s.start + i, end: s.start + j };
+  let start: number | undefined;
+  for (let i = s.text.indexOf(span.quote); i >= 0; i = s.text.indexOf(span.quote, i + 1)) {
+    const end = i + span.quote.length;
+    const cutsWord =
+      (word.test(span.quote[0]!) && word.test(s.text[i - 1] ?? "")) ||
+      (word.test(span.quote.at(-1)!) && word.test(s.text[end] ?? ""));
+    const cutsDecimal =
+      (/^\d/u.test(span.quote) && /\d[.,]$/u.test(s.text.slice(Math.max(0, i - 2), i))) ||
+      (/\d$/u.test(span.quote) && /^[.,]\d/u.test(s.text.slice(end, end + 2)));
+    if (cutsWord || cutsDecimal) continue;
+    if (start !== undefined) throw Error("decision_span_ambiguous");
+    start = i;
+  }
+  if (start === undefined) throw Error("decision_span_invalid");
+  return { ...span, start: s.start + start, end: s.start + start + span.quote.length };
 }
 
 export function resolveDecisionSpan(source: string, span: DecisionSpan): ResolvedDecisionSpan {
@@ -129,6 +134,19 @@ function roleDeclaration(family: Family, value: string): { role: Role; rest: str
     if (m) return { role: /^(?:general|standard)$/iu.test(m[2]) ? "second" : "first", rest: m[1], alias: m[2] };
     return;
   }
+  if (family === "research") {
+    // A named baseline and intervention establish A/B even when neither arm is called by its letter.
+    const named =
+      /^([^:;.!?,]{1,70}?)\s*(?:,\s*(?:our|the)\s+|\s+(?:is|was|served as)\s+(?:the|our)\s+)(baseline|control|original|existing|alternative|intervention|new|revised)\b(?:\s+(?:group|arm|layout|version|condition|format))?(?=\s*[,.:;]|\s+(?:and|with)\b|$)/iu.exec(
+        s
+      );
+    if (named)
+      return {
+        role: /^(?:baseline|control|original|existing)$/iu.test(named[2]) ? "first" : "second",
+        rest: named[1],
+        alias: named[2],
+      };
+  }
   const descriptor =
     family === "purchasing"
       ? "(?:supplier|vendor|bid|quote|offer|option)"
@@ -185,7 +203,7 @@ function headingName(rest: string) {
     .trim();
   return name.length <= 100 ? name : "";
 }
-function roleHeadings(family: Family, all: SourceSentence[]): Heading[] {
+export function roleHeadings(family: Family, all: SourceSentence[]): Heading[] {
   const declared = all.flatMap<Heading>((s) => {
     const row = cells(s.text);
     if (row.length === 3) {
@@ -206,7 +224,10 @@ function roleHeadings(family: Family, all: SourceSentence[]): Heading[] {
   if (family === "purchasing" && !declared.length) {
     const rows = all.flatMap((s) => {
       if (stale.test(s.text) || !container.test(s.text)) return [];
-      const m = /^([\p{Lu}\d][\p{L}\p{N} &.'’–-]{0,70}?)(?::|\s+(?:offers?|quotes?|sells?|supplies)\s)/u.exec(s.text);
+      const m =
+        /^([\p{Lu}\d][\p{L}\p{N} &.'’–-]{0,70}?)(?::|\s+(?:offers?|offered|quotes?|quoted|priced|prices|sells?|sold|supplies|supplied)\s)/u.exec(
+          s.text
+        );
       return m && !/\b(?:budget|request|purchase order|specification|policy)\b/iu.test(m[1])
         ? [{ id: s.id, name: m[1].trim() }]
         : [];
@@ -371,19 +392,19 @@ const exclusions = /\b(?:exclud\w*|exclusions?|ineligible|remove[ds]?|discard\w*
 const successes =
   /\b(?:succe(?:ss\w*|ed\w*)|complet\w*|attend\w*|finish\w*|pass(?:ed|es)?|opened|correct\w*|resolved|found|achiev\w*|returned|responded|confirm\w*|renew\w*|chose|selected|reached|located)\b/iu;
 const totals =
-  /\b(?:total|record(?:ed|s)?|observations?|logs?|logged|raw|enrol\w*|sessions?|invitations?|trials?|visits?|participants?|entries|readings?|cases?|respondents?|people|customers?|users?|subjects?|tickets?|transactions?)\b/iu;
-const minute = /\b(?:minutes?|mins?)\b/iu;
+  /\b(?:total|record(?:ed|s)?|observations?|logs?|logged|raw|enrol\w*|sessions?|invitations?|recipients?|receipts?|trials?|visits?|participants?|entries|readings?|cases?|respondents?|people|customers?|users?|subjects?|tickets?|transactions?)\b/iu;
+const minute = /\b(?:minutes?|mins?|hours?|hrs?)\b/iu;
 const block = /\b(?:blocks?|slots?|shifts?)\b/iu;
 const float = /\b(?:float(?:ing)?|flex(?:ible)?|relief|shared|reserve)\b/iu;
 const individual =
   /\b(?:jobs?|tasks?|tickets?|requests?|items?|units?|records?|cases?|forms?|files?|slips?|orders?|appointments?|pieces?|applications?|inspections?|bookings?|packets?|reviews?)\b/iu;
 const rateTime = /\b(?:per|each|apiece|individually|takes?|requiring|requires?|lasting)\b/iu;
 const capacity =
-  /\b(?:dedicated|available|capacity|staffed|allocation|assigned|can (?:provide|supply|give|work)|on hand|on duty|budget(?:ed)? time|scheduled)\b/iu;
+  /\b(?:dedicated|available|capacity|staffed|allocation|assigned|reserved|regular (?:[\p{L}-]+ )?coverage|can (?:provide|supply|give|work)|on hand|on duty|budget(?:ed)? time|scheduled)\b/iu;
 const demand =
   /\b(?:need(?:s|ed)?|request(?:s|ed)?|requir(?:e[ds]?|ement)|order(?:ed|ing)?|purchase|buy|buying|procure|supply|deliver|demand|target|cover|batch of|looking for)\b/iu;
 const caps =
-  /\b(?:cap(?:s|ped)?|ceilings?|limits?|budget|maximum|no more|up to|at most|allow(?:s|ed)?|cannot exceed|available|may spend|will spend|can release|must not exceed)\b/iu;
+  /\b(?:cap(?:s|ped)?|ceilings?|limits?|budget|maximum|within|no more|up to|at most|allow(?:s|ed)?|cannot exceed|available|may spend|will spend|can release|must not exceed)\b/iu;
 const cash =
   /\b(?:cash|till|cashier|up[- ]?front|at (?:order|booking|checkout|placement)|down payment|due (?:now|today)|pay(?:ment)? today)\b/iu;
 const expense = /\b(?:expense|spend(?:ing)?|budget|cost|expenditure|outlay|all[- ]in|order total)\b/iu;
@@ -501,7 +522,9 @@ function dimension(field: string, c: MeasureContext): string | undefined {
     return;
   }
   if (q.kind !== "number" && q.kind !== "none") return;
-  const observation = local.split(/\b(?:after|among|following|before subtracting)\b/iu)[0]!;
+  const observation = local
+    .replace(/\breached(?=\s+[\d,]+\s+(?:recipients?|participants?|households?|addresses?|people)\b)/iu, "contacted")
+    .split(/\b(?:after|among|following|before subtracting)\b/iu)[0]!;
   const excluded = exclusions.test(observation);
   if (short === "excluded" && excluded) return "excluded records";
   if (short === "success" && successes.test(observation) && !excluded) return "eligible successes";
@@ -536,6 +559,7 @@ function contextFor(s: SourceSentence, prior: string, qs: Quantity[], i: number)
     /\b(?:at|of which|among|out of|requiring|taking)\s*$/iu.test(before)
   )
     before = before.replace(/^.*?\b(at|of which|among|out of|requiring|taking)\s*$/iu, "$1 ");
+  if (i && /\bfrom\s*$/iu.test(before)) before = "from ";
   if (i && /\b(?:minutes?|mins?) for\s*$/iu.test(before)) before = "";
   return { q, before, after, local: before + q.raw + after, sentence: s.text, prior };
 }
@@ -552,6 +576,18 @@ function sideOf(field: string): Role | undefined {
   if (/^(a|special)_/u.test(field)) return "first";
   if (/^(b|general)_/u.test(field)) return "second";
 }
+/** Convert an exact source duration to whole calculator minutes without binary floating-point rounding. */
+function hoursInMinutes(q: Quantity): number {
+  const decimal = /^(\d[\d,]*)(?:\.(\d+))?$/u.exec(q.raw);
+  if (!decimal) return q.value * 60; // A spelled-out integral number of hours.
+  const fraction = (decimal[2] ?? "").replace(/0+$/u, "");
+  if (fraction.length > 12) return NaN;
+  const numerator = BigInt(decimal[1]!.replaceAll(",", "") + fraction) * 60n;
+  const denominator = 10n ** BigInt(fraction.length);
+  const minutes = numerator / denominator;
+  return numerator % denominator === 0n && minutes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(minutes) : NaN;
+}
+
 type FactCandidate = { sentenceId: number; valueStart: number; valueEnd: number; value: number; unit: string };
 function collectCandidates(family: Family, source: string, all: SourceSentence[], headings: Heading[]) {
   const result = new Map(fields[family].map((f) => [f, [] as FactCandidate[]]));
@@ -579,6 +615,8 @@ function collectCandidates(family: Family, source: string, all: SourceSentence[]
             };
         }
       }
+      const hours = family === "staffing" && raw.kind === "number" && /^\s*[-‑]?\s*(?:hours?|hrs?)\b/iu.test(c.after);
+      if (hours) c.q = { ...c.q, value: hoursInMinutes(raw) };
       const q = c.q;
       if (
         !Number.isSafeInteger(q.value) ||
@@ -596,7 +634,13 @@ function collectCandidates(family: Family, source: string, all: SourceSentence[]
           /\b(?:at least|at most|up to|no (?:more|fewer) than|more than|less than)\s*$/iu.test(s.text.slice(0, q.start))
         )
           continue;
-        if (field === "units" && role && !/\b(?:buyer|purchaser|whole order|total order|total demand)\b/iu.test(s.text))
+        if (
+          field === "units" &&
+          role &&
+          !/^(?:we (?:need|require|request)|our (?:order|demand))\b|\b(?:buyer|purchaser|whole order|total order|total demand)\b/iu.test(
+            s.text
+          )
+        )
           continue;
         if (side) {
           const common = family === "purchasing" && shared.test(s.text) && !/^(?:a|b)_pack_/u.test(field);
@@ -604,7 +648,7 @@ function collectCandidates(family: Family, source: string, all: SourceSentence[]
           if (!table && !common && headings.some((h) => h.role !== side && h.name && nameIn(s.text, h.name))) continue;
         }
         const unit = dimension(field, c);
-        if (unit !== undefined)
+        if (unit !== undefined && (!hours || unit.startsWith("minutes")))
           result
             .get(field)!
             .push({ sentenceId: s.id, valueStart: s.start + q.start, valueEnd: s.start + q.end, value: q.value, unit });

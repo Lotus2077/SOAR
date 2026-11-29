@@ -91,3 +91,46 @@ describe("source sentence evidence for research decisions", () => {
     expect(researchRuleIdsSchema.safeParse({ ...rules, holdPassage: 4.5 }).success).toBe(false);
   });
 });
+
+describe("research role declarations and named targets", () => {
+  const source = [
+    "Before comparing formats, require at least 24 eligible readings in each arm.",
+    "Use the rate for the new format less the rate for the original format.",
+    "A gain of 250 basis points or more warrants advancing the new format.",
+    "Hold the new format for any gain below that floor.",
+    "Copper tag was the original format and recorded twenty-four readings.",
+    "Violet tag was the new format and recorded thirty readings.",
+  ].join("\n");
+  const ids = { samplePassage: 1, directionPassage: 2, advancePassage: 3, holdPassage: 4 };
+  it("links the two operands and the decision target to the exact source declarations", () => {
+    const proof = verifyResearchRuleIds(source, ids);
+    expect(proof.data).toEqual({ min_n: 24, min_lift_bp: 250 });
+    expect(proof.evidence.filter(s => s.field === "directionPassage").map(s => s.id)).toEqual([2, 6, 5]);
+    expect(proof.evidence.filter(s => s.field === "advancePassage").map(s => s.id)).toEqual([3, 6]);
+    const named = source.replace("new format less the rate for the original format", "Violet tag less the rate for the Copper tag");
+    expect(verifyResearchRuleIds(named, ids).data).toEqual(proof.data);
+  });
+  it("resolves labels introduced in apposition and shared across the rate and the target", () => {
+    const source = [
+      "Folio note, our baseline, reached the first group.",
+      "Tab note, the alternative, reached the second.",
+      "Each arm needs at least 22 eligible responses before we decide.",
+      "Measure the lift as the alternative response rate minus the baseline response rate.",
+      "Advance the alternative if the lift is at least 1.5 percentage points.",
+      "Hold the alternative when the lift is below 1.5 percentage points.",
+    ].join("\n");
+    const ids = { samplePassage: 3, directionPassage: 4, advancePassage: 5, holdPassage: 6 };
+    expect(verifyResearchRuleIds(source, ids).data).toEqual({ min_n: 22, min_lift_bp: 150 });
+    terminal(source.replace("the alternative response rate minus the baseline", "the baseline response rate minus the alternative"), ids);
+  });
+  it.each([
+    ["rate operands transposed", source.replace("new format less the rate for the original format", "original format less the rate for the new format")],
+    ["wrong advancement target", source.replace("warrants advancing the new format", "warrants advancing the original format")],
+    ["wrong hold target", source.replace("Hold the new format", "Hold the original format")],
+    ["unrelated target with the same adjective", source.replace("warrants advancing the new format", "warrants advancing the new policy")],
+    ["conditional approval appended", source.replace("warrants advancing the new format", "warrants advancing the new format if funding is approved")],
+    ["exclusive threshold", source.replace("A gain of 250 basis points or more", "A gain above 250 basis points")],
+    ["wrong cutoff unit", source.replace("250 basis points", "250 percent")],
+    ["missing new-format declaration", source.replace("was the new format", "had a drawing")],
+  ])("refuses %s", (_why, changed) => terminal(changed, ids));
+});

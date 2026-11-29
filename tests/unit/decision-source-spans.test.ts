@@ -205,3 +205,51 @@ describe("table columns carry entity and dimension across rows", () => {
     expect(() => verifyDecisionLabel("research", table, "first", cite(table, "Elm"))).toThrow(/decision_label/u);
   });
 });
+
+describe("independently phrased scope and time units", () => {
+  it("matches the whole token when a different number has the same prefix", () => {
+    const source = "We have 6 slots lasting 65 minutes each.";
+    const s = resolveDecisionSpan(source, { sentenceId: 1, quote: "6" });
+    expect(source.slice(s.start, s.end)).toBe("6");
+    expect(() => resolveDecisionSpan("A 0.65-minute cycle.", { sentenceId: 1, quote: "65" })).toThrow(
+      "decision_span_invalid"
+    );
+  });
+  it("converts a fractional hour into integral minutes and refuses fractions of a minute", () => {
+    function withHours(hours: string) {
+      const src = staffing.replace("85 dedicated minutes", hours + " hours of regular desk coverage");
+      const facts = { ...staffRefs, general_available_minutes: cite(src, hours + " hours") };
+      return verifyDecisionFacts("staffing", src, facts);
+    }
+    expect(withHours("2.25").data.general_available_minutes).toBe(135);
+    expect(() => withHours("1.01")).toThrow("decision_fact_unit");
+  });
+  it("binds baseline and alternative names even when their observations arrive in reverse order", () => {
+    const src = [
+      "Blue tag, the alternative, reached 73 recipients and excluded 5 duplicate addresses.",
+      "Of eligible recipients, 41 confirmed delivery.",
+      "Orange tag, our baseline, reached 65 recipients and excluded 4 duplicates.",
+      "In the baseline group 22 eligible recipients confirmed.",
+    ].join("\n");
+    const facts = refs(src, {
+      a_total: "65 recipients",
+      a_excluded: "4 duplicates",
+      a_success: "22 eligible recipients",
+      b_total: "73 recipients",
+      b_excluded: "5 duplicate addresses",
+      b_success: "41 confirmed",
+    });
+    expect(verifyDecisionFacts("research", src, facts).data).toEqual({
+      a_total: 65,
+      a_excluded: 4,
+      a_success: 22,
+      b_total: 73,
+      b_excluded: 5,
+      b_success: 41,
+    });
+    expect(verifyDecisionLabel("research", src, "second", cite(src, "Blue tag")).label).toBe("Blue tag");
+    expect(() => verifyDecisionFacts("research", src, { ...facts, b_success: facts.a_success })).toThrow(
+      "decision_fact_role"
+    );
+  });
+});

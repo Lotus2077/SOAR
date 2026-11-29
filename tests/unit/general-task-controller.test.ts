@@ -1539,7 +1539,7 @@ describe("desktop general-task host controller", () => {
         .run(digest("changed"), task.id);
       expect(() => restored.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
     });
-  it.each(["direct", "repair", "wrong-repair", "changed-fact"] as const)(
+  it.each(["direct", "repair", "wrong-repair", "changed-fact", "missing-authority"] as const)(
     "reconstructs the sentence-bound desktop export and retry (%s)", async variant => {
       const f = fixture(), path = join(f.root, "observations.txt");
       const source = [
@@ -1547,18 +1547,19 @@ describe("desktop general-task host controller", () => {
         "Group B (Blue) recorded 12 total, 0 excluded and 8 eligible successes.",
         "Each group requires at least 8 eligible observations.", "The gain is B minus A.",
         "Advance when the gain is at least 5 percentage points.", "Hold when the gain is below 5 percentage points.",
-        "The director must approve the change before scheduling.",
+        "The director must initial the decision before scheduling.",
       ].join("\n");
       const span = (sentenceId: number, quote: string) => ({ sentenceId, quote });
       const facts = {
         a_total: span(1, "10 total"), a_excluded: span(1, "0 excluded"), a_success: span(1, "4 eligible successes"),
         b_total: span(2, "12 total"), b_excluded: span(2, "0 excluded"), b_success: span(2, "8 eligible successes"),
       };
-      const rules = { samplePassage: 3, directionPassage: 4, advancePassage: 5, holdPassage: variant === "direct" ? 6 : 1 };
+      const usesRetry = variant !== "direct" && variant !== "missing-authority";
+      const rules = { samplePassage: 3, directionPassage: 4, advancePassage: 5, holdPassage: usesRetry ? 1 : 6 };
       const mapping = JSON.stringify({ facts, rules });
       const corrected = JSON.stringify({ sentenceId: variant === "wrong-repair" ? 1 : 6, ...(variant === "changed-fact" ? { facts } : {}) });
-      const selection = JSON.stringify({ firstLabel: span(1, "Amber"), secondLabel: span(2, "Blue"), guidance: "stated", passages: [7] });
-      const replies = variant === "direct" ? [mapping, selection] : [mapping, corrected, selection];
+      const selection = JSON.stringify({ firstLabel: span(1, "Amber"), secondLabel: span(2, "Blue"), guidance: variant === "missing-authority" ? "unstated" : "stated", passages: variant === "missing-authority" ? [] : [7] });
+      const replies = usesRetry ? [mapping, corrected, selection] : [mapping, selection];
       const { requests } = runnerBacked(f, [replies.map(structuredReply => ({ structuredReply }))]);
       writeFileSync(path, source);
       const task = f.controller.create({ calculation: "research", goal: "Apply this study protocol.", outputName: "decision.txt",
@@ -1573,7 +1574,7 @@ describe("desktop general-task host controller", () => {
       if (!complete) { expect(view.artifacts).toEqual([]); return; }
       const ref = { id: task.id, path: view.artifacts[0]!.path, sha256: view.artifacts[0]!.sha256 };
       const { bytes } = f.controller.artifact(ref);
-      expect(bytes.toString()).toContain("The director must approve the change");
+      expect(bytes.toString()).toContain("The director must initial the decision");
       expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_rendered", sourceSpansSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) }));
       f.controller.recordArtifactExport(ref, bytes);
       await f.controller.close(); f.changeRuntime();

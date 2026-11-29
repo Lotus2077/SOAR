@@ -339,7 +339,7 @@ function decision(input: WriterInput, first: string, second: string, showLaneReq
   throw Error("incompatible_calculation_family");
 }
 
-function renderSelection(text: string, input: WriterInput, showLaneRequests: boolean): string {
+function renderSelection(text: string, input: WriterInput, showLaneRequests: boolean, passages = sourcePassages(input.source)): string {
   assertUniqueJsonObjectMembers(text);
   const picked = selection.parse(JSON.parse(text));
   const [first, second] = roles[input.family];
@@ -347,7 +347,6 @@ function renderSelection(text: string, input: WriterInput, showLaneRequests: boo
   const summary = decision(input, sourceLabel(picked.firstLabel, first, input.source), sourceLabel(picked.secondLabel, second, input.source), showLaneRequests);
   if ((picked.guidance === "unstated") !== (picked.passages.length === 0)) throw Error("missing_source_scope");
   if (picked.guidance === "unstated") return summary;
-  const passages = sourcePassages(input.source);
   const numbers = new Set(picked.passages);
   if (numbers.size !== picked.passages.length || picked.passages.some(n => n > passages.length)) throw Error("invalid_source_passages");
   const excerpts = passages.filter((_p, index) => numbers.has(index + 1));
@@ -362,4 +361,10 @@ export function renderGroundedReply(text: string, input: WriterInput): string {
 
 export function renderDesktopGroundedReply(text: string, input: WriterInput): string {
   return renderSelection(text, input, true);
+}
+
+
+/** The verified selection in v21 indexes the same complete sentences shown in the evidence picker. */
+export function renderSentenceSelection(text: string, input: WriterInput, sentences: string[]): string {
+  return renderSelection(text, input, true, sentences);
 }

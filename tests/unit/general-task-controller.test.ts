@@ -1441,7 +1441,7 @@ describe("desktop general-task host controller", () => {
     writeFileSync(path, source);
     const task = f.controller.create({ calculation: "research", goal: "Compare the eligible groups under the supplied rule.", outputName: "decision.txt",
       profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
-    expect(storedRecord(f, task.id).version).toBe(20);
+    expect(storedRecord(f, task.id).version).toBe(21);
     if (version === 14) {
       // Frozen at original desktop creation for exactly this goal, source and deliverable.
       rewriteRecord(f, task.id, { version, phaseIdentity: "667c871e7d0165f06cad02b214358da7fedf98a1ecc6a34d9fb59f48d66ae2a1",
@@ -1461,6 +1461,9 @@ describe("desktop general-task host controller", () => {
     } else if (version === 19) {
       rewriteRecord(f, task.id, { version, phaseIdentity: "b3e177e3f26faf12c6d729957be10034cbb655888ecfc257cb84f7bd1e1d8655",
         attestationIdentity: "1c70843d7449a1317e9f19368cdf492469d94856f9a9c9a4bf35935cd2b87875" });
+    } else if (version === 20) {
+      rewriteRecord(f, task.id, { version, phaseIdentity: "076d62672b7b9ada96a43cc5e27865a09bd564a1f9fbeae3582a8e8245680a5d",
+        attestationIdentity: "98d442cb30d9c6690b096bbac2d9fcc2dfae757a23034463b2d47eaf7fa728da" });
     }
     f.controller.start(task.id); await f.controller.wait(task.id);
     const view = f.controller.get(task.id);
@@ -1507,6 +1510,8 @@ describe("desktop general-task host controller", () => {
       writeFileSync(path, source);
       const task = f.controller.create({ calculation: "research", goal: "Apply the registered decision.", outputName: "decision.txt",
         profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
+      rewriteRecord(f, task.id, { version: 20, phaseIdentity: "01bdd9411919d7efd340a47ccda1490f31d5c65bf46b58fc4b552225444b670e",
+        attestationIdentity: "c6dd8f2091bfab44137d54143a0fdc87a94f5ee9078ab8554ce958bde0536f9a" });
       f.controller.start(task.id); await f.controller.wait(task.id);
       const view = f.controller.get(task.id);
       const events = f.executions[0]!.store.events(task.id);
@@ -1532,6 +1537,50 @@ describe("desktop general-task host controller", () => {
       expect(restored.artifact(ref).bytes).toEqual(bytes);
       f.db.prepare("UPDATE private_agent_events SET value = json_set(value, '$.repairReplySha256', ?) WHERE job_id = ? AND json_extract(value, '$.type') = 'calculation_decision_rendered'")
         .run(digest("changed"), task.id);
+      expect(() => restored.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
+    });
+  it.each(["direct", "repair", "wrong-repair", "changed-fact"] as const)(
+    "reconstructs the sentence-bound desktop export and retry (%s)", async variant => {
+      const f = fixture(), path = join(f.root, "observations.txt");
+      const source = [
+        "Group A (Amber) recorded 10 total, 0 excluded and 4 eligible successes.",
+        "Group B (Blue) recorded 12 total, 0 excluded and 8 eligible successes.",
+        "Each group requires at least 8 eligible observations.", "The gain is B minus A.",
+        "Advance when the gain is at least 5 percentage points.", "Hold when the gain is below 5 percentage points.",
+        "The director must approve the change before scheduling.",
+      ].join("\n");
+      const span = (sentenceId: number, quote: string) => ({ sentenceId, quote });
+      const facts = {
+        a_total: span(1, "10 total"), a_excluded: span(1, "0 excluded"), a_success: span(1, "4 eligible successes"),
+        b_total: span(2, "12 total"), b_excluded: span(2, "0 excluded"), b_success: span(2, "8 eligible successes"),
+      };
+      const rules = { samplePassage: 3, directionPassage: 4, advancePassage: 5, holdPassage: variant === "direct" ? 6 : 1 };
+      const mapping = JSON.stringify({ facts, rules });
+      const corrected = JSON.stringify({ sentenceId: variant === "wrong-repair" ? 1 : 6, ...(variant === "changed-fact" ? { facts } : {}) });
+      const selection = JSON.stringify({ firstLabel: span(1, "Amber"), secondLabel: span(2, "Blue"), guidance: "stated", passages: [7] });
+      const replies = variant === "direct" ? [mapping, selection] : [mapping, corrected, selection];
+      const { requests } = runnerBacked(f, [replies.map(structuredReply => ({ structuredReply }))]);
+      writeFileSync(path, source);
+      const task = f.controller.create({ calculation: "research", goal: "Apply this study protocol.", outputName: "decision.txt",
+        profile: "heavy", inputSelectionId: f.controller.selectInputs([path]).id, publicOrSynthetic: true });
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      const view = f.controller.get(task.id);
+      const events = f.executions[0]!.store.events(task.id);
+      expect(f.executions[0]!.contract.calculationRevision).toBe(8);
+      const complete = variant === "direct" || variant === "repair";
+      expect(requests).toEqual([variant === "repair" ? 3 : 2]);
+      expect(view.status).toBe(complete ? "submitted" : "incomplete");
+      if (!complete) { expect(view.artifacts).toEqual([]); return; }
+      const ref = { id: task.id, path: view.artifacts[0]!.path, sha256: view.artifacts[0]!.sha256 };
+      const { bytes } = f.controller.artifact(ref);
+      expect(bytes.toString()).toContain("The director must approve the change");
+      expect(events).toContainEqual(expect.objectContaining({ type: "calculation_decision_rendered", sourceSpansSha256: expect.stringMatching(/^[a-f0-9]{64}$/u) }));
+      f.controller.recordArtifactExport(ref, bytes);
+      await f.controller.close(); f.changeRuntime();
+      const restored = new GeneralTaskController(f.options); cleanup.push(() => restored.close());
+      expect(restored.artifact(ref).bytes).toEqual(bytes);
+      f.db.prepare("UPDATE private_agent_events SET value = json_set(value, '$.sourceSpansSha256', ?) WHERE job_id = ? AND json_extract(value, '$.type') = 'calculation_decision_rendered'")
+        .run(digest("changed span"), task.id);
       expect(() => restored.artifact(ref)).toThrow("general_task_calculation_export_mismatch");
     });
   const observationSha = (f: ReturnType<typeof fixture>, id: string) => (f.executions[0]!.store.events(id).find(event => event.executionCapture === "retained")!.executionObservation as { sha256: string }).sha256;

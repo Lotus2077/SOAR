@@ -398,7 +398,7 @@ function reportedIssues(own: Record<string, unknown>[], { failedFinishes, reject
 }
 
 interface TaskRecord {
-  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
+  version: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21; id: string; goal: string; outputName: string; createdAt: number; updatedAt: number; revision: number;
   calculation?: GeneralTaskCalculation;
   status: GeneralTaskSnapshot["status"]; reason: string; inputs: GeneralTaskInputFile[]; inputSnapshot: WorkspaceSnapshot;
   snapshot: WorkspaceSnapshot; phaseIdentity: string; configurationIdentity: string; attestationIdentity: string;
@@ -518,7 +518,7 @@ export class GeneralTaskController {
     const row = this.options.database.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string } | undefined;
     if (!row) throw new Error("general_task_missing");
     const record = JSON.parse(row.value) as TaskRecord;
-    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
+    if (![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].includes(record.version) || record.id !== id || record.version === 1 && record.publicSources !== undefined ||
         (record.version >= 14 ? !GeneralTaskCalculationSchema.safeParse(record.calculation).success || record.profile !== "heavy" ||
           record.publicSources !== undefined || record.outputName !== GENERAL_TASK_CALCULATION_OUTPUT_NAME || !record.inputs.length : record.calculation !== undefined) ||
         (record.version === 6 || record.version === 7) && (record.publicSources !== undefined || record.profile === "standard" || !/\.html?$/iu.test(record.outputName)) ||
@@ -796,7 +796,7 @@ export class GeneralTaskController {
     if (input.vendorMemo === "reviewed" && !vendorReviewerAvailable(consultant)) throw new Error("general_task_vendor_reviewer_unavailable");
     const id = randomUUID(), now = Date.now(), store = this.checkpoints(id);
     // The phase is built before any input is saved, so a refusal while building it leaves nothing behind.
-    const version = input.calculation ? 20 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
+    const version = input.calculation ? 21 : input.vendorMemo ? 13 : research ? 4 : review ? 5 : consultant ? 3 : !input.publicSources && profile.name === "heavy" &&
       !this.options.testing?.plainHeavyHtml && reviewableHtml(task.outputName, selection.files) ? 7 : 2;
     const phase = this.phase({ ...task, version, inputs: selection.metadata }, selection.files), inputSnapshot = store.save(selection.files);
     const phaseIdentity = sessionPhaseIdentity(phase);

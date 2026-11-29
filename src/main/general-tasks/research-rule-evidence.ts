@@ -406,8 +406,12 @@ const historicalSection = /^(?:(?:appendix|section)\s*[^:]*:\s*)?(?:(?:historica
 const currentSection = /^(?:current|active|operative|governing|adopted|approved|registered)\b[^.;!?]{0,80}:?$/u;
 
 function passageContext(source: string) {
+  return researchPolicySentences(researchRuleClauses(source));
+}
+
+export function researchPolicySentences(sentences: readonly { text: string }[]) {
   let inactive = false;
-  return researchRuleClauses(source).map(({ text }) => {
+  return sentences.map(({ text }) => {
     const body = normalized(text);
     // A heading can qualify the next sentences despite contributing no words to a selected quote.
     if (/\b(?:following|next|below)\b/u.test(body) && /\b(?:rules?|polic(?:y|ies)|protocols?|instructions?|wording)\b/u.test(body)) {
@@ -578,6 +582,10 @@ export function parseResearchPassageMapping(text: string, source: string): Recor
 
 type LocatedPassage = ReturnType<typeof selectPassage>;
 function materializePassages(context: PassageContext, counts: Record<string, number>, sample: LocatedPassage, direction: LocatedPassage, high: LocatedPassage, low: LocatedPassage) {
+  return operands.research.parse({ ...counts, ...researchPolicyValues(context, sample, direction, high, low) });
+}
+
+export function researchPolicyValues(context: PassageContext, sample: LocatedPassage, direction: LocatedPassage, high: LocatedPassage, low: LocatedPassage) {
   const min_n = passageSample(sample.body);
   if (min_n === undefined || passageSample(sample.quoted) !== min_n) throw Error("research_passage_sample_unbound");
   if (passageDirection(direction.body) !== "forward" || passageDirection(direction.quoted) !== "forward")
@@ -620,7 +628,7 @@ function materializePassages(context: PassageContext, counts: Record<string, num
     } else if (gainPolicyMention(s.body) || passageBranches(s.body, context)?.length) throw Error("research_passage_competing_gain");
   }
   if (cutoffs.size !== 1 || !named) throw Error("research_passage_threshold_unbound");
-  return operands.research.parse({ ...counts, min_n, min_lift_bp: [...cutoffs][0] });
+  return { min_n, min_lift_bp: [...cutoffs][0]! };
 }
 
 const passageFields = ["samplePassage", "directionPassage", "advancePassage", "holdPassage"] as const;
@@ -669,7 +677,7 @@ function attributedContext(source: string) {
 }
 
 type AttributedContext = ReturnType<typeof attributedContext>;
-function provesRole(field: ResearchPassageField, p: LocatedPassage, context: AttributedContext): boolean {
+function provesRole(field: ResearchPassageField, p: LocatedPassage, context: PassageContext): boolean {
   if (field === "samplePassage") {
     const floor = passageSample(p.body);
     return floor !== undefined && passageSample(p.quoted) === floor;
@@ -717,17 +725,7 @@ export function parseAttributedResearchMapping(text: string, source: string): Re
       counts.a_success > counts.a_total - counts.a_excluded || counts.b_success > counts.b_total - counts.b_excluded)
     throw Error("research_passage_invalid_counts");
   const context = attributedContext(source);
-  // A stated exception that assigns anything else to short samples contradicts the calculation contract.
-  for (const s of context) {
-    if (!s.active) continue;
-    const pieces = s.body.split(/;\s*|,\s*(?=otherwise\b)/u);
-    if (!s.precedingSample && passageSample(pieces[0]!) === undefined) continue;
-    for (const piece of pieces) {
-      const fallback = sampleShortfall.exec(piece)?.[1];
-      if (fallback && !insufficientVerdict.test(fallback) && (pieces.length > 1 && passageSample(pieces[0]!) !== undefined || /^(?:if|when) (?:either|any|one)\b/u.test(piece)))
-        throw Error("research_passage_conflicting_sample_outcome");
-    }
-  }
+  verifySampleShortfalls(context);
   const quotes = { samplePassage, directionPassage, advancePassage, holdPassage };
   const selected = new Map<ResearchPassageField, LocatedPassage>();
   for (const field of passageFields) {
@@ -751,3 +749,19 @@ export function parseAttributedResearchMapping(text: string, source: string): Re
   if (faulty) throw new ResearchPassageRepairError(faulty);
   return data;
 }
+
+/** A stated exception assigning any other decision to a short sample conflicts with the calculator. */
+export function verifySampleShortfalls(context: readonly { body: string; active: boolean; precedingSample: boolean }[]) {
+  for (const s of context) {
+    if (!s.active) continue;
+    const pieces = s.body.split(/;\s*|,\s*(?=otherwise\b)/u);
+    if (!s.precedingSample && passageSample(pieces[0]!) === undefined) continue;
+    for (const piece of pieces) {
+      const fallback = sampleShortfall.exec(piece)?.[1];
+      if (fallback && !insufficientVerdict.test(fallback) && (pieces.length > 1 && passageSample(pieces[0]!) !== undefined || /^(?:if|when) (?:either|any|one)\b/u.test(piece)))
+        throw Error("research_passage_conflicting_sample_outcome");
+    }
+  }
+}
+
+export { attributedStatement, namedCutoff, passageFields, passageSample, provesRole };

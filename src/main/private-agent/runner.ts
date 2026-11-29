@@ -30,7 +30,7 @@ const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description:
 export const GeneralJobContractSchema = z.object({
   version: z.literal(1), goal: z.string().min(1).max(32768),
   calculationDecision: GeneralTaskCalculationSchema.optional(),
-  calculationRevision: z.literal([2, 3, 4, 5, 6, 7]).optional(),
+  calculationRevision: z.literal([2, 3, 4, 5, 6, 7, 8]).optional(),
   submissionReview: z.object({ version: z.enum([SUBMISSION_REVIEW, INDEXED_SUBMISSION_REVIEW]), task: z.string().min(1).max(32768) }).strict().optional(),
   requiredArtifacts: z.array(ArtifactSchema).min(1).max(30),
   requiredChecks: z.array(z.string().regex(/^[A-Za-z0-9_-]{1,100}$/u)).min(1).max(50),
@@ -725,7 +725,7 @@ export class GeneralAgentRunner {
             if (response.toolCalls.length) throw Error("calculation_reply_invalid");
             calculation.accept(stage, response.content, response.finishReason);
           } catch (error) {
-            if (contract.calculationRevision === 7) this.record({ type: "calculation_evidence_rejected", operationId, stage,
+            if ((contract.calculationRevision ?? 0) >= 7) this.record({ type: "calculation_evidence_rejected", operationId, stage,
               reason: calculationRejectionReason(error), ...(calculation.repairField ? { repairField: calculation.repairField } : {}) });
             return finish("incomplete", "calculation_reply_invalid");
           }

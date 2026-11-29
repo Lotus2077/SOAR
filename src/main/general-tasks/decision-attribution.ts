@@ -299,8 +299,13 @@ export function verifyDecisionSelection(family: Family, source: string, _data: V
   }
 
   const passages = source.split(/\r?\n[ \t]*\r?\n/u).map(p => p.trim()).filter(Boolean);
+  verifyOperatingPassages(passages, pick.passages);
+}
+
+/** Check the same governing terms at the granularity the writer actually displays. */
+export function verifyOperatingPassages(passages: string[], selectedNumbers: number[]) {
   for (const [index, passage] of passages.entries()) {
-    const selected = pick.passages.includes(index + 1);
+    const selected = selectedNumbers.includes(index + 1);
     const governing = passage.split(/(?<=[.;!?])\s+/u).some(sentence => !stale.test(sentence) && operatingTerms.some(term => term.test(sentence)));
     if (governing && !selected) throw Error("decision_governing_terms_omitted");
     if (selected && stale.test(passage) && !/\b(?:current|operative|instead|now|replaced by)\b/iu.test(passage))

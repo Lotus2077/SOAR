@@ -1,16 +1,56 @@
 # SOAR handoff
 
-## Start here (E5 and local–cloud work updated 2026-11-29 UTC)
+## Start here
 
-This section is the entrypoint for the next session. It replaces every earlier "next step" in
-this file; the rest of the file is the September 2026 record. "The session" is the coordinating
-session: it runs the lanes and the experiments on the owner's Mac, and it talks to the owner. The
-next session takes that role. The sources are the entry files of 2026-11-18 to 2026-11-21 under
-`docs/build-log/`, pull requests #155 to #209 and this restatement's, and `main` after the merge of #209.
-BL-20261122-0525 authorizes E5's proxy-only start. BL-20261122-0533-e5-ranked-proxy-intake
-sets the order for sourcing new proxy jobs.
+**November 29, 2026 UTC. SOAR v21 missed desktop qualification.** It exported **0/6 fresh decisions** and recovered **0/6 historical failures**. Both purchasing, both staffing and both research tasks stopped while reading the fresh sources. No export reached a grader. The stock E5 cohorts for the weeks beginning November 16 and 23 each finished at **0/8 qualifying jobs**. The six-case engineering trial added zero weekly starts. [Desktop results and score digests](experiments/grounded-desktop-source-spans-results-2026-11-29.md) · [Stock E5 decision](build-log/BL-20261124-1640-e5-stock-decision.md)
 
-**In brief.**
+### Resume from the measured build
+
+Use the existing local worktree on `pilot/executive-proxy-round-one`. Commit `f6d41bf` contains the code exercised by v21. Commit `963bf47` adds its results. At handoff, GitHub advertised `ae3e29e` for `main` and no branch under the pilot name. A fresh checkout of that `main` lacks this implementation and its reports. In the pilot worktree, use `git status --short --branch` and `git merge-base --is-ancestor 963bf47 HEAD` (exit 0) to confirm where you are. Use Node 22.22.2 and pnpm 10.12.4.
+
+The v21 report links the registered procedure and lists the expected SHA-256 digests. The ignored study directory in the canonical checkout is `.soar/experiments/grounded-desktop-spans-20261129/`. Compare its `runtime.json`, `fresh-score.json` and `replay-score.json` to the published digests when resuming. Its `repository-check.log` records 4,725 passing tests and 89 skipped. All six rebuilt desktop assets matched registration. The twelve synthetic starts used 15 local model calls, plus one local doctor check, with zero provider fees. Keep sealed criteria, raw runs and grades in the ignored evidence area. [Procedure](experiments/grounded-desktop-source-spans.md) · [Verification entry](build-log/BL-20261129-0038-source-span-desktop-result.md)
+
+### What the work established
+
+The desktop review route acquired version 2 receipts with the transport waiver. Its redundant receipt draft closed after verification, and the desktop review view and E5 proxy amendment merged. The pilot work below continued on the local branch. [Receipt contract](build-log/BL-20261121-0640-desktop-review-record-and-route.md) · [Receipt draft #211](https://github.com/Lotus2077/SOAR/pull/211) · [E5 amendment #214](https://github.com/Lotus2077/SOAR/pull/214) · [Desktop review #216](https://github.com/Lotus2077/SOAR/pull/216)
+
+| Work | Result that affects the next decision |
+| --- | --- |
+| Stock desktop and proxy intake, Nov 21–23 | The first five proxy starts yielded 0/5 qualifying jobs. Across the two fixed weeks, nine exports received material rejections, one acceptance fell below the Heavy workload threshold and six starts were void. All 16 starts came from proxies. One selected original in the second week still lacks its blind grade. [Stock decision](build-log/BL-20261124-1640-e5-stock-decision.md) · [Product-brief ranking](build-log/BL-20261122-0533-e5-ranked-proxy-intake.md) |
+| Local and cloud writing, Nov 23–24 | The cloud writer won the first client task. The three-task replication produced one clear cloud win and one deciding disagreement. Whole-document cloud review met its threshold on the original drafts. On fresh tasks, reviewers accepted the revised client and vendor documents. Only two of the required three pairs reached grading. A later staffing case stopped when the local finalizer could not recognize the shared worker. [Writer replication](build-log/BL-20261123-1738-e5-three-case-writer-replication.md) · [Whole-document review](build-log/BL-20261124-1448-whole-document-cloud-review.md) · [Fresh review results](build-log/BL-20261124-1511-fresh-executive-cloud-review.md) · [Staffing transfer](build-log/BL-20261124-1625-staffing-transfer.md) |
+| Executive pilot and purchasing, Nov 24–26 | Proxies could bring a community-grounded or synthetic writing task and give the participant verdict after freezing its criteria. Both proxies accepted the reviewed documents in the first executive pair. Purchasing work addressed authority, source references, fallback cost, table reconciliation and page fit. A build that recovered both known failures delivered three fresh one-page memos. Both readers accepted one. [Participant kit](pilots/executive-workflows/START-HERE.md) · [First executive pair](build-log/BL-20261124-1710-executive-proxy-round.md) · [Purchasing qualification](build-log/BL-20261125-2328-purchasing-reference-batch.md) |
+| Harness and reviewer, Nov 26 | On the same assignments, the full and minimal workflows each earned two dual acceptances in twelve starts, on different tasks. They used 415 and 93 local calls respectively. The local reviewer caught seven of eight planted decision errors and stays advisory. [Matched comparison](experiments/cross-workflow-harness-results-2026-11-26.md) · [Reviewer calibration](experiments/decision-review-shadow-results-2026-11-26.md) |
+| Calculation and final writing, Nov 27 | Direct local reasoning, local scripts and cloud-written scripts each calculated 6/6 correctly. Both graders accepted the same 3/6 final answers in each arm. In a separate matched trial with verified inputs, the source-grounded writer earned 6/6 dual acceptances and the original earned 5/6. Obtaining those inputs from ordinary documents remained an end-to-end problem. [Script comparison](experiments/calculation-script-authorship-results-2026-11-27.md) · [Writer comparison](experiments/source-grounded-final-writing-results-2026-11-27.md) |
+
+Each desktop version below received six **different fresh tasks**. The figures are first-attempt passes against a 6/6 gate. Comparing versions on identical documents requires a separate paired test.
+
+| Fresh desktop result | What changed or failed |
+| --- | --- |
+| [v14 · 4/6](experiments/grounded-desktop-qualification-results-2026-11-28.md) · [v15 · 5/6](experiments/grounded-desktop-confirmation-results-2026-11-28.md) · [v16 · 3/6](experiments/grounded-desktop-gain-rule-results-2026-11-28.md) | All six v14 tasks exported, with errors in research thresholds and a staffing instruction. V15 recovered both on replay and withheld one fresh research decision. V16 exposed a purchasing unit error and two more research holds. |
+| [v17 · 4/6](experiments/grounded-desktop-source-roles-results-2026-11-28.md) · [v18 · 3/6](experiments/grounded-desktop-branch-rules-results-2026-11-28.md) · [v19 · 4/6](experiments/grounded-desktop-passages-results-2026-11-28.md) | Binding units, advance/hold conditions and then exact policy passages recovered known failures. Both fresh research tasks withheld in every batch. The [harness audit](experiments/decision-harness-audit-2026-11-28.md) also demonstrated cases where a wrong role or quantity could pass verification. |
+| [v20 · 1/6](experiments/grounded-desktop-attribution-results-2026-11-28.md) · [v21 · 0/6](experiments/grounded-desktop-source-spans-results-2026-11-29.md) | V20 added attribution checks and one targeted passage retry. Both readers accepted one staffing export. V21 bound names, values, units and research rules to exact source spans and narrowed the retry to one sentence ID. All twelve native starts withheld. Two historical tasks reached exact arithmetic and stopped at final selection. |
+
+### Next engineering experiment (proposed)
+
+Four fresh v21 tasks first failed because the host could not recognize a source role, one because the model cited the wrong demand passage, and one because the model exhausted its output limit before returning a mapping. On previously seen controls, revisions let five of six valid submissions and one valid retry pass. On a second author's unopened documents, **zero of three valid submissions passed**. With every valid submission withheld, the seven paired swapped-fact controls earned no rejection credit. An independent calculation reproduced all numeric reference fields across the twelve native cases. [Control banks, native first attempts and arithmetic audit](experiments/grounded-desktop-source-spans-results-2026-11-29.md)
+
+1. Preflight the references on independently written purchasing, staffing and research documents. For research, record sample sufficiency and the operating action separately. One v21 source required a hold when the sample was too small, while the calculator reported only “insufficient.” Freeze both readings before the comparison.
+2. Compare v21's open-ended citations with a route that offers the model excerpts from the actual rows, columns or paragraphs **on the same documents**. Preserve each candidate's original offsets, entity and unit. Let the model flag a missing candidate. Start with the [source-span resolver](../src/main/general-tasks/decision-source-spans.ts), [research sentence selector](../src/main/general-tasks/research-sentence-rules.ts) and [decision verifier](../src/main/general-tasks/span-decision.ts).
+3. Score each stage separately. Was the correct evidence offered? Did the model select it? Did the host accept the supported name, value, unit and rule and reject a matched swap? Did the exported answer give the action the source required? Keep exposed replays separate from first-use controls. Preserve each assigned first attempt, including a hold.
+4. Use the existing desktop gate for any subsequent qualification. Freeze the build and both graders' criteria before six new normal desktop tasks, two per workflow. All six must deliver, map and calculate correctly, and receive both acceptances. A component pass or corrected replay earns no fresh or weekly credit. [Desktop qualification procedure](experiments/grounded-desktop-qualification.md)
+
+### Weekly MVP and owner check
+
+Weekly admission remains on hold for v21. E5 requires at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. For proxy jobs the Heavy threshold is 15 tool calls or an estimated 30 minutes saved. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. The sourcing proxy gives the participant verdict under the owner's adopted amendment. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. [E5 card, Amendment 1](experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
+
+The next owner-verdict check falls on **November 29 at 05:32:49 UTC**. Reconcile actual owner starts, verdicts and declared absence. Seven elapsed days without an owner verdict trigger an E5 pause and owner discussion. Declared unavailability suspends that clock. November 30 at 00:00 UTC is the earliest possible new weekly cohort, subject to the check and admission gates. December 5 UTC is the earliest formal O5 close. Preserve the two completed cohorts. For any eligible dispatch, apply the card's privacy, sampling, daily doctor and idle-host checks. Metered proxy work uses prepaid credits at USD 0.04 each under the existing USD 8 task and USD 300 program limits and its specific permissions. [Stock decision and calendar](build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](experiments/e5-card-2026-11-17.md)
+
+## Earlier project decisions and execution history
+
+The following notes preserve individual experiments, owner decisions and the original lane assignments. Read “next” in these notes relative to the result beside it. For the current checkout, engineering proposal and E5 clock, use [Start here](#start-here).
+
+**November session record.**
+
 - **The measure.** Read each UTC Monday–Sunday week's first eight real job starts in the
   normal app. At least six must be accepted across at least three families in each of two
   consecutive weeks. Eligible community-sourced proxy jobs can supply all eight for now.
@@ -50,8 +90,7 @@ sets the order for sourcing new proxy jobs.
   - **Document review** stays on the single sample selected by E6. The desktop route, exports
     and review view reached main through #212, #213 and #216. The beta-folder and
     credential-scan changes are tracked separately in [PR #217](https://github.com/Lotus2077/SOAR/pull/217).
-- **First,** see what moved: `gh pr list --state open`, `git log --oneline -5 origin/main` and
-  `ls docs/build-log | tail`. See §5 for the November 29 owner check and the next calendar cohort.
+- The current [weekly MVP and owner check](#weekly-mvp-and-owner-check) gives the decision and the calendar after both weeks finished.
 - **Not without the owner, each asked by name:** a serving card's adoption commit (Amendment 8,
   item 5); a new outside destination (BL-20261117-0940-owner-direction-decisions-delegated,
   decision 5); #105's residues (BL-20261117-0941-group-a-decided-under-delegation, decision 1).
@@ -61,20 +100,11 @@ sets the order for sourcing new proxy jobs.
   E5 jobs and verdicts, lines in `.env.local`, keys and every step that needs the owner's hands
   are the owner's (BL-20261117-0940, decision 7).
 
-### 1. Get the work
+### 1. November 21 checkout and merge record
 
-`main` is past 734e702, the merge of #195, only by docs pull requests (#196 to #209 and this
+At this checkpoint, `main` was past 734e702, the merge of #195, only by docs pull requests (#196 to #209 and this
 restatement). The main checkout was held at 734e702 for E2's second batch and E6, and at 69ee783
-for E2's fresh check; all are done, and it follows `main` again. Do other work in a separate
-worktree. Select
-Node 22.22.2 and pnpm 10.12.4 first ("Setup and safe verification" below): `.npmrc` sets
-`engine-strict=true`, so another Node major fails the install.
-
-```sh
-git fetch origin main
-git checkout main
-pnpm install --frozen-lockfile
-```
+for E2's fresh check. For v21, use the [pilot worktree](#resume-from-the-measured-build).
 
 CI runs on pull requests and on pushes to `main`. These merged from 04:31 UTC on 2026-11-18 to
 2026-11-21; the draft #86 is open, and #181 is closed unmerged (§4).
@@ -104,7 +134,7 @@ before any run. E2's first batch and E0's r3 runs were made at 2996218 (freeze `
 E2's second batch and E6 were made at 734e702, and E2's fresh check at 69ee783, whose source is
 the same.
 
-### 2. Read, in this order
+### 2. Reading order for the November 21 baseline
 
 1. This section.
 2. `AGENTS.md` and `CONTRIBUTING.md`, for the log's layout and rules (#159).
@@ -254,9 +284,9 @@ the same.
   session's choices under it (BL-20261117-0941); E5's, E2's and E6's cards, `Approved`. The
   2026-11-17 serving card (BL-20261117-1616) stays as committed; no run reads it now (#184).
 
-### 4. Still open, and what each blocks
+### 4. Earlier blockers and subsequent decisions
 
-1. **E5's first weekly reading.** Eight starts supplied zero qualifying jobs. Unsupported commitments and capability claims, two tooling faults, one passive-format refusal and an acceptance below the Heavy floor explain the shortfall. The second week needs fresh sampling and a weekly decoy. The evidence-check instruction failed to reproduce its benefit on a second dossier. Continue ranked E5 on the qualified stock build.
+1. **E5's first weekly reading.** Eight starts supplied zero qualifying jobs. Unsupported commitments and capability claims, two tooling faults, one passive-format refusal and an acceptance below the Heavy floor explain the shortfall. The evidence-check instruction failed to reproduce its benefit on a second dossier. The second week subsequently ran with fresh sampling and a weekly decoy and also scored 0/8. Both cohorts are fixed. [Stock decision](build-log/BL-20261124-1640-e5-stock-decision.md)
 2. **13b's code** (lane S-desk), per #203 and the owner's answers of 2026-11-21; then one
    announced synthetic desktop run before an owner build. After that the owner may use it on real
    private documents; the Tier O preconditions are waived for 13b (BL-20261121-0611, decision 2).
@@ -277,7 +307,9 @@ the same.
    Entries on `main` from #90, #91 and #104 cite its entry, BL-20261113-0730, which reaches
    `main` only with #86.
 
-### 5. Act next, in this order
+### 5. Previous run order and scoped authorizations
+
+These were the assignments at the time. For current work, see the [proposed engineering comparison](#next-engineering-experiment-proposed) and the [weekly admission decision](#weekly-mvp-and-owner-check).
 
 1. **Check the owner-verdict clock before the next weekly cohort.** The November 23 week has all eight starts. The seven-day owner check falls on November 29 at 05:32:49 UTC. If seven days have passed without an owner verdict, pause E5 and talk with the owner. A declared owner absence pauses the clock. November 30 at 00:00 UTC is the earliest start of the next first-eight cohort, subject to that gate and fresh daily checks. V4 carries the scoped transport approval from BL-20261123-0722-e5-v4-prospective-release. V2 and v3 retain the hold.
    - **Desktop export fixes in draft #237.** The final candidate completed both source reviews in one turn and its staffing export included the calculated table. The scanner withheld that file. Both client drafts asserted an unrecorded request had been logged. The baseline had two material errors and the revised draft had four. Future website intake supplies passive views and visible sections. See BL-20261123-1048-desktop-source-review.
@@ -355,7 +387,7 @@ the same.
   - Since the owner's delegation, the session merges its own and the lanes' pull requests,
     records and amendments included, once the review is clean and CI is green. It records each
     decision in an entry before acting on it and reports it to the owner, and it asks the owner
-    by name only for the items under "Not without the owner" (In brief; BL-20261117-0940,
+    by name only for the items under "Not without the owner" (November session record, BL-20261117-0940,
     decision 5; BL-20261118-0418).
   - The owner's permission settings refuse a force-push: bring `main` into a branch with a merge.
     Entry files never conflict, so ready PRs merge in any order.

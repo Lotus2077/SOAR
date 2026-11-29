@@ -21,8 +21,8 @@ This was a read-only review. It sent no request to the model endpoint, ran no te
   - each stage gets one model sample, and the first rejection ends the task;
   - the reply format changed in four versions without a live-model check, and v21 made it harder for the model;
   - the failure is reported as one generic sentence that blames the model.
-- **The development loop amplified it.** Each version was tuned on the previous version's failures. Its replays then recovered, while six new tasks found new gaps. The decision modules grew from about 3 regex literals at v14 to about 405 at v21. Over the same versions, fresh results went 4, 5, 3, 4, 3, 4, 1, 0 out of 6. Six tasks per version cannot show an improvement anyway.
-- **The stock loop's core flaw is missing checks.** Nothing between draft and delivery checks whether consequential statements are supported. The local model cannot reliably check its own claims. No shipped route has the cloud check that removed these errors in the pilot's own trials.
+- **The development loop amplified it.** Each version was tuned on the previous version's failures. Its replays then recovered, while six new tasks found new gaps. The decision modules grew from about 3 regex literals at v14 to about 405 at v21. Over the same versions, fresh results went 4, 5, 3, 4, 3, 4, 1, 0 out of 6. Six tasks per version are unlikely to show an improvement anyway.
+- **The stock loop's core flaw is missing checks.** Nothing between draft and delivery checks whether consequential statements are supported. The local model cannot reliably check its own claims. No shipped route has the cloud check that removed most of these errors in the pilot's own trials.
 
 ## 2. Where things stand
 
@@ -134,7 +134,7 @@ Fix direction:
 
 **A4. Model-call settings are not set per purpose.** Minor on this route, major in the writer loops (B3). Verified.
 - **The settings.** Strict JSON extraction runs on the agent loop's Heavy settings: thinking "medium", temperature 1, top_p 0.95, top_k 20, capped at 8,192 tokens (`runner.ts:653-655`, `profiles.ts:37-38`, `model.ts:437-440`).
-- **The serving card says otherwise.** Its extract role uses thinking off at 2,048 tokens. Its strict-JSON probe saw 0 of 60 truncations with thinking off, against 4 of 60 with thinking on. Only the research route reads the card.
+- **The serving card says otherwise.** Its extract role uses thinking off at 2,048 tokens. Its strict-JSON probe saw 0 of 60 truncations with thinking off, against 4 of 60 with thinking on (P10 in docs/experiments/serving-card-2026-11-18.md, 20 calls for each of three roles). Only the research route reads the card.
 - **A length cut ends the task** (`calculation-writing.ts:118`).
 - **Reasoning is not recorded.** The server reports reasoning tokens, but the client drops them (`model.ts:209-210`, `broker.ts:149-156`).
 - **Impact here.** v21 r19, cut at 8,192 tokens with no content, is the only length failure in 68 runs. The host could not have read its document anyway.
@@ -159,7 +159,7 @@ Fix direction:
 
 ### B. Stock agent loop (what main users run, and what E5 measured)
 
-**B1. Unsupported claims ship.** Delivery is gated on structure only. The local model cannot check its own claims. No shipped route has the cloud check that worked. Critical for the MVP. Verified, with the root cause restated.
+**B1. Unsupported claims ship.** Delivery is gated on structure only. The local model cannot check its own claims. No shipped route has the cloud check that removed most of them in trials. Critical for the MVP. Verified, with the root cause restated.
 - **Plain desktop tasks** need only `desktop_artifact_structure`: the inputs are unchanged and the target file is non-empty (main `src/main/general-tasks/controller.ts:546-549`).
 - **The research ledger check is weak** (`claims.ts:367-396`).
   - It verifies that quotes are present and that citation IDs match.
@@ -170,8 +170,9 @@ Fix direction:
 - **Checks built from the same local model add little.**
   - The pilot's local source review approved all 6 matched-study exports that both readers then rejected.
   - The local entailment judge rated 8 of 10 planted unsupported claims "partial". Its recall on claims that are not established was 0.45.
-- **A cloud review removed these errors cheaply in the pilot's own trials.**
-  - Client email errors fell from 5 to 0, and vendor memo errors from 2–3 to 0.
+- **A cloud review removed most of these errors cheaply in the pilot's own trials** (BL-20261124-1448-whole-document-cloud-review and BL-20261124-1511-fresh-executive-cloud-review, in docs/pilots/mvp-2026-11-29/build-log/).
+  - In two trials, 4 of the 5 reviewed drafts had zero material errors after review. Client emails went from 5 to 0 and from 7–9 to 0, and vendor memos from 2–3 to 0 and from 2–5 to 0.
+  - Both readers still rejected the first trial's revised staffing report, for an allocation the sources did not support. The fresh trial delivered only 2 of its 3 pairs, because a scanner fault kept the staffing case from the cloud.
   - Each cloud review cost USD 0.011 to 0.044. (Cloud writer turns in the earlier comparisons cost USD 0.002 to 0.005.)
 - **No shipped route has that cloud check.**
   - The app's reviewed mode runs only when `NODE_ENV === "test"`, with a loopback fixture (`src/main/general-tasks/vendor-memo.ts:110-113`).
@@ -262,7 +263,7 @@ Fix direction:
 - **The model's fact citations:** where the host can parse a document, they agree with the host on 68 of 70 fields.
 - **The source-grounded writer with verified inputs:** 6/6 dual acceptances, against 5/6 for the original.
 - **The local shadow reviewer** found 7 of 8 planted decision errors and cleared all 8 clean controls. It stays advisory.
-- **Cloud review** removed the local writer's material errors for one to four cents per review.
+- **Cloud review** left zero material errors in 4 of the 5 drafts it reviewed, for one to four cents per review. It did not repair an unsupported staffing allocation.
 - **The strict host blocked real errors.** Any relaxation needs swap-twin controls.
 - **The matched study's lesson.** The full workflow tied a minimal one, 2/12 against 2/12, at 4.5 times the calls and 10 times the active time. The added checks moved failures around rather than removing them.
 
@@ -276,7 +277,7 @@ Fix direction:
 ## 7. Recommended next steps
 
 1. **Freeze the calculated route.** Add no patterns until step 2 reports.
-2. **Run a same-document crossing study before any more code.** It needs no provider fees, about 1 to 3 hours of local endpoint time, an idle endpoint and the coordinator's go.
+2. **Run a same-document crossing study before any more code.** It needs no provider fees, about 1 to 3 hours of local endpoint time, an idle endpoint and the coordinator's go. Arm C's thinking-off condition also needs the owner's confirmation (see A4).
    - **Panel.** 30 documents (10 per family), each with a matched swap twin in which a role, value or unit is swapped.
      - Two authors write them who never see SOAR's code, fixtures or failed cases.
      - Layout quota per family: 3 multi-sentence prose, 2 pipe tables (one with an empty corner cell), 2 whitespace-aligned tables, 1 tab table, 1 bulleted or numbered list, and 1 name-before-role form.
@@ -323,7 +324,7 @@ Fix direction:
 - **First pass.** Seven read-only reviewers covered the decision route, the runtime, the research pipeline and writers, the failure records, the method, the raw runs and the design intent. A synthesizer ranked their findings.
 - **Second pass.** Nine skeptics re-checked each claim against the code and the run records, and a completeness critic looked for gaps.
 - **Offline replays.** These ran the production pilot code, with real zod, on the recorded v21 replies and on new generic documents.
-- No repository file, endpoint request, grader key or sealed criterion was touched.
+- The passes changed no repository file, sent no endpoint request, and opened no grader key or sealed criterion.
 
 **Limits.**
 - The v21 model comparisons are single samples at temperature 1.
@@ -337,7 +338,7 @@ Fix direction:
 
 The owner asked this after reading the review. It was answered the same day from two further passes. Five read-only investigations covered the current facts on Pi, the alternatives and the published evidence, an inventory of SOAR's loop, a re-attribution of the recorded failures, and the project's own rules. Five checks then tried to break the draft answer: two re-read the outside sources, one re-counted the failure records, one tested Pi's loop against the broker rules, and one argued for adopting.
 
-**Answer.** Not now, and not as a fix for the recent failures. Keep the in-house loop as the core. Reopen the question on the triggers below, because the loop is weak on long jobs, and long jobs are the only ones the MVP counts.
+**Answer (`Proposed`).** Not now, and not as a fix for the recent failures. Keep the in-house loop as the core. Reopen the question on the triggers below, because the loop is weak on long jobs, and long jobs are the only ones the MVP counts.
 
 ### Why not now
 
@@ -386,7 +387,7 @@ Reading: fit to the model and a few specific behaviours decide the result. Matur
 1. Take the decisions in section 8 first. None of them moves with the core.
 2. Stop adding host-side readers and vetoes. Keep the staged routes in which the model does the reading, where they have results.
 3. Make the loop changes the record supports, one per trial: record reasoning tokens; name the failing field in argument and check rejections; fix the workspace-path refusal and add a plain file-read tool.
-4. Put two questions to the owner again, with E2's fresh-task evidence: a cap on reasoning tokens, or a thinking-off retry, after a cut reply (declined on 2026-11-19); and a retry after a stall (excluded by decision D4).
+4. Put two questions to the owner, with E2's fresh-task evidence. The first is a cap on reasoning tokens, or a thinking-off retry, after a cut reply. Thinking off after a cut-off was left "Not approved" when the owner chose "Fix first" on 2026-11-19 (BL-20261119-1555-owner-fix-writer-bugs-first). The second is a retry after a stall, which decision D4 excludes.
 5. Park strict tool grammar and compaction. No recorded run has failed on either.
 
 ### Reopen the question if

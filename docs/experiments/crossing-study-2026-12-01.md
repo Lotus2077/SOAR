@@ -1,6 +1,6 @@
 # Same-document crossing study of the v21 calculated route
 
-Status: **`Proposed`** (BL-20261201-1557-crossing-study-procedure). Phase 1 is offline. Phase 2 sends no model request before the go in section 7.
+Status: **`Proposed`** (BL-20261201-1557-crossing-study-procedure). The owner approved Phase 1, which is offline, on 2026-12-01. Phase 2 sends no model request before the go in section 7.
 
 This study carries out step 2 of [HARNESS_REVIEW_2026-11-29.md](../HARNESS_REVIEW_2026-11-29.md) section 7. It asks which of three things limits delivery on the pilot's calculated-decision route:
 - the host's reader (its recall);
@@ -135,7 +135,8 @@ How they are read:
   - arms A and B;
   - the harness for C to E, tested only against a loopback fake and in a dry run that records request digests.
 - **Phase 2, after the go:** arms C to E, the decision rules and a results entry.
-  - It needs an idle endpoint and the owner's or the coordinator's go. The review's A4 also asks for the owner's confirmation of the thinking-off condition.
+  - It needs the owner's go for endpoint use, and an endpoint checked idle first, since the owner runs research-beta jobs on it.
+  - C2, the thinking-off condition, needs the owner's explicit confirmation as well (the review's sections 7.2 and A4). The owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first).
   - It costs zero provider fees. No cloud arm runs without the owner's approval.
   - **Expected load:** 540 mapping calls, about 150 to 300 selection calls, the research repairs, and about 100 to 200 re-asks. At the v21 runs' 12 to 28 seconds per mapping call, that is about 3 to 5 hours on one connection.
 - **Transport.** The harness posts headless, as the E0 extractor fixture does. `loadConfig()` reads the endpoint, which is never printed or written. The desktop window is never opened.

@@ -18,7 +18,7 @@ It runs before anyone writes more route code.
   - `research-sentence-rules.ts`: `verifyResearchRuleIds`;
   - `calculation-writing.ts`: `CalculationWriting` at version 21, and `calculationSource`;
   - `calculated-decision.ts`: `calculateDecision`.
-- **Instrumentation copy.** Arms A and E need values that the production functions keep internal: the field candidates, the heading test, the table splitter, each rule role's proof and each failing field. A second extraction adds `export` keywords and appended read-only functions to `decision-source-spans.ts` and `research-sentence-rules.ts`, and changes nothing else. A diff against the first extraction confirms that. Arms B and D use only the unmodified extraction.
+- **Instrumentation copy.** Arms A and E need values that the production functions keep internal: the field candidates, the heading test, the table splitter, each rule role's proof and each failing field. A second extraction adds `export` keywords and appended read-only functions to `decision-source-spans.ts` and `research-sentence-rules.ts`, and changes nothing else. A diff against the first extraction confirms that. Arms B and D take their outcomes only from the unmodified extraction; arm B also runs the copy on the same replies, as a consistency check.
 
 ## 2. Panel
 
@@ -139,7 +139,7 @@ How they are read:
   - It needs the owner's go for endpoint use, and an endpoint checked idle first, since the owner runs research-beta jobs on it.
   - C2, the thinking-off condition, needs the owner's explicit confirmation as well (the review's sections 7.2 and A4). The owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first).
   - It costs zero provider fees. No cloud arm runs without the owner's approval.
-  - **Expected load:** 540 mapping calls, about 150 to 300 selection calls, the research repairs, and about 100 to 200 re-asks. At the v21 runs' 12 to 28 seconds per mapping call, that is about 3 to 5 hours on one connection.
+  - **Expected load:** 540 mapping calls, about 150 to 300 selection calls, the research repairs, and about 100 to 200 re-asks. At the v21 runs' 12 to 28 seconds per call, that is about 2.6 to 8 hours on one connection (corrected after review; it first read 3 to 5).
 - **Transport.** The harness posts headless, as the E0 extractor fixture does. `loadConfig()` reads the endpoint, which is never printed or written. The desktop window is never opened.
 
 ## 8. What this can and cannot show
@@ -162,17 +162,37 @@ How they are read:
   - assignment X: `f8fd743bd564ef5cd51d3591a64f2dd18af00514f3e797d149ebe28a3f80e8c0`;
   - assignment Y: `6ee0d3a22d50fd4e9de68b2666f444521e0b7a9a3835c84c6767f296e5621de1`;
   - annotator brief: `771ea5b3c565f5cf72c8f0223386ce8d0f7d3e88698d7b80b6e907a320f9a7b9`;
-  - **seal,** made 2026-12-01 at 17:02 UTC before any arm ran: `3818b9058fa17161109516b07b5a38ff3d327ace4834ca5bf8524b9ee8169a2a`, over the sorted "SHA-256, path" lines of 68 files (the 60 documents, the panel manifest, the gold, the adjudication and its report, and the four briefs). The gold file alone: `f56016d5d3c5e661975595ef5ee262acd933544d3822d41d898bc7510f22f2eb`;
+  - **seal,** made 2026-12-01 at 17:02 UTC before any arm ran: `3818b9058fa17161109516b07b5a38ff3d327ace4834ca5bf8524b9ee8169a2a`, over the "SHA-256, path" lines of 68 files, in the order `gold/seal.json` lists them (the 60 documents, the panel manifest, the gold, the adjudication and its report, and the four briefs). The gold file alone: `f56016d5d3c5e661975595ef5ee262acd933544d3822d41d898bc7510f22f2eb`;
   - C3's appended definitions (the JSON of the three family texts): `2184a2cfbf61850520957fb91b6dde690a9631421444c0e40dcf18d90fedab69`;
   - the instrumentation diff: `b3e52cc361511741b25eee2440d064a742b39e5238adc898a66e15400b6c5c8a`.
 
-## 10. Phase 1 result (added 2026-12-01, after arms A and B ran)
+## 10. Phase 1 result (added 2026-12-01, after arms A and B ran; revised after one light review)
 
-- **Rule 1 fires in all six strata.** The production host withheld the gold-shaped replies for all 60 positives: 60 of 60 (Wilson 95% 94 to 100%). It withheld 58 at the role-heading check (`decision_fact_role`) and 2 on a unit after binding the wrong lines as the two offers. Whole-sentence quotes changed nothing (60 of 60). Without the four derived-input documents the result is the same (56 of 56).
-- **Arm A locates it.** The host found role headings in 2 of 60 documents and bound neither to the right sides. For fields shared by both sides it found a unique correct candidate for 82 of 100. For per-side fields it found 6 of 480. It proved a direction, advance or hold sentence in none of the 20 research documents. It split the gold row into cells for 96 of 116 pipe-table fields and 48 of 58 tab-table fields, but for none of the 116 whitespace-table fields.
-- **No rejection credit.** None of the 60 negatives was admitted. Because every positive was also withheld, that shows nothing about safety.
+- **Rule 1 fires.** The production host withheld the gold-shaped replies for all 60 positives: 30 of 30 originals and 30 of 30 twins. With the originals as the unit, the Wilson 95% interval is 89 to 100%. The result holds with whole-sentence quotes (60 of 60) and without the four derived-input documents (56 of 56).
+  - The six strata repeat one finding, not six. 58 documents stop at the document-level role-heading check (`decision_fact_role`), which does not look at layout.
+  - cp03 and cp03t stop at the cash limit. The host has no candidate for it anywhere in either document ("release no more than $2,000 at the moment the order is placed").
+  - So no reply could have delivered any of the 60 documents at `f6d41bf`.
+- **Arm A locates it.**
+  - **Headings.** The host found role headings in 2 of 60 documents. Both were wrong: it took the "Events desk:" and "How we decide:" lines as the two offers.
+  - **Shared fields.** For fields shared by both sides, it found a unique correct candidate for 82 of 100.
+  - **Per-side fields.** It found 6 of 480. Those depend on a recognised heading, so this mostly restates the heading failure. It is not a separate measure of the field grammar.
+  - **Research rules.** It proved no direction, advance or hold sentence in any of the 20 research documents.
+  - **Tables.** Of the gold value rows that sit in tables, it split every pipe-table row (96) and every tab-table row (48) into cells, but none of the 96 whitespace-table rows. Only 72 of those pipe rows and 24 of those tab rows have the three cells its column logic needs. Rows that list lanes or arms have more.
+- **No rejection credit.** None of the 60 negatives was admitted, which shows nothing about safety:
+  - every positive was withheld too;
+  - in 50 of the 60 negatives at least one partner quote does not occur in the twin, so even a host that read the headings would refuse them on the quote alone.
 - **The consequence, as registered:** the next build changes the reader, not the prompt.
-- **Post hoc controls,** added after arms A and B; not pre-registered, 0 model calls.
+- **Limit on how far it generalises.** The result is on letter-free, deliberately varied writing. It is not an estimate for real requests.
+  - No document labels a side with a letter ("Offer A"), which is the host's main form for purchasing and research.
+  - The authors' brief used words outside the host's vocabulary ("ordinary lane", "reference"). Its named-form examples also fall outside the host's name-before-role patterns.
+- **Post hoc controls,** added after arms A and B. Not pre-registered; 0 model calls.
   - **Positive control.** The arm B pipeline delivered 5 of the 6 v21 replay documents when the reply cited what the host itself reads. The sixth, r16, has two different host candidates for one field. So the harness can deliver real documents.
-  - **Label probe.** In six panel documents only the side labels were rewritten into the host's vocabulary ("Offer A:", "(general)", "control group", "Group A:"), and the sealed gold was rerun. The host then found headings in five, but delivered none. Its per-field checks passed 14 of 15 and 13 of 15 fields in the two purchasing documents, 2 of 8 in staffing, and 2 of 6 and 0 of 6 in research. The empty-corner table still failed at the headings, because the host's cell splitter drops the empty cell. The labels are the first barrier, not the only one.
-- **Effect on Phase 2.** Rules 2 and 3 are defined on documents where B delivers, and B delivers none. At `f6d41bf`, arms D and E would therefore have no cases, since the host withholds every document before any reply matters. Arm C (the model against the gold) is unaffected. **Proposed amendment 1, not yet approved:** if Phase 2 runs on `f6d41bf`, it runs arm C only (540 mapping calls), and rule 2 is read on all 60 documents.
+  - **Label probe.** In six panel documents only the side labels were rewritten into the host's vocabulary ("Offer A:", "(general)", "control group", "Group A:"), and the sealed gold was rerun.
+    - The host then found headings in five, but delivered none.
+    - The fields that passed the host's check were 14 of 15 and 13 of 15 in the two purchasing documents, 2 of 8 in staffing, and 2 of 6 and 0 of 6 in research.
+    - The empty-corner table still failed at the headings, because the host's cell splitter drops the empty cell.
+    - On these six documents the per-field check also reproduced production's first failure. Before them it had run past the heading check only on cp03 and cp03t.
+    - The labels are the first barrier, not the only one.
+- **Before any rerun on a new reader:** build each negative from the partner's sentence IDs with quotes taken from the twin's own text; align the research repair reply (section 4 says a hold, the harness repeats the only gold ID, and both end in a hold); and allow a named control side in gold labels, as in cr04.
+- **Effect on Phase 2.** Rules 2 and 3 are defined on documents where B delivers, and B delivers none. At `f6d41bf`, arms D and E would therefore have no cases. Arm C (the model against the gold) is unaffected.
+  - **Proposed amendment 1, not yet approved:** if Phase 2 runs on `f6d41bf`, it runs arm C only (540 mapping calls, about 1.8 to 4.2 hours on one connection), and rule 2 is read on all 60 documents.

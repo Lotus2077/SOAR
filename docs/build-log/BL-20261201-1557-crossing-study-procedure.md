@@ -15,6 +15,7 @@ Evidence:
 - **Arm B.** The production host withheld all 60 positives (Wilson 95% 94 to 100%), in every stratum: 58 at the role-heading check and 2 after binding the wrong lines.
 - **Arm A.** Headings were found in 2 of 60 documents, both wrongly bound. Unique correct candidates were found for 82 of 100 shared fields and 6 of 480 per-side fields. No research direction, advance or hold sentence was proved. Whitespace tables were split for 0 of 116 fields.
 - An instrumentation copy agreed with production on 120 of 120 checks.
+- **Post hoc, not pre-registered.** The arm B pipeline delivered 5 of 6 v21 replay documents with replies that cite what the host reads. In six panel documents with only the side labels rewritten into the host's vocabulary, headings were found in five, but none was delivered: the per-field checks still failed most staffing and research fields.
 
 Failures or blockers: Phase 2 needs the owner's go for endpoint use and an endpoint checked idle, since the owner runs research-beta jobs on it. Arm C's thinking-off condition needs the owner's explicit confirmation as well (harness review, sections 7.2 and A4): the owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first). Because B delivers nothing, rules 2 and 3 have no cases at `f6d41bf`. Merging this card needs the owner's go.
 

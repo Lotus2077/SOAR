@@ -162,4 +162,6 @@ How they are read:
   - assignment X: `f8fd743bd564ef5cd51d3591a64f2dd18af00514f3e797d149ebe28a3f80e8c0`;
   - assignment Y: `6ee0d3a22d50fd4e9de68b2666f444521e0b7a9a3835c84c6767f296e5621de1`;
   - annotator brief: `771ea5b3c565f5cf72c8f0223386ce8d0f7d3e88698d7b80b6e907a320f9a7b9`;
-  - seal manifest and C3's appended definitions: added when each is fixed.
+  - **seal,** made 2026-12-01 at 17:02 UTC before any arm ran: `3818b9058fa17161109516b07b5a38ff3d327ace4834ca5bf8524b9ee8169a2a`, over the sorted "SHA-256, path" lines of 68 files (the 60 documents, the panel manifest, the gold, the adjudication and its report, and the four briefs). The gold file alone: `f56016d5d3c5e661975595ef5ee262acd933544d3822d41d898bc7510f22f2eb`;
+  - C3's appended definitions (the JSON of the three family texts): `2184a2cfbf61850520957fb91b6dde690a9631421444c0e40dcf18d90fedab69`;
+  - the instrumentation diff: `b3e52cc361511741b25eee2440d064a742b39e5238adc898a66e15400b6c5c8a`.

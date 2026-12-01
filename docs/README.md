@@ -15,6 +15,7 @@ for repair commit `181f024`; that record authorized no new live attempt or relax
 
 | Document | Role |
 | --- | --- |
+| [HARNESS_REVIEW_2026-11-29.md](HARNESS_REVIEW_2026-11-29.md) | Review of the desktop agent harness after the pilot's calculated-decision route (v14 to v21) and E5's stock loop failed often. Section 10 answers whether a mature harness such as Pi should be the core: not now, with named triggers to reopen. Every recommendation is `Proposed` (BL-20261129-1745-harness-review) |
 | [PROJECT_REVIEW_2026-11-05.md](PROJECT_REVIEW_2026-11-05.md) | Whole-project review under the owner's 2026-11-05 direction (equal weight on privacy, quality and cost; the new local model; Manus-level research depth). On 2026-11-07 the owner confirmed its goal and cloud-role procedure and approved its zero-fee process entry and E3 and E4 (BL-20261107-0650-owner-decisions-review-items-2-5); the rest stays `Proposed` |
 | [experiments/PHASE4_EXPERIMENT_RECORD_2026-11-05.md](experiments/PHASE4_EXPERIMENT_RECORD_2026-11-05.md) | Cross-phase chronology, evidence index, separate accounting totals and current H4/H5 status |
 | [PLAN.md](PLAN.md) | The single living plan: phases, decision rules, envelope, owner decisions |

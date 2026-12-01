@@ -165,3 +165,11 @@ How they are read:
   - **seal,** made 2026-12-01 at 17:02 UTC before any arm ran: `3818b9058fa17161109516b07b5a38ff3d327ace4834ca5bf8524b9ee8169a2a`, over the sorted "SHA-256, path" lines of 68 files (the 60 documents, the panel manifest, the gold, the adjudication and its report, and the four briefs). The gold file alone: `f56016d5d3c5e661975595ef5ee262acd933544d3822d41d898bc7510f22f2eb`;
   - C3's appended definitions (the JSON of the three family texts): `2184a2cfbf61850520957fb91b6dde690a9631421444c0e40dcf18d90fedab69`;
   - the instrumentation diff: `b3e52cc361511741b25eee2440d064a742b39e5238adc898a66e15400b6c5c8a`.
+
+## 10. Phase 1 result (added 2026-12-01, after arms A and B ran)
+
+- **Rule 1 fires in all six strata.** The production host withheld the gold-shaped replies for all 60 positives: 60 of 60 (Wilson 95% 94 to 100%). It withheld 58 at the role-heading check (`decision_fact_role`) and 2 on a unit after binding the wrong lines as the two offers. Whole-sentence quotes changed nothing (60 of 60). Without the four derived-input documents the result is the same (56 of 56).
+- **Arm A locates it.** The host found role headings in 2 of 60 documents and bound neither to the right sides. For fields shared by both sides it found a unique correct candidate for 82 of 100. For per-side fields it found 6 of 480. It proved a direction, advance or hold sentence in none of the 20 research documents. It split the gold row into cells for 96 of 116 pipe-table fields and 48 of 58 tab-table fields, but for none of the 116 whitespace-table fields.
+- **No rejection credit.** None of the 60 negatives was admitted. Because every positive was also withheld, that shows nothing about safety.
+- **The consequence, as registered:** the next build changes the reader, not the prompt.
+- **Effect on Phase 2.** Rules 2 and 3 are defined on documents where B delivers, and B delivers none. At `f6d41bf`, arms D and E would therefore have no cases, since the host withholds every document before any reply matters. Arm C (the model against the gold) is unaffected. **Proposed amendment 1, not yet approved:** if Phase 2 runs on `f6d41bf`, it runs arm C only (540 mapping calls), and rule 2 is read on all 60 documents.

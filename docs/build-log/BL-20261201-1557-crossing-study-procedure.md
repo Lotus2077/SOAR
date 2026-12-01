@@ -8,7 +8,7 @@ Decisions: The owner approved Phase 1 on 2026-12-01 at about 15:40 UTC, writing 
 
 Changes: Adds docs/experiments/crossing-study-2026-12-01.md and its row in docs/README.md. No code, card, registry row or earlier entry changes.
 
-Evidence: The procedure was written before the panel was sealed and before any arm ran. The two authors' brief and assignments are fixed by their SHA-256 digests in the procedure's section 9.
+Evidence: The procedure was written before the panel was sealed and before any arm ran. The authors' and annotators' briefs are fixed by their SHA-256 digests in the procedure's section 9. Both author subagents returned their documents with zero tool calls. All 60 author keys agree with the production calculator, and 27 of the 30 twins change the decision. Four documents carry one derived input; their handling was registered before the seal.
 
 Failures or blockers: Phase 2 (arms C to E) needs the owner's go for endpoint use and an endpoint checked idle, since the owner runs research-beta jobs on it. Arm C's thinking-off condition needs the owner's explicit confirmation as well (harness review, sections 7.2 and A4): the owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first). Merging this card also needs the owner's go, since no standing go-ahead covers cards. E5 counting has been paused since 2026-11-29 05:32:49 UTC.
 

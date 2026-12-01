@@ -38,6 +38,7 @@ It runs before anyone writes more route code.
   - They see no SOAR code, fixtures, tests, failed cases or control banks, and are told to use no tools.
   - Each also returns an intended answer (an author key), used only for adjudication.
 - **The request.** One fixed brief per family is the user's request in every run (section 9).
+- **Derived values.** Four documents state one input only in a form that needs arithmetic: a price per item beside the pack size (cp03, cp06t), a pack size in dozens (cp09t), and float time in hours beside the block length (cs03t). Their gold holds the value the conventions need and marks the field as derived. They stay in every arm. Rule 1 is applied as registered, and is also reported without them as a sensitivity check. This was fixed before the seal and before any arm ran.
 
 ## 3. Gold
 
@@ -160,4 +161,5 @@ How they are read:
   - author brief: `267fb6c703076a0cdda6c14ec4d0b8a3de7e41cd29320bd70466ac310ca28d04`;
   - assignment X: `f8fd743bd564ef5cd51d3591a64f2dd18af00514f3e797d149ebe28a3f80e8c0`;
   - assignment Y: `6ee0d3a22d50fd4e9de68b2666f444521e0b7a9a3835c84c6767f296e5621de1`;
-  - annotator brief, seal manifest and C3's appended definitions: added when each is fixed.
+  - annotator brief: `771ea5b3c565f5cf72c8f0223386ce8d0f7d3e88698d7b80b6e907a320f9a7b9`;
+  - seal manifest and C3's appended definitions: added when each is fixed.

@@ -10,10 +10,10 @@ The owner answered the questions in the review's section 8 on 2026-12-02 at abou
 
 | Question | The owner's words | Reading |
 | --- | --- | --- |
-| What to do with E5, paused since November 29 | "go with grounded proxy users approach" | E5 resumes with proxy participants. They bring community-grounded or fully mocked tasks and give the participant verdict, under the rule the owner set on November 24 ([BL-20261124-1710](pilots/mvp-2026-11-29/build-log/BL-20261124-1710-executive-proxy-round.md)). Counting restarts once the E5 card is amended to match. |
+| What to do with E5, paused since November 29 | "go with grounded proxy users approach" | E5 resumes with proxy participants. They bring community-grounded tasks and give the participant verdict, under the rule the owner set on November 24 ([BL-20261124-1710](pilots/mvp-2026-11-29/build-log/BL-20261124-1710-executive-proxy-round.md)). Counting restarts once main's E5 card is amended to match (next steps, item 1). |
 | Whether to allow a cloud step, which means spending and a new outside destination for public or synthetic material | "yes, cloud is permitted" | A cloud check or cloud writer may run on public or synthetic material only. It stays within the existing limits of USD 8 per task and USD 300 for the program. Before first use, the reviewed mode verifies its prepaid ledger outside test mode (review section 7, item 4). |
 | The writer loop's Heavy settings | "go with your recommendation" | The review's recommendation (B3) is approved. After an output cut-off, the loop retries once with thinking off, and it records reasoning tokens. It stops or escalates when the same code, field and value repeat on an unchanged draft. Heavy's 90-minute clock, 80-call allowance and per-reply cap stay as they are. The earlier "Not approved" is lifted for that one retry only ([BL-20261119-1555](build-log/BL-20261119-1555-owner-fix-writer-bugs-first.md)). |
-| Whether to keep E5's Heavy floor | "not necessary" | The floor of 15 tool calls or 30 estimated minutes saved no longer applies. E5's other qualifying conditions stay. |
+| Whether to keep E5's Heavy floor | "not necessary" | The floor of 15 tool calls or 30 estimated minutes saved is dropped for E5 jobs once the card is amended. Section 1 of PLAN.md sets the same floor for OAJ, so it changes too. E5's other qualifying conditions stay, and the two completed cohorts stay at 0/8. |
 | How and when the pilot branch reaches main | "when everything goes stable and perform well" | Not now. The pilot stays on its own branch until it is stable and performs well. The review separately recommends a backup push to origin (section 7, item 6), which is not decided. |
 
 ### State on main
@@ -22,7 +22,7 @@ The owner answered the questions in the review's section 8 on 2026-12-02 at abou
 - **E5 has had no cohort since its pause** at 05:32:49 UTC on November 29. Seven days without an owner verdict triggered the pause, which lifts only under a recorded disposition. The E5 answer above is that disposition.
 - **The pilot exists on one Mac only.** Neither `pilot/executive-proxy-round-one` (v14 to v21, last commit November 29) nor `pilot/executive-client-vendor` has an upstream, and origin has no `pilot/*` branch. About 230 untracked operator, audit and control files are also local only (review section 2).
 - **Twenty E5 pull requests from November 21 to 23 are still open:** #220 to #239, six of them drafts.
-  - #240 copied their build-log entries into [pilots/mvp-2026-11-29/build-log/](pilots/mvp-2026-11-29/build-log/), except two of #220's three.
+  - #240 copied all 22 of their build-log entry files into [pilots/mvp-2026-11-29/build-log/](pilots/mvp-2026-11-29/build-log/).
   - Four of them change code that is not on main: #220 (proxy file scan), #225 (material false claims), #228 (checklist glyph) and #237 (desktop evidence check).
   - Whether they merge or close is not decided.
 
@@ -38,11 +38,11 @@ The owner answered the questions in the review's section 8 on 2026-12-02 at abou
 - **The crossing study** tested v21 at `f6d41bf` on 30 new documents and their 30 swap twins. Their authors never saw SOAR's code.
   - **Phase 1, no model calls.** The host withheld correct, gold-shaped replies for all 60 documents (Wilson 95% interval 89 to 100%, with the originals as the unit). It found role headings in 2 of the 60 documents, and both were wrong. Rule 1 fired: the next build changes the reader, not the prompt.
   - **Phase 2, arm C, 540 local calls at zero fees.** Per-field accuracy was 76.5% as shipped (C1), 79.6% with thinking off (C2) and 57.2% with v20's definitions added (C3). Rule 2 fired: fix the decoding settings or the reply interface first.
-    - Most of C3's loss is replies cut off at the 8,192-token cap while the model was still thinking.
+    - The rest is post hoc, not pre-registered. Most of C3's loss is replies cut off at the 8,192-token cap while the model was still thinking.
     - All 18 invalid replies were on tab tables, where a raw tab broke the JSON.
-    - The host accepted none of the 540 replies.
+    - The host, run offline on every reply, accepted none of the 540.
   - **Limits.** The writing is synthetic and never labels sides with letters, and there is one model and three samples. So it is not an estimate for real requests. The 95% interval for the C1 − C3 gap starts at 9.6 points.
-- **On a mature harness such as Pi as the core:** not now. Keep the in-house loop, and reopen the question on the triggers in review section 10.
+- **On a mature harness such as Pi as the core (`Proposed`):** not now. Keep the in-house loop, and reopen the question on the triggers in review section 10.
 
 ### Corrections to the November 29 text below
 
@@ -55,14 +55,20 @@ These come from section 6 of the review.
 ### Next steps (`Proposed`)
 
 The session proposes this order. Steps marked as needing a go need the owner's.
-1. **Amend the E5 card** for the December 2 answers. The amendment covers grounded proxy users, the dropped Heavy floor, and how the seven-day owner-verdict clock applies from now on. A card change needs the owner's go to merge.
-2. **Build the approved writer-loop settings** (B3) in a code pull request. Try them on the local model before they ship, under PLAN.md's trial-first rule.
+1. **Amend main's E5 card** ([e5-card-2026-11-17.md](experiments/e5-card-2026-11-17.md)) for the December 2 answers.
+   - It covers grounded proxy users, the dropped Heavy floor with PLAN.md's OAJ floor, and how the seven-day owner-verdict clock applies from now on.
+   - Main's card lacks the amendments in the [pilot copy](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md) and in the open E5 pull requests that edit it. The amendment carries them over or replaces them.
+   - A card change needs the owner's go to merge.
+2. **Build the approved writer-loop settings** (B3) in code pull requests, one lever per trial (review section 7, item 3).
+   - First the thinking-off retry with reasoning-token logging, then the repeat stop.
+   - Try each on the local model before it ships, under PLAN.md's trial-first rule.
+   - Each trial needs an idle endpoint and a go.
 3. **Follow the review's path to the MVP** (section 7, item 4), which the December 2 answers open.
    - Add a cloud check that binds each consequential sentence to a quoted source before export. Consequential means numbers, dates, commitments, authority and actions.
    - It needs a card.
    - Then pin the build and agree a prospective cohort before the first counted job.
-4. **Keep the pilot's calculated route frozen** on its branch (review section 7, item 1). The crossing study proposes three steps, in this order:
-   1. Redesign the reader and test it offline on the sealed panel, with no model calls, after the fixes listed in the study's section 10.
+4. **Add no patterns to the pilot's calculated route,** which stays on its branch (review section 7, item 1). Rule 1 says the next build changes the reader. The crossing study proposes three steps, in this order:
+   1. Redesign the reader and test it offline on the study's panel, with no model calls, after the fixes listed in its section 10. Phase 1 used that panel for diagnosis, so it now serves as a regression panel, not a held-out one.
    2. Decide how a quote crosses a tab, and whether a fact in a table may be cited by cell.
    3. Measure the output budget. This is new endpoint use and needs a go.
 
@@ -75,9 +81,9 @@ The crossing study's sealed panel, gold and raw replies are outside git, in an i
 
 ### Weekly MVP and E5
 
-E5 still needs at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. The December 2 answers change two things: participants are grounded proxy users, and the Heavy floor no longer applies. Weekly admission for v21 stays on hold. [E5 card, Amendment 1](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
+E5 still needs at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. Once the card is amended, the December 2 answers change two things. Participants are grounded proxy users, and the Heavy floor is dropped. Preserve the two completed cohorts, which stay at 0/8. Weekly admission for v21 stays on hold. [E5 card, Amendment 1](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
 
-When E5 resumes, the card's privacy, sampling, daily doctor and idle-host checks apply to every dispatch. Metered proxy work uses prepaid credits at USD 0.04 each, under the limits of USD 8 per task and USD 300 for the program. [Stock decision and calendar](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md)
+When E5 resumes, the card's privacy, sampling, daily doctor and idle-host checks apply to every dispatch. Metered proxy work uses prepaid credits at USD 0.04 each under the existing USD 8 task and USD 300 program limits and its specific permissions. [Stock decision and calendar](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md)
 
 ### Resume from the measured build (v21)
 

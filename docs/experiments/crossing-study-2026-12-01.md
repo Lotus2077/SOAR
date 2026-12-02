@@ -1,6 +1,6 @@
 # Same-document crossing study of the v21 calculated route
 
-Status: **`Proposed`** (BL-20261201-1557-crossing-study-procedure). The owner approved Phase 1, which is offline, on 2026-12-01. Phase 2 sends no model request before the go in section 7.
+Status: **`Approved`**, with Phase 2 amended to arm C only (section 10); the Phase 1 result is `Verified` (BL-20261201-1557-crossing-study-procedure). The owner approved Phase 1, which is offline, on 2026-12-01, and Phase 2 on 2026-12-02. Phase 2 sends no model request before the endpoint is checked idle (section 7).
 
 This study carries out step 2 of [HARNESS_REVIEW_2026-11-29.md](../HARNESS_REVIEW_2026-11-29.md) section 7. It asks which of three things limits delivery on the pilot's calculated-decision route:
 - the host's reader (its recall);
@@ -135,11 +135,11 @@ How they are read:
   - the panel and the gold, sealed;
   - arms A and B;
   - the harness for C to E, tested only against a loopback fake and in a dry run that records request digests.
-- **Phase 2, after the go:** arms C to E, the decision rules and a results entry.
-  - It needs the owner's go for endpoint use, and an endpoint checked idle first, since the owner runs research-beta jobs on it.
-  - C2, the thinking-off condition, needs the owner's explicit confirmation as well (the review's sections 7.2 and A4). The owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first).
+- **Phase 2, after the go:** arms C to E, the decision rules and a results entry. Amendment 1 (section 10) reduces it to arm C on `f6d41bf`.
+  - It needs the owner's go for endpoint use, given on 2026-12-02 (section 10), and an endpoint checked idle first, since the owner runs research-beta jobs on it.
+  - C2, the thinking-off condition, needs the owner's explicit confirmation as well (the review's sections 7.2 and A4). The owner's "Fix first" decision of 2026-11-19 left thinking off after a cut-off "Not approved" (BL-20261119-1555-owner-fix-writer-bugs-first). The owner confirmed C2 on 2026-12-02 as a measurement condition only (section 10).
   - It costs zero provider fees. No cloud arm runs without the owner's approval.
-  - **Expected load:** 540 mapping calls, about 150 to 300 selection calls, the research repairs, and about 100 to 200 re-asks. At the v21 runs' 12 to 28 seconds per call, that is about 2.6 to 8 hours on one connection (corrected after review; it first read 3 to 5).
+  - **Expected load, as registered before amendment 1:** 540 mapping calls, about 150 to 300 selection calls, the research repairs, and about 100 to 200 re-asks. At the v21 runs' 12 to 28 seconds per call, that is about 2.6 to 8 hours on one connection (corrected after review; it first read 3 to 5).
 - **Transport.** The harness posts headless, as the E0 extractor fixture does. `loadConfig()` reads the endpoint, which is never printed or written. The desktop window is never opened.
 
 ## 8. What this can and cannot show
@@ -166,33 +166,33 @@ How they are read:
   - C3's appended definitions (the JSON of the three family texts): `2184a2cfbf61850520957fb91b6dde690a9631421444c0e40dcf18d90fedab69`;
   - the instrumentation diff: `b3e52cc361511741b25eee2440d064a742b39e5238adc898a66e15400b6c5c8a`.
 
-## 10. Phase 1 result (added 2026-12-01, after arms A and B ran; revised after one light review)
+## 10. Phase 1 result and amendment 1 (added 2026-12-01 after arms A and B ran, revised after one light review; the owner's answers added 2026-12-02)
 
-- **Rule 1 fires.** The production host withheld the gold-shaped replies for all 60 positives: 30 of 30 originals and 30 of 30 twins. With the originals as the unit, the Wilson 95% interval is 89 to 100%. The result holds with whole-sentence quotes (60 of 60) and without the four derived-input documents (56 of 56).
+- **Rule 1 fires,** so the next build changes the reader, not the prompt. The production host withheld the gold-shaped replies for all 60 positives: 30 of 30 originals and 30 of 30 twins. With the originals as the unit, the Wilson 95% interval is 89 to 100%. The result holds with whole-sentence quotes (60 of 60) and without the four derived-input documents (56 of 56).
   - The six strata repeat one finding, not six. 58 documents stop at the document-level role-heading check (`decision_fact_role`), which does not look at layout.
-  - cp03 and cp03t stop at the cash limit. The host has no candidate for it anywhere in either document ("release no more than $2,000 at the moment the order is placed").
-  - So no reply could have delivered any of the 60 documents at `f6d41bf`.
+  - cp03 and cp03t stop at the cash limit: the host has no candidate for it anywhere in either document ("release no more than $2,000 at the moment the order is placed"). So no reply could have delivered any of the 60 documents at `f6d41bf`.
 - **Arm A locates it.**
   - **Headings.** The host found role headings in 2 of 60 documents. Both were wrong: it took the "Events desk:" and "How we decide:" lines as the two offers.
   - **Shared fields.** For fields shared by both sides, it found a unique correct candidate for 82 of 100.
   - **Per-side fields.** It found 6 of 480. Those depend on a recognised heading, so this mostly restates the heading failure. It is not a separate measure of the field grammar.
   - **Research rules.** It proved no direction, advance or hold sentence in any of the 20 research documents.
   - **Tables.** Of the gold value rows that sit in tables, it split every pipe-table row (96) and every tab-table row (48) into cells, but none of the 96 whitespace-table rows. Only 72 of those pipe rows and 24 of those tab rows have the three cells its column logic needs. Rows that list lanes or arms have more.
-- **No rejection credit.** None of the 60 negatives was admitted, which shows nothing about safety:
-  - every positive was withheld too;
-  - in 50 of the 60 negatives at least one partner quote does not occur in the twin, so even a host that read the headings would refuse them on the quote alone.
-- **The consequence, as registered:** the next build changes the reader, not the prompt.
+- **No rejection credit.** None of the 60 negatives was admitted, which shows nothing about safety: every positive was withheld too, and in 50 of the 60 negatives at least one partner quote does not occur in the twin, so even a host that read the headings would refuse them on the quote alone.
 - **Limit on how far it generalises.** The result is on letter-free, deliberately varied writing. It is not an estimate for real requests.
   - No document labels a side with a letter ("Offer A"), which is the host's main form for purchasing and research.
   - The authors' brief used words outside the host's vocabulary ("ordinary lane", "reference"). Its named-form examples also fall outside the host's name-before-role patterns.
 - **Post hoc controls,** added after arms A and B. Not pre-registered; 0 model calls.
   - **Positive control.** The arm B pipeline delivered 5 of the 6 v21 replay documents when the reply cited what the host itself reads. The sixth, r16, has two different host candidates for one field. So the harness can deliver real documents.
   - **Label probe.** In six panel documents only the side labels were rewritten into the host's vocabulary ("Offer A:", "(general)", "control group", "Group A:"), and the sealed gold was rerun.
-    - The host then found headings in five, but delivered none.
+    - The host then found headings in five, but delivered none: the labels are the first barrier, not the only one.
     - The fields that passed the host's check were 14 of 15 and 13 of 15 in the two purchasing documents, 2 of 8 in staffing, and 2 of 6 and 0 of 6 in research.
     - The empty-corner table still failed at the headings, because the host's cell splitter drops the empty cell.
     - On these six documents the per-field check also reproduced production's first failure. Before them it had run past the heading check only on cp03 and cp03t.
-    - The labels are the first barrier, not the only one.
 - **Before any rerun on a new reader:** build each negative from the partner's sentence IDs with quotes taken from the twin's own text; align the research repair reply (section 4 says a hold, the harness repeats the only gold ID, and both end in a hold); and allow a named control side in gold labels, as in cr04.
 - **Effect on Phase 2.** Rules 2 and 3 are defined on documents where B delivers, and B delivers none. At `f6d41bf`, arms D and E would therefore have no cases. Arm C (the model against the gold) is unaffected.
-  - **Proposed amendment 1, not yet approved:** if Phase 2 runs on `f6d41bf`, it runs arm C only (540 mapping calls, about 1.8 to 4.2 hours on one connection), and rule 2 is read on all 60 documents.
+  - **Amendment 1, `Approved` on 2026-12-02:** Phase 2 runs on `f6d41bf` as arm C only (540 mapping calls at zero fees, about 1.8 to 4.2 hours on one connection), and rule 2 is read on all 60 documents.
+- **The owner's answers,** given on 2026-12-02 at about 06:03 UTC in the coordinating session and relayed verbatim. Each line gives the question in short, then the selected answer:
+  - Phase 2 endpoint use, 540 calls at zero fees, after checking that no research-beta job is running: "Yes, after idle check (Recommended)".
+  - C2, thinking off, as a measurement condition that changes no shipped setting: "Yes, include it (Recommended)".
+  - Amendment 1: "Approve (Recommended)".
+  - Merging this card once its CI passes: "Yes, merge on green (Recommended)".

@@ -1,6 +1,6 @@
 # Same-document crossing study of the v21 calculated route
 
-Status: **`Approved`**, with Phase 2 amended to arm C only (section 10); the Phase 1 result is `Verified` (BL-20261201-1557-crossing-study-procedure). The owner approved Phase 1, which is offline, on 2026-12-01, and Phase 2 on 2026-12-02. Phase 2 sends no model request before the endpoint is checked idle (section 7).
+Status: **`Approved`**, with Phase 2 amended to arm C only (section 10). The Phase 1 result is `Verified` (BL-20261201-1557-crossing-study-procedure). Phase 2 ran on 2026-12-02 after an idle check, and its result is in [crossing-study-2026-12-01-arm-c-result.md](crossing-study-2026-12-01-arm-c-result.md) (BL-20261202-1007-crossing-study-arm-c-result). The owner approved Phase 1, which is offline, on 2026-12-01, and Phase 2 on 2026-12-02.
 
 This study carries out step 2 of [HARNESS_REVIEW_2026-11-29.md](../HARNESS_REVIEW_2026-11-29.md) section 7. It asks which of three things limits delivery on the pilot's calculated-decision route:
 - the host's reader (its recall);

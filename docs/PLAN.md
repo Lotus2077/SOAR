@@ -84,9 +84,15 @@ See the [private work design](plans/PRIVATE_WORK_DESIGN_V1.md) §1-§2.
 - it was exported through the app;
 - the owner rated it **Accept** within 72 h, or **Accept with ≤ 10 minutes of edits**
   (the edits are recorded as an intervention);
-- it needed at most one other manual intervention;
-- it clears the "heavy" floor: the owner estimates it saves ≥ 30 minutes of their
-  own work, or it took ≥ 15 agent actions.
+- it needed at most one other manual intervention.
+
+**The "heavy" floor is dropped (owner, 2026-12-02;
+BL-20261202-1745-owner-decisions-and-handoff-restated, decision 4; the E5 card's
+Amendment 2).** A sixth condition required that the owner estimate the job saves
+≥ 30 minutes of their own work, or that it took ≥ 15 agent actions. Asked whether
+to keep E5's floor, the owner answered "not necessary"; the session's reading, which
+the owner can correct, drops this floor with it. Agent actions and estimated minutes
+saved are still reported as raw counts, never as a gate.
 
 **MVP exit (beyond this window):** ≥ 6 of 8 real owner jobs accepted in each of two
 consecutive weeks, across ≥ 3 families, with ≥ 1 private (Tier O) job per week once

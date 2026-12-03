@@ -9,19 +9,20 @@ Decisions: Each gives the owner's words, then the session's reading, which the o
 2. **Cloud step:** "yes, cloud is permitted". It covers public or synthetic material only, within the limits of USD 8 per task and USD 300 for the program. The prepaid ledger is verified outside test mode before first use.
 3. **Writer loop's Heavy settings:** "go with your recommendation". The review's B3 fix is approved: one retry with thinking off after a cut-off, reasoning tokens recorded, and a stop or escalation when the same code, field and value repeat on an unchanged draft. The clock, the call allowance and the per-reply cap are unchanged. BL-20261119-1555-owner-fix-writer-bugs-first's "Not approved" is lifted for that retry only.
 4. **E5's Heavy floor:** "not necessary". The floor of 15 tool calls or 30 estimated minutes saved is dropped for E5 jobs once the card is amended, and so is the OAJ floor in PLAN.md section 1. The two completed cohorts stay at 0/8.
-5. **Pilot to main:** "when everything goes stable and perform well". Not now. A backup push to origin is not decided.
+5. **Pilot to main:** "when everything goes stable and perform well". Not now. Asked separately on 2026-12-03, the owner approved the review's backup push (section 7, item 6): "Yes, push a backup".
 
 Changes: docs/HANDOFF.md ("Start here" only); this file. The November 29 reproduction notes, the pilot record and the November 29 proposal stay below the new text. Above them is a list of the review's four corrections.
 
 Evidence: The figures come from the merged review and crossing-study documents. The repository facts were read on 2026-12-02 at about 17:40 UTC:
-- origin has no `pilot/*` branch;
+- origin had no `pilot/*` branch;
 - main's `src/` is unchanged since `ae3e29e`;
 - #220 to #239 are open. #240 copied all 22 of their entry files, and four of the pull requests change code.
 - One light review checked every claim. It found one major error, an undercount of the copied entries, and six minor ones. All are fixed.
+- On 2026-12-03 at 06:33 UTC both pilot branches were pushed to origin unmerged, at `5feda0e` and `103dabf`. A pattern scan of every object the push would publish, and of its commit messages, found no credentials, endpoint addresses, account names, real local paths, binaries or files over 500 kB. The lines the pilot's docs add beyond their copies on main were read in full and hold no personal data, gold or raw traces. This update was checked against `git ls-remote` and the scan's output, not re-reviewed.
 
 Failures or blockers: None.
 
-Limitations and non-claims: Nothing is implemented. The E5 card, the writer loop, the cloud route and the pilot branch are unchanged. The order of the next steps is the session's proposal.
+Limitations and non-claims: Nothing is implemented. The E5 card, the writer loop and the cloud route are unchanged. The pilot branches went to origin as they stood, unreviewed and unmerged; their code was scanned by pattern, not read, and about 230 untracked pilot files remain on one Mac only. The order of the next steps is the session's proposal.
 
 Paid exposure: None.
 

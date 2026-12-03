@@ -2,15 +2,96 @@
 
 ## Start here
 
-**November 29, 2026 UTC. SOAR v21 missed desktop qualification.** It exported **0/6 fresh decisions** and recovered **0/6 historical failures**. Both purchasing, both staffing and both research tasks stopped while reading the fresh sources. No export reached a grader. The stock E5 cohorts for the weeks beginning November 16 and 23 each finished at **0/8 qualifying jobs**. The six-case engineering trial added zero weekly starts. [Desktop results and score digests](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md) · [Stock E5 decision](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md)
+**December 2, 2026 UTC. No SOAR build qualifies for the MVP yet. The owner has now answered the harness review's five questions, and E5 can resume under those answers once its card is amended.** On November 29, v21 exported 0/6 fresh decisions and recovered 0/6 historical failures. The stock E5 cohorts for the weeks beginning November 16 and 23 each finished at 0/8 qualifying jobs. A harness review and a same-document crossing study then explained why. The pilot's host reader withholds documents before the model's reply can count, and the stock loop delivers unsupported claims. [Harness review](HARNESS_REVIEW_2026-11-29.md) · [Crossing study](experiments/crossing-study-2026-12-01.md) · [Arm C result](experiments/crossing-study-2026-12-01-arm-c-result.md) · [v21 desktop results](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md) · [Stock E5 decision](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md)
 
-### Resume from the measured build
+### Decisions recorded on December 2
 
-This publication brings the pilot handoff and supporting reports to the main branch. The application on main retains its existing implementation. The [supporting studies](pilots/mvp-2026-11-29/experiments/) and [pilot decision records](pilots/mvp-2026-11-29/build-log/) document work on the local branch `pilot/executive-proxy-round-one`. The source measured for v21 is `f6d41bf`, its results commit is `963bf47`, and this handoff was prepared at `3d8f0a2`. To reproduce the study on the original machine, use the pilot worktree and confirm `git merge-base --is-ancestor 963bf47 HEAD` exits 0. Use Node 22.22.2 and pnpm 10.12.4. For operations from main, use its [E5 card](experiments/e5-card-2026-11-17.md).
+The owner answered the questions in the review's section 8 on 2026-12-02 at about 17:40 UTC. The third column is the session's reading of each answer, and the owner can correct it. [Entry](build-log/BL-20261202-1745-owner-decisions-and-handoff-restated.md)
+
+| Question | The owner's words | Reading |
+| --- | --- | --- |
+| What to do with E5, paused since November 29 | "go with grounded proxy users approach" | E5 resumes with proxy participants. They bring community-grounded tasks and give the participant verdict, under the rule the owner set on November 24 ([BL-20261124-1710](pilots/mvp-2026-11-29/build-log/BL-20261124-1710-executive-proxy-round.md)). Counting restarts once main's E5 card is amended to match (next steps, item 1). |
+| Whether to allow a cloud step, which means spending and a new outside destination for public or synthetic material | "yes, cloud is permitted" | A cloud check or cloud writer may run on public or synthetic material only. It stays within the existing limits of USD 8 per task and USD 300 for the program. Before first use, the reviewed mode verifies its prepaid ledger outside test mode (review section 7, item 4). |
+| The writer loop's Heavy settings | "go with your recommendation" | The review's recommendation (B3) is approved. After an output cut-off, the loop retries once with thinking off, and it records reasoning tokens. It stops or escalates when the same code, field and value repeat on an unchanged draft. Heavy's 90-minute clock, 80-call allowance and per-reply cap stay as they are. The earlier "Not approved" is lifted for that one retry only ([BL-20261119-1555](build-log/BL-20261119-1555-owner-fix-writer-bugs-first.md)). |
+| Whether to keep E5's Heavy floor | "not necessary" | The floor of 15 tool calls or 30 estimated minutes saved is dropped for E5 jobs once the card is amended. Section 1 of PLAN.md sets the same floor for OAJ, so it changes too. E5's other qualifying conditions stay, and the two completed cohorts stay at 0/8. |
+| How and when the pilot branch reaches main | "when everything goes stable and perform well" | Not now. The pilot stays on its own branch until it is stable and performs well. Asked separately, the owner approved the review's backup push (section 7, item 6) on December 3: "Yes, push a backup". Both pilot branches are now on origin, not merged. |
+
+### State on main
+
+- **Merged since the November 29 handoff:** the harness review (#241), the crossing study's registration and offline phase (#242), and its arm C result (#243). All three are documents. Main's `src/` has not changed since `ae3e29e` (#219, November 21).
+- **E5 has had no cohort since its pause** at 05:32:49 UTC on November 29. Seven days without an owner verdict triggered the pause, which lifts only under a recorded disposition. The E5 answer above is that disposition.
+- **The pilot branches are backed up on origin, not merged.** On December 3 at 06:33 UTC, after a privacy scan, `pilot/executive-proxy-round-one` (v14 to v21, last commit November 29, tip `5feda0e`) and `pilot/executive-client-vendor` (`103dabf`) were pushed as they stood. A fresh clone can fetch them; the v21 notes below predate the push. About 230 untracked operator, audit and control files are still on one Mac only (review section 2).
+- **Twenty E5 pull requests from November 21 to 23 are still open:** #220 to #239, six of them drafts.
+  - #240 copied all 22 of their build-log entry files into [pilots/mvp-2026-11-29/build-log/](pilots/mvp-2026-11-29/build-log/).
+  - Four of them change code that is not on main: #220 (proxy file scan), #225 (material false claims), #228 (checklist glyph) and #237 (desktop evidence check).
+  - Whether they merge or close is not decided.
+
+### What the review and the crossing study found
+
+- **Two routes fail in opposite ways** (review sections 1 and 3).
+  - **The pilot's calculated route withholds.** What it exported was right: 24 of 27 exports qualified. But it delivered only 27 of 48 fresh tasks, and none of its last 12 starts.
+    - Host code does the reading and holds a veto: 7 of 12 v21 starts could not have been delivered by any reply.
+    - It was tuned on each version's failures. It grew from about 3 regex literals at v14 to about 405 at v21, while fresh results went 4, 5, 3, 4, 3, 4, 1, 0 out of 6.
+  - **The stock agent loop delivers unsupported content.** All 9 judged E5 rejections contained a material false claim.
+    - The proxies' jobs were also too small for the Heavy floor: only 4 of 16 starts reached 15 tool calls.
+    - In the pilot's trials, a cloud review left zero material errors in 4 of the 5 drafts it reviewed, at USD 0.011 to 0.044 per review.
+- **The crossing study** tested v21 at `f6d41bf` on 30 new documents and their 30 swap twins. Their authors never saw SOAR's code.
+  - **Phase 1, no model calls.** The host withheld correct, gold-shaped replies for all 60 documents (Wilson 95% interval 89 to 100%, with the originals as the unit). It found role headings in 2 of the 60 documents, and both were wrong. Rule 1 fired: the next build changes the reader, not the prompt.
+  - **Phase 2, arm C, 540 local calls at zero fees.** Per-field accuracy was 76.5% as shipped (C1), 79.6% with thinking off (C2) and 57.2% with v20's definitions added (C3). Rule 2 fired: fix the decoding settings or the reply interface first.
+    - The rest is post hoc, not pre-registered. Most of C3's loss is replies cut off at the 8,192-token cap while the model was still thinking.
+    - All 18 invalid replies were on tab tables, where a raw tab broke the JSON.
+    - The host, run offline on every reply, accepted none of the 540.
+  - **Limits.** The writing is synthetic and never labels sides with letters, and there is one model and three samples. So it is not an estimate for real requests. The 95% interval for the C1 − C3 gap starts at 9.6 points.
+- **On a mature harness such as Pi as the core (`Proposed`):** not now. Keep the in-house loop, and reopen the question on the triggers in review section 10.
+
+### Corrections to the November 29 text below
+
+These come from section 6 of the review.
+- **The v21 failure split.** "Four host, one model, one output limit" reflects the order of the checks, not their cause. All six fresh v21 documents fail the host's document-only checks, so no reply could have delivered them.
+- **p18** is at least partly host strictness. The host rejects any label that is not string-equal to its own parsed name.
+- **The excerpt-offer experiment keeps the host as the reader,** and its excerpts need the layout recognition that failed. Arm A measured that recognition: role headings in 2 of 60 documents, both wrong, and none of the 96 whitespace-table value rows split into cells.
+- **The 8,192-token cap with thinking on, on calculated calls,** has no recorded owner decision. Arm C found 19 of the 180 shipped replies cut off at it.
+
+### Next steps (`Proposed`)
+
+The session proposes this order. Steps marked as needing a go need the owner's.
+1. **Amend main's E5 card** ([e5-card-2026-11-17.md](experiments/e5-card-2026-11-17.md)) for the December 2 answers.
+   - It covers grounded proxy users, the dropped Heavy floor with PLAN.md's OAJ floor, and how the seven-day owner-verdict clock applies from now on.
+   - Main's card lacks the amendments in the [pilot copy](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md) and in the open E5 pull requests that edit it. The amendment carries them over or replaces them.
+   - A card change needs the owner's go to merge.
+2. **Build the approved writer-loop settings** (B3) in code pull requests, one lever per trial (review section 7, item 3).
+   - First the thinking-off retry with reasoning-token logging, then the repeat stop.
+   - Try each on the local model before it ships, under PLAN.md's trial-first rule.
+   - Each trial needs an idle endpoint and a go.
+3. **Follow the review's path to the MVP** (section 7, item 4), which the December 2 answers open.
+   - Add a cloud check that binds each consequential sentence to a quoted source before export. Consequential means numbers, dates, commitments, authority and actions.
+   - It needs a card.
+   - Then pin the build and agree a prospective cohort before the first counted job.
+4. **Add no patterns to the pilot's calculated route,** which stays on its branch (review section 7, item 1). Rule 1 says the next build changes the reader. The crossing study proposes three steps, in this order:
+   1. Redesign the reader and test it offline on the study's panel, with no model calls, after the fixes listed in its section 10. Phase 1 used that panel for diagnosis, so it now serves as a regression panel, not a held-out one.
+   2. Decide how a quote crosses a tab, and whether a fact in a table may be cited by cell.
+   3. Measure the output budget. This is new endpoint use and needs a go.
+
+Comparisons follow the review's method (section 7, item 5):
+- a held-out panel of 25 to 30 documents or more, never used for diagnosis;
+- paired comparisons on the same documents, with repeats;
+- coverage, delivered precision and false admissions reported separately.
+
+The crossing study's sealed panel, gold and raw replies are outside git, in an ignored `.soar/experiments/crossing-study-20261201/` folder in the study's worktree. They are not yet in the canonical checkout ([result section 9](experiments/crossing-study-2026-12-01-arm-c-result.md)).
+
+### Weekly MVP and E5
+
+E5 still needs at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. Once the card is amended, the December 2 answers change two things. Participants are grounded proxy users, and the Heavy floor is dropped. Preserve the two completed cohorts, which stay at 0/8. Weekly admission for v21 stays on hold. [E5 card, Amendment 1](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
+
+When E5 resumes, the card's privacy, sampling, daily doctor and idle-host checks apply to every dispatch. Metered proxy work uses prepaid credits at USD 0.04 each under the existing USD 8 task and USD 300 program limits and its specific permissions. [Stock decision and calendar](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md)
+
+### Resume from the measured build (v21)
+
+The November 29 publication (#240) brought the pilot handoff and supporting reports to the main branch. The application on main retains its existing implementation. The [supporting studies](pilots/mvp-2026-11-29/experiments/) and [pilot decision records](pilots/mvp-2026-11-29/build-log/) document work on the local branch `pilot/executive-proxy-round-one`. The source measured for v21 is `f6d41bf`, its results commit is `963bf47`, and this handoff was prepared at `3d8f0a2`. To reproduce the study on the original machine, use the pilot worktree and confirm `git merge-base --is-ancestor 963bf47 HEAD` exits 0. Use Node 22.22.2 and pnpm 10.12.4. For operations from main, use its [E5 card](experiments/e5-card-2026-11-17.md).
 
 The v21 report links the registered procedure and lists the expected SHA-256 digests. The ignored study directory in the canonical checkout is `.soar/experiments/grounded-desktop-spans-20261129/`. Compare its `runtime.json`, `fresh-score.json` and `replay-score.json` to the published digests when resuming. Its `repository-check.log` records 4,725 passing tests and 89 skipped. All six rebuilt desktop assets matched registration. The twelve synthetic starts used 15 local model calls, plus one local doctor check, with zero provider fees. Keep sealed criteria, raw runs and grades in the ignored evidence area. [Procedure](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans.md) · [Verification entry](pilots/mvp-2026-11-29/build-log/BL-20261129-0038-source-span-desktop-result.md)
 
-### What the work established
+### What the pilot established, November 21 to 29
 
 The desktop review route acquired version 2 receipts with the transport waiver. Its redundant receipt draft closed after verification, and the desktop review view and E5 proxy amendment merged. The pilot work below continued on the local branch. [Receipt contract](build-log/BL-20261121-0640-desktop-review-record-and-route.md) · [Receipt draft #211](https://github.com/Lotus2077/SOAR/pull/211) · [E5 amendment #214](https://github.com/Lotus2077/SOAR/pull/214) · [Desktop review #216](https://github.com/Lotus2077/SOAR/pull/216)
 
@@ -30,7 +111,9 @@ Each desktop version below received six **different fresh tasks**. The figures a
 | [v17 · 4/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-roles-results-2026-11-28.md) · [v18 · 3/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-branch-rules-results-2026-11-28.md) · [v19 · 4/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-passages-results-2026-11-28.md) | Binding units, advance/hold conditions and then exact policy passages recovered known failures. Both fresh research tasks withheld in every batch. The [harness audit](pilots/mvp-2026-11-29/experiments/decision-harness-audit-2026-11-28.md) also demonstrated cases where a wrong role or quantity could pass verification. |
 | [v20 · 1/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-attribution-results-2026-11-28.md) · [v21 · 0/6](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md) | V20 added attribution checks and one targeted passage retry. Both readers accepted one staffing export. V21 bound names, values, units and research rules to exact source spans and narrowed the retry to one sentence ID. All twelve native starts withheld. Two historical tasks reached exact arithmetic and stopped at final selection. |
 
-### Next engineering experiment (proposed)
+### The November 29 proposal
+
+Written before the review and the crossing study, and never approved. Read it with the corrections above.
 
 Four fresh v21 tasks first failed because the host could not recognize a source role, one because the model cited the wrong demand passage, and one because the model exhausted its output limit before returning a mapping. On previously seen controls, revisions let five of six valid submissions and one valid retry pass. On a second author's unopened documents, **zero of three valid submissions passed**. With every valid submission withheld, the seven paired swapped-fact controls earned no rejection credit. An independent calculation reproduced all numeric reference fields across the twelve native cases. [Control banks, native first attempts and arithmetic audit](pilots/mvp-2026-11-29/experiments/grounded-desktop-source-spans-results-2026-11-29.md)
 
@@ -38,12 +121,6 @@ Four fresh v21 tasks first failed because the host could not recognize a source 
 2. Compare v21's open-ended citations with a route that offers the model excerpts from the actual rows, columns or paragraphs **on the same documents**. Preserve each candidate's original offsets, entity and unit. Let the model flag a missing candidate. Start with the source-span resolver (`src/main/general-tasks/decision-source-spans.ts` in the pilot checkout), research sentence selector (`src/main/general-tasks/research-sentence-rules.ts` in the pilot checkout) and decision verifier (`src/main/general-tasks/span-decision.ts` in the pilot checkout).
 3. Score each stage separately. Was the correct evidence offered? Did the model select it? Did the host accept the supported name, value, unit and rule and reject a matched swap? Did the exported answer give the action the source required? Keep exposed replays separate from first-use controls. Preserve each assigned first attempt, including a hold.
 4. Use the existing desktop gate for any subsequent pilot qualification. Freeze the build and both graders' criteria before six new normal desktop tasks, two per workflow. All six must deliver, map and calculate correctly, and receive both acceptances. A component pass or corrected replay earns no fresh or weekly credit. [Desktop qualification procedure](pilots/mvp-2026-11-29/experiments/grounded-desktop-qualification.md)
-
-### Weekly MVP and owner check
-
-Weekly admission remains on hold for v21. E5 requires at least six qualifying jobs across at least three families in each of two consecutive UTC weeks, using each week's first eight starts. For proxy jobs the Heavy threshold is 15 tool calls or an estimated 30 minutes saved. A sampled job rejected by the blind grader earns zero weekly credit. Use the product brief's ranking, led by business owners and executives. The sourcing proxy gives the participant verdict under the owner's adopted amendment. Attribute the independent blind grade, any actual use and any SOAR-owner verdict separately. [E5 card, Amendment 1](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md#amendment-1-2026-11-21) · [Ranked intake](pilots/mvp-2026-11-29/build-log/BL-20261122-0533-e5-ranked-proxy-intake.md)
-
-The next owner-verdict check falls on **November 29 at 05:32:49 UTC**. Reconcile actual owner starts, verdicts and declared absence. Seven elapsed days without an owner verdict trigger an E5 pause and owner discussion. Declared unavailability suspends that clock. November 30 at 00:00 UTC is the earliest possible new weekly cohort, subject to the check and admission gates. December 5 UTC is the earliest formal O5 close. Preserve the two completed cohorts. For any eligible dispatch, apply the card's privacy, sampling, daily doctor and idle-host checks. Metered proxy work uses prepaid credits at USD 0.04 each under the existing USD 8 task and USD 300 program limits and its specific permissions. [Stock decision and calendar](pilots/mvp-2026-11-29/build-log/BL-20261124-1640-e5-stock-decision.md) · [E5 operating rules](pilots/mvp-2026-11-29/experiments/e5-card-2026-11-17.md)
 
 ## Earlier project decisions and execution history
 

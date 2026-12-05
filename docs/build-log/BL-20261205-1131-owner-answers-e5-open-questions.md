@@ -12,7 +12,7 @@ Decisions: Each gives the owner's words, then the session's reading, which the o
 
 Changes: docs/HANDOFF.md ("Start here" only): the headline, a table of these decisions, the E5 row's last clause, "State on main", next steps 1 to 3 and the weekly paragraph; this file. The E5 card is unchanged: the further amendment in decision 3 is to carry these answers into it.
 
-Evidence: The owner's words above, which repeat word for word the example reply the session offered with its recommendations. The pull request's description restates the options and recommendations they answer. #246 merged on 2026-12-05 at 11:29 UTC as `7b5063c`, after both checks passed. One light review found one major issue (a claim that both completed weeks ran on all of this tooling, where Amendment 2 says much of it), four minor ones and four nits. All are applied.
+Evidence: The owner's words above, which repeat word for word the example reply the session offered with its recommendations. The pull request's description restates the options and recommendations they answer. #246 merged on 2026-12-05 at 11:29 UTC as `7b5063c`, after both checks passed. One light review found one major issue (a claim that both completed weeks ran on all of this tooling, where Amendment 2 says much of it), four minor ones and four nits. All are applied, and the reviewer confirmed the fixes with no new findings.
 
 Failures or blockers: None.
 

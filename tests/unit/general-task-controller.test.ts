@@ -329,7 +329,7 @@ describe("desktop general-task host controller", () => {
       "Retrying the cut request once with thinking off.", "Local-model response received.", "The reply was cut at the output limit; the host asked for smaller writes."]);
   });
 
-  it("summarises a thinking-off retry whose reply the host refused, and the length nudge the cut gets instead", async () => {
+  it("summarises a failed thinking-off retry, and the length nudge the cut gets instead", async () => {
     const f = fixture();
     f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {
       f.executions.push(args);
@@ -349,7 +349,7 @@ describe("desktop general-task host controller", () => {
     } });
     const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
     const summaries = f.controller.get(task.id).events.filter(event => ["model_request_failed", "length_retry_failed", "nudge"].includes(event.type)).map(event => event.summary);
-    expect(summaries).toEqual(["Task state updated.", "The host refused the thinking-off retry's reply, so the cut gets the length nudge instead.",
+    expect(summaries).toEqual(["Task state updated.", "The thinking-off retry failed, so the cut gets the length nudge instead.",
       "The reply was cut at the output limit; the host asked for smaller writes."]);
   });
 

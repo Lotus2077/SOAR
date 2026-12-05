@@ -209,6 +209,17 @@ const responseSchema = z.object({
   usage: z.object({ prompt_tokens: nonnegativeInt, completion_tokens: nonnegativeInt,
     total_tokens: nonnegativeInt.optional(), prompt_tokens_details: z.object({ cached_tokens: nonnegativeInt.optional() }).optional() }),
 });
+/**
+ * The reasoning tokens a chat-completions reply reports inside `completion_tokens` (`usage.completion_tokens_details.reasoning_tokens`),
+ * read from the reply `responseSchema` accepted, when the count is usable: a non-negative integer no larger than the completion tokens.
+ * Otherwise nothing is recorded and the reply decodes as before; the count never settles a fee.
+ */
+function chatReasoningTokens(reply: unknown, completionTokens: number): number | undefined {
+  const usage = (reply as { usage?: unknown }).usage;
+  const details = typeof usage === "object" && usage !== null ? (usage as { completion_tokens_details?: unknown }).completion_tokens_details : undefined;
+  const value = typeof details === "object" && details !== null ? (details as { reasoning_tokens?: unknown }).reasoning_tokens : undefined;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value <= completionTokens ? value : undefined;
+}
 
 const responsesSchema = z.object({
   model: z.string().optional(),
@@ -265,9 +276,10 @@ function decodeReply(api: PrivateModelConfig["api"], bytes: Uint8Array, configur
   const json: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (api !== "openai_responses") {
     const decoded = responseSchema.parse(json), choice = decoded.choices[0]!;
+    const thinking = chatReasoningTokens(json, decoded.usage.completion_tokens);
     return { model: decoded.model, serviceTier: decoded.service_tier, content: choice.message.content ?? "", toolCalls: choice.message.tool_calls ?? [], finishReason: choice.finish_reason,
       promptTokens: decoded.usage.prompt_tokens, completionTokens: decoded.usage.completion_tokens, cachedTokens: decoded.usage.prompt_tokens_details?.cached_tokens ?? 0, cacheWriteTokens: 0,
-      cacheWriteReported: false };
+      ...(thinking !== undefined ? { thinkingTokens: thinking } : {}), cacheWriteReported: false };
   }
   const decoded = responsesSchema.parse(json);
   let refused = false;

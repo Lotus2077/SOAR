@@ -24,8 +24,10 @@ export interface ProviderUsage {
   /** Hidden reasoning tokens reported by the provider. */
   reasoningTokens?: number;
   /**
-   * The part of `outputTokens` the provider reported as thinking (the Anthropic shape only). Unlike `reasoningTokens`,
-   * these stay inside `outputTokens`, so output totals compare with providers that bill reasoning as output.
+   * The part of `outputTokens` the provider reported as thinking, in the private agent's model: the Anthropic shape, and the
+   * chat-completions shape (`completion_tokens_details.reasoning_tokens`, as the owned local server reports it); the Responses
+   * shape records none. Unlike `reasoningTokens`, these stay inside `outputTokens`, so output totals compare with providers
+   * that bill reasoning as output.
    */
   thinkingTokens?: number;
 }

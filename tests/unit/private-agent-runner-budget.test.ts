@@ -9,7 +9,8 @@ import { BROKER_MAX_BODY_BYTES, PrivateAgentBroker, BrokerError, RETRY_WAIT_CANC
 import { PrivateCheckpointStore } from "../../src/main/private-agent/checkpoints";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
 import { PrivateAgentModel, type GeneralMessage, type PrivateModelConfig } from "../../src/main/private-agent/model";
-import { GeneralAgentRunner, captureNotice, capturePinnedPaths, claimsCheckNotice, lengthCut, lengthFeedback, type GeneralJobContract, type GeneralJobOptions } from "../../src/main/private-agent/runner";
+import { GeneralAgentRunner, LENGTH_RETRY_POLICY, captureNotice, capturePinnedPaths, claimsCheckNotice, lengthCut, lengthFeedback, promptProtocol, type GeneralJobContract, type GeneralJobOptions } from "../../src/main/private-agent/runner";
+import { COORDINATOR_PROFILES, GENERAL_TASK_BUDGETS } from "../../src/main/private-agent/profiles";
 import { DockerSandbox, PRIVATE_SANDBOX_LIMITS, SandboxError, WORKSPACE_LISTING_MAX_ENTRIES, WORKSPACE_LISTING_MAX_OMITTED_PATHS, type SandboxErrorCode, type WorkspaceListing } from "../../src/main/private-agent/sandbox";
 import { PrivateAgentStore } from "../../src/main/private-agent/store";
 import { LocalTokenAdmissionError, LOCAL_TOKEN_ADMISSION_STOP } from "../../src/main/private-agent/flash-next-admission";
@@ -32,7 +33,9 @@ const write: Action = { name: "execute", arguments: '{"command":"write result"}'
 const finish: Action = { name: "finish", arguments: '{"summary":"Artifacts are ready for host checks."}' };
 
 function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "maxModelCalls" | "maxToolCalls" | "maxElapsedMs">> & { maxRequests?: number; checkExitCode?: number; toolStdout?: string; toolStderr?: string; claimsLedger?: boolean; phase?: SessionPhase; priced?: boolean;
-  claimsReply?: (run: "live" | "verify") => { exitCode: number; stdout: string } | undefined; firstLedgerCheck?: boolean } = {}) {
+  claimsReply?: (run: "live" | "verify") => { exitCode: number; stdout: string } | undefined; firstLedgerCheck?: boolean;
+  /** The model's configured thinking, output cap and shape; the default is thinking off at 4,096 tokens on the owned vLLM shape. */
+  modelConfig?: Partial<Pick<PrivateModelConfig, "thinking" | "maxOutputTokens" | "api" | "sampling">> } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "soar-runner-budget-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "state.sqlite"), db = new Database(dbPath); cleanup.push(() => db.close());
@@ -50,7 +53,7 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
     accountId: "fixture", credentialVersion: 0, privateDataAdmitted: true, loopbackFixture: true, maxResponseBytes: 65536, timeoutMs: 1000 }],
   { scan: async () => { throw new Error("No scanner or transport is allowed in this unit fixture."); } });
   const model = new PrivateAgentModel(broker, { destinationId: "model", model: "synthetic", maxOutputTokens: 4096,
-    inputUsdPerMillion: limits.priced ? 2 : 0, outputUsdPerMillion: limits.priced ? 10 : 0, thinking: "disabled" }, jobId, contextId);
+    inputUsdPerMillion: limits.priced ? 2 : 0, outputUsdPerMillion: limits.priced ? 10 : 0, thinking: "disabled", ...limits.modelConfig }, jobId, contextId);
   const options: GeneralJobOptions = { jobId, contextId, store, broker, model, files, contract,
     ...(limits.phase?.initialEvidence ? { initialEvidence: limits.phase.initialEvidence } : {}),
     ...(limits.firstLedgerCheck ? { claimsCheckOnFirstLedger: true } : {}),
@@ -113,10 +116,10 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
     },
     async close() { usable = false; clock += 5; beforeClose(); } } as unknown as DockerSandbox;
   });
-  const requests: GeneralMessage[][] = [];
+  const requests: GeneralMessage[][] = [], overrides: unknown[] = [];
   let afterResponse: (count: number) => void = () => {};
-  const complete = vi.spyOn(model, "complete").mockImplementation(async messages => {
-    requests.push(structuredClone(messages)); clock += 100;
+  const complete = vi.spyOn(model, "complete").mockImplementation(async (messages, _tools, _signal, options) => {
+    requests.push(structuredClone(messages)); overrides.push(options); clock += 100;
     const index = requests.length - 1, action = actions[index];
     if (!action) throw new Error("Unexpected model invocation.");
     // Real accounting primitives, isolated fixture database; no HTTP request.
@@ -130,7 +133,7 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
       finishReason: action.reply === "length" || action.reply === "cut" ? "length" : "tool_calls", costUsd: 0, durationMs: 100,
       ...(action.outputTokens === undefined ? {} : { usage: { inputTokens: 100, outputTokens: action.outputTokens, totalTokens: 100 + action.outputTokens } }) };
   });
-  return { options, dbPath, requests, complete, create, commands, advance: (ms: number) => { clock += ms; },
+  return { options, dbPath, requests, overrides, complete, create, commands, advance: (ms: number) => { clock += ms; },
     mutateWorkspace: (path: string, bytes: Buffer) => { currentContents.set(path, Buffer.from(bytes)); },
     beforeListFiles: (callback: () => void) => { beforeListFiles = callback; },
     /** Runs inside every container close, after the container became unusable; a throw there is the close failing. */
@@ -1135,6 +1138,200 @@ describe("general runner tolerant loop", () => {
     expect(text.endsWith("last line\n")).toBe(true);
   });
 
+});
+
+/** A run's events of one type, in order. */
+function eventsOf(f: ReturnType<typeof fixture>, type: string) {
+  return f.options.store.events(f.options.jobId).filter(event => event.type === type);
+}
+/** The thinking a call's overrides narrowed it to, or undefined for the configured thinking. */
+const thinkingOf = (options: unknown) => (options as { thinking?: string } | undefined)?.thinking;
+
+/**
+ * Real model and decoder over a mocked broker transport: each step answers one call with the owned server's chat-completions bytes, cut
+ * at the output limit while reasoning (no text, no tool call) or carrying its action, with `completion_tokens_details.reasoning_tokens`.
+ * Returns the parsed request bodies in call order.
+ */
+function wireReplies(f: ReturnType<typeof fixture>, steps: { action: Action; cut?: true; completionTokens: number; reasoningTokens: number }[]) {
+  f.complete.mockRestore();
+  const bodies: Record<string, unknown>[] = [];
+  vi.spyOn(f.options.broker, "request").mockImplementation(async (input, settle) => {
+    if (typeof input.body !== "string") throw new Error("Fixture requires a serialized model body");
+    bodies.push(JSON.parse(input.body) as Record<string, unknown>); const step = steps[bodies.length - 1];
+    if (!step) throw new Error("Unexpected model invocation");
+    const message = step.cut ? { content: "" } : { content: "", tool_calls: [{ id: `wire_${bodies.length}`, type: "function", function: { name: step.action.name, arguments: step.action.arguments } }] };
+    const bytes = Buffer.from(JSON.stringify({ model: "synthetic", choices: [{ message, finish_reason: step.cut ? "length" : "tool_calls" }],
+      usage: { prompt_tokens: 100, completion_tokens: step.completionTokens, completion_tokens_details: { reasoning_tokens: step.reasoningTokens } } }));
+    const { text: _text, ...preview } = f.options.broker.preview(input);
+    const row = f.options.store.commit({ ...preview, reservedFeeMicrousd: 0, scan: { status: "not_required_inside_boundary" } }, () => {});
+    const cost = settle!(bytes); f.options.store.settle(row.id, cost, digest(bytes));
+    return { bytes, receipt: f.options.store.dispatch(row.id) };
+  });
+  return bodies;
+}
+
+describe("general runner thinking-off retry after a cut (the harness review's B3, first lever)", () => {
+  // The Heavy profile the desktop's general tasks run on: thinking on, 16,384 tokens per reply, the vendor's sampling.
+  const heavy = { thinking: COORDINATOR_PROFILES.heavy.thinking, maxOutputTokens: COORDINATOR_PROFILES.heavy.maxOutputTokens, sampling: COORDINATOR_PROFILES.heavy.sampling! };
+  const cut: Action = { ...write, reply: "cut", outputTokens: 16_384 };
+  const lines = (count: number): Action[] => Array.from({ length: count }, (_, i) => ({ name: "append_file", arguments: JSON.stringify({ path: "output.txt", content: `line ${i}\n` }) }));
+
+  it("answers a cut reply with exactly one retry with thinking off, which repeats the cut call without the cut reply", async () => {
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 3 });
+    // Only the retry narrows thinking; no call narrows the per-reply cap.
+    expect(f.overrides).toEqual([{ trailingTurnMessage: true }, { trailingTurnMessage: true, thinking: "disabled" }, { trailingTurnMessage: true }]);
+    expect(eventsOf(f, "nudge")).toEqual([]);
+    const started = eventsOf(f, "model_started"), finished = eventsOf(f, "model_finished");
+    expect(started.map(event => [event.thinking, event.retryOf])).toEqual([[undefined, undefined], ["disabled", finished[0]!.operationId], [undefined, undefined]]);
+    expect(finished.map(event => event.lengthRetry)).toEqual(["thinking_off", undefined, undefined]);
+    expect(finished[0]).toMatchObject({ finishReason: "length", nudged: "length", unexecutedToolCalls: [] });
+    // The retry repeats the cut call's messages; only the trailing turn message (guidance and budget) is recomputed.
+    expect(f.requests[1]!.slice(0, -1)).toEqual(f.requests[0]!.slice(0, -1));
+    expect([0, 1, 2].map(index => budget(f.requests[index]!).remainingModelCalls)).toEqual([6, 5, 4]);
+    // The cut reply never enters the conversation, and the retry's action runs once.
+    expect(f.requests.flat().some(message => message.role === "assistant" && message.content === "[reply not executed]")).toBe(false);
+    expect(f.commands.filter(command => command === "write result")).toHaveLength(1);
+  });
+
+  it("gives every later cut its own single retry once a reply was not cut", async () => {
+    const f = fixture([cut, write, cut, ...lines(1), finish], { maxModelCalls: 8, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 5 });
+    expect(f.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined, "disabled", undefined]);
+    expect(eventsOf(f, "nudge")).toEqual([]);
+  });
+
+  it("follows the existing path when the retry is cut too: a length nudge, thinking back on, and the third cut in a row still stops the run", async () => {
+    const f = fixture([cut, cut, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 4 });
+    expect(f.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined, undefined]);
+    const finished = eventsOf(f, "model_finished");
+    expect(finished.map(event => event.lengthRetry)).toEqual(["thinking_off", undefined, undefined, undefined]);
+    expect(eventsOf(f, "nudge")).toEqual([expect.objectContaining({ kind: "length", operationId: finished[1]!.operationId, message: lengthFeedback(16_384, "reasoning") })]);
+    // The retry's cut enters the conversation with its feedback, as any nudged cut does; the first cut does not.
+    expect(f.requests[2]!.filter(message => message.role === "assistant")).toEqual([{ role: "assistant", content: "[reply not executed]" }]);
+    expect(f.requests[2]!.at(-2)).toEqual({ role: "user", content: lengthFeedback(16_384, "reasoning") });
+    const g = fixture([cut, cut, cut, write], { maxModelCalls: 6, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "model_output_incomplete", modelCalls: 3 });
+    expect(g.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined]);
+    expect(eventsOf(g, "model_finished").map(event => event.lengthRetry)).toEqual(["thinking_off", undefined, undefined]);
+    expect(eventsOf(g, "nudge").map(event => event.kind)).toEqual(["length"]);
+    expect(g.commands).toEqual([]);
+  });
+
+  it("sends no retry for a reply that is not cut, nor for a model whose thinking is off, that is priced or that has the Anthropic shape", async () => {
+    const f = fixture([{ ...write, reply: "text" }, { ...write, reply: "multi" }, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 4 });
+    expect(f.overrides).toEqual(Array.from({ length: 4 }, () => ({ trailingTurnMessage: true })));
+    expect(eventsOf(f, "nudge").map(event => event.kind)).toEqual(["no_action", "no_action"]);
+    expect(eventsOf(f, "model_finished").some(event => event.lengthRetry !== undefined)).toBe(false);
+    // Each nudged reply stays in the conversation with its nudge, as before.
+    expect(f.requests[2]!.filter(message => message.role === "assistant").map(message => message.content)).toEqual(["I will write the result now.", "[reply not executed]"]);
+    const cases: { name: string; limits: Parameters<typeof fixture>[1] }[] = [
+      { name: "thinking off", limits: { modelConfig: { thinking: "disabled", maxOutputTokens: 16_384 } } },
+      { name: "priced", limits: { priced: true, modelConfig: heavy } },
+      { name: "Anthropic shape", limits: { modelConfig: { thinking: "medium", maxOutputTokens: 16_384, api: "anthropic_messages" } } },
+    ];
+    for (const item of cases) {
+      const g = fixture([cut, write, finish], { maxModelCalls: 6, ...item.limits });
+      expect(await new GeneralAgentRunner(g.options).run(), item.name).toMatchObject({ status: "completed", modelCalls: 3 });
+      expect(g.overrides, item.name).toEqual(Array.from({ length: 3 }, () => ({ trailingTurnMessage: true })));
+      expect(eventsOf(g, "nudge"), item.name).toEqual([expect.objectContaining({ kind: "length" })]);
+      expect(eventsOf(g, "model_finished").some(event => event.lengthRetry !== undefined), item.name).toBe(false);
+    }
+  });
+
+  it("spends one call of Heavy's 80-call allowance: a cut at call 79 is retried as call 80, and a cut at call 80 takes the existing path", async () => {
+    const { modelCalls, toolCalls, elapsedMs, sessionRequests } = GENERAL_TASK_BUDGETS.heavy;
+    const limits = { maxModelCalls: modelCalls, maxToolCalls: toolCalls, maxElapsedMs: elapsedMs, maxRequests: sessionRequests, modelConfig: heavy };
+    expect(modelCalls).toBe(80);
+    const f = fixture([...lines(78), cut, ...lines(1)], limits);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 80 });
+    expect(f.overrides.map(thinkingOf).filter(Boolean)).toEqual(["disabled"]);
+    expect(thinkingOf(f.overrides[79])).toBe("disabled");
+    expect([78, 79].map(index => budget(f.requests[index]!).remainingModelCalls)).toEqual([2, 1]);
+    const g = fixture([...lines(79), cut], limits);
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 80 });
+    expect(g.complete).toHaveBeenCalledTimes(80);
+    expect(g.overrides.some(thinkingOf)).toBe(false);
+    expect(eventsOf(g, "nudge")).toEqual([expect.objectContaining({ kind: "length" })]);
+    expect(eventsOf(g, "model_finished").some(event => event.lengthRetry !== undefined)).toBe(false);
+  });
+
+  it("takes the existing path when the cut call spent the shared request allowance", async () => {
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxRequests: 1, modelConfig: heavy });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 1 });
+    expect(eventsOf(f, "nudge")).toEqual([expect.objectContaining({ kind: "length" })]);
+    expect(eventsOf(f, "model_finished")[0]).not.toHaveProperty("lengthRetry");
+  });
+
+  it("runs the retry on the same 90-minute clock: its budget shows the time the cut call took, and a deadline during the cut leaves no retry", async () => {
+    const { elapsedMs } = GENERAL_TASK_BUDGETS.heavy;
+    expect(elapsedMs).toBe(5_400_000);
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, modelConfig: heavy });
+    f.afterResponse(count => { if (count === 1) f.advance(600_000); });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 3 });
+    const [first, retry, third] = [0, 1, 2].map(index => budget(f.requests[index]!).remainingActiveMs as number);
+    // The cut call's 100 ms in the fixture, and the ten minutes it took in this test.
+    expect(first! - retry!).toBe(600_100);
+    expect(third!).toBeLessThan(retry!);
+    const g = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, modelConfig: heavy });
+    g.afterResponse(count => { if (count === 1) g.advance(elapsedMs); });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "cancelled_or_deadline", modelCalls: 1 });
+    expect(g.complete).toHaveBeenCalledTimes(1);
+    expect(eventsOf(g, "model_finished")[0]).not.toHaveProperty("lengthRetry");
+    expect(eventsOf(g, "model_action_not_started")).toEqual([expect.objectContaining({ reason: "cancelled_or_deadline" })]);
+  });
+
+  it("leaves the retry pending across a pause and SQLite reopening, so a resumed run ends where a continuous run would", async () => {
+    for (const script of [[cut, write, finish], [cut, cut, cut, write]]) {
+      const continuous = fixture(script, { maxModelCalls: 8, modelConfig: heavy });
+      const expected = await new GeneralAgentRunner(continuous.options).run();
+      for (const pauseAt of [1, 2]) {
+        const name = `${script.length} steps, paused after call ${pauseAt}`;
+        const f = fixture(script, { maxModelCalls: 8, modelConfig: heavy });
+        const first = new GeneralAgentRunner(f.options);
+        f.afterResponse(count => { if (count === pauseAt) first.pause(); });
+        expect(await first.run(), name).toMatchObject({ status: "paused" });
+        const reopened = new Database(f.dbPath); cleanup.push(() => reopened.close());
+        const resumed = await new GeneralAgentRunner({ ...f.options, store: new PrivateAgentStore(reopened) }).run();
+        expect(resumed, name).toMatchObject({ status: expected.status, reason: expected.reason, modelCalls: expected.modelCalls });
+        expect(f.overrides.map(thinkingOf), name).toEqual(continuous.overrides.map(thinkingOf));
+        // A resumed retry repeats the cut call's conversation exactly as the continuous run's retry did.
+        expect(f.requests[1]!.slice(0, -1), name).toEqual(continuous.requests[1]!.slice(0, -1));
+      }
+    }
+  });
+
+  it("sends the retry as Heavy's thinking-off body at the same per-reply cap, and records every call's reasoning tokens", async () => {
+    const f = fixture([], { maxModelCalls: 6, modelConfig: heavy });
+    const bodies = wireReplies(f, [{ action: write, cut: true, completionTokens: 16_384, reasoningTokens: 16_384 },
+      { action: write, completionTokens: 40, reasoningTokens: 0 }, { action: finish, completionTokens: 900, reasoningTokens: 850 }]);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 3 });
+    const [first, retry, third] = bodies;
+    expect(first).toMatchObject({ max_tokens: 16_384, reasoning_effort: "medium", temperature: 1, top_p: 0.95, top_k: 20 });
+    expect(third).toMatchObject({ max_tokens: 16_384, reasoning_effort: "medium", temperature: 1, top_p: 0.95, top_k: 20 });
+    // The owned server's thinking-off body, as the standard profile sends it: no effort and no sampling fields, so the server's defaults.
+    expect(retry).toMatchObject({ max_tokens: 16_384, chat_template_kwargs: { enable_thinking: false } });
+    for (const key of ["reasoning_effort", "temperature", "top_p", "top_k"]) expect(retry).not.toHaveProperty(key);
+    expect(first).not.toHaveProperty("chat_template_kwargs");
+    // Everything else is the cut call's body but the trailing turn message (guidance and budget).
+    const rest = ({ messages, reasoning_effort: _effort, temperature: _t, top_p: _p, top_k: _k, chat_template_kwargs: _kwargs, ...other }: Record<string, unknown>) =>
+      ({ ...other, messages: (messages as unknown[]).slice(0, -1) });
+    expect(rest(retry!)).toEqual(rest(first!));
+    expect(eventsOf(f, "model_finished").map(event => event.usage)).toEqual([
+      { inputTokens: 100, outputTokens: 16_384, totalTokens: 16_484, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 16_384 },
+      { inputTokens: 100, outputTokens: 40, totalTokens: 140, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 0 },
+      { inputTokens: 100, outputTokens: 900, totalTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 850 }]);
+  });
+
+  // Binding moves the protocol's identity (re-pinned in the identity golden and prompt layout tests), which a recorded run is checked against on resume.
+  it("binds the retry policy into the prompt protocol on both layouts", () => {
+    const f = fixture([], { modelConfig: heavy });
+    expect(LENGTH_RETRY_POLICY).toEqual({ version: 1, retries: 1, thinking: "disabled", models: "thinking_on_zero_risk" });
+    expect(Object.isFrozen(LENGTH_RETRY_POLICY)).toBe(true);
+    for (const layout of [1, 2] as const) expect((promptProtocol(f.options, layout).protocol as { nudges: { lengthRetry: unknown } }).nudges.lengthRetry).toEqual(LENGTH_RETRY_POLICY);
+  });
 });
 
 describe("general runner recoverable dispatch (PR-C)", () => {

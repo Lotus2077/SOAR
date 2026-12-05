@@ -35,7 +35,9 @@ const finish: Action = { name: "finish", arguments: '{"summary":"Artifacts are r
 function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "maxModelCalls" | "maxToolCalls" | "maxElapsedMs">> & { maxRequests?: number; checkExitCode?: number; toolStdout?: string; toolStderr?: string; claimsLedger?: boolean; phase?: SessionPhase; priced?: boolean;
   claimsReply?: (run: "live" | "verify") => { exitCode: number; stdout: string } | undefined; firstLedgerCheck?: boolean;
   /** The model's configured thinking, output cap and shape; the default is thinking off at 4,096 tokens on the owned vLLM shape. */
-  modelConfig?: Partial<Pick<PrivateModelConfig, "thinking" | "maxOutputTokens" | "api" | "sampling">> } = {}) {
+  modelConfig?: Partial<Pick<PrivateModelConfig, "thinking" | "maxOutputTokens" | "api" | "sampling">>;
+  /** The writer's phase, as the session sets it: a cut may get the thinking-off retry. */
+  lengthRetry?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "soar-runner-budget-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "state.sqlite"), db = new Database(dbPath); cleanup.push(() => db.close());
@@ -57,6 +59,7 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
   const options: GeneralJobOptions = { jobId, contextId, store, broker, model, files, contract,
     ...(limits.phase?.initialEvidence ? { initialEvidence: limits.phase.initialEvidence } : {}),
     ...(limits.firstLedgerCheck ? { claimsCheckOnFirstLedger: true } : {}),
+    ...(limits.lengthRetry ? { lengthRetry: true } : {}),
     imageId: `sha256:${"a".repeat(64)}`, checkpoints: new PrivateCheckpointStore(join(directory, "checkpoints"), jobId),
     checks: limits.phase?.checks ?? [{ id: "fixture_check", python: "# fixed synthetic host check" }, ...(claimsCheck ? [claimsCheck] : [])] };
   let clock = 0;
@@ -1173,11 +1176,13 @@ function wireReplies(f: ReturnType<typeof fixture>, steps: { action: Action; cut
 describe("general runner thinking-off retry after a cut (the harness review's B3, first lever)", () => {
   // The Heavy profile the desktop's general tasks run on: thinking on, 16,384 tokens per reply, the vendor's sampling.
   const heavy = { thinking: COORDINATOR_PROFILES.heavy.thinking, maxOutputTokens: COORDINATOR_PROFILES.heavy.maxOutputTokens, sampling: COORDINATOR_PROFILES.heavy.sampling! };
+  // The writer's phase, the one the session sets the retry for.
+  const writer = { lengthRetry: true, modelConfig: heavy };
   const cut: Action = { ...write, reply: "cut", outputTokens: 16_384 };
   const lines = (count: number): Action[] => Array.from({ length: count }, (_, i) => ({ name: "append_file", arguments: JSON.stringify({ path: "output.txt", content: `line ${i}\n` }) }));
 
   it("answers a cut reply with exactly one retry with thinking off, which repeats the cut call without the cut reply", async () => {
-    const f = fixture([cut, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, ...writer });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 3 });
     // Only the retry narrows thinking; no call narrows the per-reply cap.
     expect(f.overrides).toEqual([{ trailingTurnMessage: true }, { trailingTurnMessage: true, thinking: "disabled" }, { trailingTurnMessage: true }]);
@@ -1195,14 +1200,14 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
   });
 
   it("gives every later cut its own single retry once a reply was not cut", async () => {
-    const f = fixture([cut, write, cut, ...lines(1), finish], { maxModelCalls: 8, modelConfig: heavy });
+    const f = fixture([cut, write, cut, ...lines(1), finish], { maxModelCalls: 8, ...writer });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 5 });
     expect(f.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined, "disabled", undefined]);
     expect(eventsOf(f, "nudge")).toEqual([]);
   });
 
   it("follows the existing path when the retry is cut too: a length nudge, thinking back on, and the third cut in a row still stops the run", async () => {
-    const f = fixture([cut, cut, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+    const f = fixture([cut, cut, write, finish], { maxModelCalls: 6, ...writer });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 4 });
     expect(f.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined, undefined]);
     const finished = eventsOf(f, "model_finished");
@@ -1211,7 +1216,7 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
     // The retry's cut enters the conversation with its feedback, as any nudged cut does; the first cut does not.
     expect(f.requests[2]!.filter(message => message.role === "assistant")).toEqual([{ role: "assistant", content: "[reply not executed]" }]);
     expect(f.requests[2]!.at(-2)).toEqual({ role: "user", content: lengthFeedback(16_384, "reasoning") });
-    const g = fixture([cut, cut, cut, write], { maxModelCalls: 6, modelConfig: heavy });
+    const g = fixture([cut, cut, cut, write], { maxModelCalls: 6, ...writer });
     expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "model_output_incomplete", modelCalls: 3 });
     expect(g.overrides.map(thinkingOf)).toEqual([undefined, "disabled", undefined]);
     expect(eventsOf(g, "model_finished").map(event => event.lengthRetry)).toEqual(["thinking_off", undefined, undefined]);
@@ -1219,8 +1224,8 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
     expect(g.commands).toEqual([]);
   });
 
-  it("sends no retry for a reply that is not cut, nor for a model whose thinking is off, that is priced or that has the Anthropic shape", async () => {
-    const f = fixture([{ ...write, reply: "text" }, { ...write, reply: "multi" }, write, finish], { maxModelCalls: 6, modelConfig: heavy });
+  it("sends no retry for a reply that is not cut, outside the writer's phase, nor for a model whose thinking is off, that is priced or that has another shape than the owned vLLM one", async () => {
+    const f = fixture([{ ...write, reply: "text" }, { ...write, reply: "multi" }, write, finish], { maxModelCalls: 6, ...writer });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 4 });
     expect(f.overrides).toEqual(Array.from({ length: 4 }, () => ({ trailingTurnMessage: true })));
     expect(eventsOf(f, "nudge").map(event => event.kind)).toEqual(["no_action", "no_action"]);
@@ -1228,9 +1233,14 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
     // Each nudged reply stays in the conversation with its nudge, as before.
     expect(f.requests[2]!.filter(message => message.role === "assistant").map(message => message.content)).toEqual(["I will write the result now.", "[reply not executed]"]);
     const cases: { name: string; limits: Parameters<typeof fixture>[1] }[] = [
-      { name: "thinking off", limits: { modelConfig: { thinking: "disabled", maxOutputTokens: 16_384 } } },
-      { name: "priced", limits: { priced: true, modelConfig: heavy } },
-      { name: "Anthropic shape", limits: { modelConfig: { thinking: "medium", maxOutputTokens: 16_384, api: "anthropic_messages" } } },
+      // Any loop but the writer's, such as the session's public retrieval phase, keeps the length nudge alone.
+      { name: "not the writer's phase", limits: { modelConfig: heavy } },
+      { name: "thinking off", limits: { lengthRetry: true, modelConfig: { thinking: "disabled", maxOutputTokens: 16_384 } } },
+      { name: "priced", limits: { priced: true, ...writer } },
+      // Zero-fee in this fixture, so only the shape keeps these out.
+      { name: "OpenAI chat shape", limits: { lengthRetry: true, modelConfig: { ...heavy, api: "openai" } } },
+      { name: "Responses shape", limits: { lengthRetry: true, modelConfig: { ...heavy, api: "openai_responses" } } },
+      { name: "Anthropic shape", limits: { lengthRetry: true, modelConfig: { thinking: "medium", maxOutputTokens: 16_384, api: "anthropic_messages" } } },
     ];
     for (const item of cases) {
       const g = fixture([cut, write, finish], { maxModelCalls: 6, ...item.limits });
@@ -1241,9 +1251,48 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
     }
   });
 
+  it("hands a retry answered without exactly one tool call to the no-action nudge, after which a cut gets its own retry again", async () => {
+    for (const reply of ["text", "multi"] as const) {
+      const f = fixture([cut, { ...write, reply }, cut, write, finish], { maxModelCalls: 8, ...writer });
+      expect(await new GeneralAgentRunner(f.options).run(), reply).toMatchObject({ status: "completed", modelCalls: 5 });
+      expect(f.overrides.map(thinkingOf), reply).toEqual([undefined, "disabled", undefined, "disabled", undefined]);
+      const finished = eventsOf(f, "model_finished");
+      expect(finished.map(event => event.lengthRetry), reply).toEqual(["thinking_off", undefined, "thinking_off", undefined, undefined]);
+      expect(eventsOf(f, "nudge"), reply).toEqual([expect.objectContaining({ kind: "no_action", operationId: finished[1]!.operationId,
+        message: reply === "text" ? expect.stringContaining("No tool was called") : expect.stringContaining("More than one tool call") })]);
+      // The retry's reply and its nudge enter the conversation; neither cut does.
+      expect(f.requests[2]!.filter(message => message.role === "assistant").map(message => message.content), reply)
+        .toEqual([reply === "text" ? "I will write the result now." : "[reply not executed]"]);
+      expect(f.requests[3]!.slice(0, -1), reply).toEqual(f.requests[2]!.slice(0, -1));
+      expect(f.commands.filter(command => command === "write result"), reply).toHaveLength(1);
+    }
+  });
+
+  it("sends a retry again on resume when its attempt failed before any reply, with the cut still counted once", async () => {
+    const f = fixture([cut, write, finish], { maxModelCalls: 8, ...writer });
+    const scripted = f.complete.getMockImplementation()!, attempts: unknown[] = [];
+    f.complete.mockImplementation(async (...args) => {
+      attempts.push(args[3]);
+      if (attempts.length === 2) throw new BrokerError("request_failed");
+      return scripted(...args);
+    });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "model_unavailable", modelCalls: 2 });
+    const cutId = eventsOf(f, "model_finished")[0]!.operationId;
+    expect(eventsOf(f, "model_request_failed")).toEqual([expect.objectContaining({ reason: "model_unavailable", dispatched: true })]);
+    const reopened = new Database(f.dbPath); cleanup.push(() => reopened.close());
+    expect(await new GeneralAgentRunner({ ...f.options, store: new PrivateAgentStore(reopened) }).run()).toMatchObject({ status: "completed", modelCalls: 4 });
+    // The failed attempt and the resumed one are both the cut's retry with thinking off; the failed attempt counts as a call.
+    expect(attempts.map(thinkingOf)).toEqual([undefined, "disabled", "disabled", undefined]);
+    expect(eventsOf(f, "model_started").map(event => event.retryOf)).toEqual([undefined, cutId, cutId, undefined]);
+    expect(eventsOf(f, "nudge")).toEqual([]);
+    // The resumed retry repeats the cut call's conversation, as the first attempt did.
+    expect(f.requests[1]!.slice(0, -1)).toEqual(f.requests[0]!.slice(0, -1));
+    expect(f.commands.filter(command => command === "write result")).toHaveLength(1);
+  });
+
   it("spends one call of Heavy's 80-call allowance: a cut at call 79 is retried as call 80, and a cut at call 80 takes the existing path", async () => {
     const { modelCalls, toolCalls, elapsedMs, sessionRequests } = GENERAL_TASK_BUDGETS.heavy;
-    const limits = { maxModelCalls: modelCalls, maxToolCalls: toolCalls, maxElapsedMs: elapsedMs, maxRequests: sessionRequests, modelConfig: heavy };
+    const limits = { maxModelCalls: modelCalls, maxToolCalls: toolCalls, maxElapsedMs: elapsedMs, maxRequests: sessionRequests, ...writer };
     expect(modelCalls).toBe(80);
     const f = fixture([...lines(78), cut, ...lines(1)], limits);
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 80 });
@@ -1259,7 +1308,7 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
   });
 
   it("takes the existing path when the cut call spent the shared request allowance", async () => {
-    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxRequests: 1, modelConfig: heavy });
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxRequests: 1, ...writer });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 1 });
     expect(eventsOf(f, "nudge")).toEqual([expect.objectContaining({ kind: "length" })]);
     expect(eventsOf(f, "model_finished")[0]).not.toHaveProperty("lengthRetry");
@@ -1268,14 +1317,14 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
   it("runs the retry on the same 90-minute clock: its budget shows the time the cut call took, and a deadline during the cut leaves no retry", async () => {
     const { elapsedMs } = GENERAL_TASK_BUDGETS.heavy;
     expect(elapsedMs).toBe(5_400_000);
-    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, modelConfig: heavy });
+    const f = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, ...writer });
     f.afterResponse(count => { if (count === 1) f.advance(600_000); });
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 3 });
     const [first, retry, third] = [0, 1, 2].map(index => budget(f.requests[index]!).remainingActiveMs as number);
     // The cut call's 100 ms in the fixture, and the ten minutes it took in this test.
     expect(first! - retry!).toBe(600_100);
     expect(third!).toBeLessThan(retry!);
-    const g = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, modelConfig: heavy });
+    const g = fixture([cut, write, finish], { maxModelCalls: 6, maxElapsedMs: elapsedMs, ...writer });
     g.afterResponse(count => { if (count === 1) g.advance(elapsedMs); });
     expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "cancelled_or_deadline", modelCalls: 1 });
     expect(g.complete).toHaveBeenCalledTimes(1);
@@ -1285,11 +1334,11 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
 
   it("leaves the retry pending across a pause and SQLite reopening, so a resumed run ends where a continuous run would", async () => {
     for (const script of [[cut, write, finish], [cut, cut, cut, write]]) {
-      const continuous = fixture(script, { maxModelCalls: 8, modelConfig: heavy });
+      const continuous = fixture(script, { maxModelCalls: 8, ...writer });
       const expected = await new GeneralAgentRunner(continuous.options).run();
       for (const pauseAt of [1, 2]) {
         const name = `${script.length} steps, paused after call ${pauseAt}`;
-        const f = fixture(script, { maxModelCalls: 8, modelConfig: heavy });
+        const f = fixture(script, { maxModelCalls: 8, ...writer });
         const first = new GeneralAgentRunner(f.options);
         f.afterResponse(count => { if (count === pauseAt) first.pause(); });
         expect(await first.run(), name).toMatchObject({ status: "paused" });
@@ -1304,7 +1353,7 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
   });
 
   it("sends the retry as Heavy's thinking-off body at the same per-reply cap, and records every call's reasoning tokens", async () => {
-    const f = fixture([], { maxModelCalls: 6, modelConfig: heavy });
+    const f = fixture([], { maxModelCalls: 6, ...writer });
     const bodies = wireReplies(f, [{ action: write, cut: true, completionTokens: 16_384, reasoningTokens: 16_384 },
       { action: write, completionTokens: 40, reasoningTokens: 0 }, { action: finish, completionTokens: 900, reasoningTokens: 850 }]);
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", modelCalls: 3 });
@@ -1325,12 +1374,25 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
       { inputTokens: 100, outputTokens: 900, totalTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, thinkingTokens: 850 }]);
   });
 
-  // Binding moves the protocol's identity (re-pinned in the identity golden and prompt layout tests), which a recorded run is checked against on resume.
-  it("binds the retry policy into the prompt protocol on both layouts", () => {
-    const f = fixture([], { modelConfig: heavy });
-    expect(LENGTH_RETRY_POLICY).toEqual({ version: 1, retries: 1, thinking: "disabled", models: "thinking_on_zero_risk" });
+  // Binding moves the writer's protocol identity, which a recorded run is checked against on resume. Every other loop keeps its identity:
+  // the identity golden and prompt layout pins, taken without the option, are main's.
+  it("binds the retry policy into the writer's prompt protocol on both layouts, and leaves every other loop's protocol as it was", () => {
+    const f = fixture([], { ...writer }), g = fixture([], { modelConfig: heavy });
+    expect(LENGTH_RETRY_POLICY).toEqual({ version: 1, retries: 1, thinking: "disabled", models: "vllm_thinking_on_zero_risk" });
     expect(Object.isFrozen(LENGTH_RETRY_POLICY)).toBe(true);
-    for (const layout of [1, 2] as const) expect((promptProtocol(f.options, layout).protocol as { nudges: { lengthRetry: unknown } }).nudges.lengthRetry).toEqual(LENGTH_RETRY_POLICY);
+    const { lengthRetry: _retry, ...withoutRetry } = f.options;
+    for (const layout of [1, 2] as const) {
+      type Protocol = Record<string, unknown> & { nudges: Record<string, unknown> };
+      const writerProtocol = promptProtocol(f.options, layout), otherProtocol = promptProtocol(withoutRetry, layout);
+      const other = otherProtocol.protocol as Protocol;
+      expect(other.nudges).not.toHaveProperty("lengthRetry");
+      expect((promptProtocol(g.options, layout).protocol as Protocol).nudges).not.toHaveProperty("lengthRetry");
+      // The writer's protocol is the same loop's protocol plus the bound policy, and nothing else.
+      expect(writerProtocol.protocol).toEqual({ ...other, nudges: { ...other.nudges, lengthRetry: LENGTH_RETRY_POLICY } });
+      expect(writerProtocol.prompt).toBe(otherProtocol.prompt);
+      expect(writerProtocol.promptProtocolSha256).not.toBe(otherProtocol.promptProtocolSha256);
+      expect(writerProtocol.identity).not.toBe(otherProtocol.identity);
+    }
   });
 });
 

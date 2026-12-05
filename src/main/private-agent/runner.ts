@@ -61,6 +61,11 @@ export interface GeneralJobOptions {
    * on the live workspace and returns the result after that action's tool result, without spending a model call or a tool action.
    */
   claimsCheckOnFirstLedger?: boolean;
+  /**
+   * The writer's phase: a reply cut at the output limit is answered by one retry with thinking off (LENGTH_RETRY_POLICY). The session
+   * sets it for its private writer phase only, the loop the owner approved it for; any other loop keeps the length nudge alone.
+   */
+  lengthRetry?: boolean;
 }
 export interface GeneralJobResult {
   status: "completed" | "paused" | "incomplete";
@@ -135,18 +140,24 @@ const INCOMPLETE_EXECUTE_STOP = "repeated_incomplete_tool_arguments_at_output_li
 const INCOMPLETE_EXECUTE_LIMIT = 2;
 /** Replies without exactly one tool call are nudged, not terminal, up to this many consecutive times. */
 const NUDGE_LIMIT = 3;
-/** Responses cut at the output limit execute nothing and are nudged up to this many consecutive times. */
+/**
+ * Responses cut at the output limit execute nothing, and a run continues past at most this many in a row: each is answered by the
+ * length nudge, or in the writer's phase by its thinking-off retry (LENGTH_RETRY_POLICY), and the next cut in a row ends the run.
+ */
 const LENGTH_LIMIT = 2;
 /**
- * The harness review's B3, first lever (docs/HARNESS_REVIEW_2026-11-29.md, section 4), approved by the owner on 2026-12-02: a reply cut
- * at the output limit is answered by one retry with thinking off instead of the length nudge. The retry repeats the cut call's
- * conversation (the cut reply stays out of it), with the turn's guidance and budget line recomputed, as an ordinary call: it spends one
- * call of the allowance and runs on the same clock, with the configured per-reply cap. It applies only to a model whose configured
- * thinking is on and whose calls are zero-risk at the broker (a zero-fee local model). A cut on the retry, or a cut after which the run
- * stops, takes the existing path, so the run still stops at the third cut reply in a row. A pause between a cut and its retry leaves the
- * retry for the resumed run. Bound into the prompt protocol through `nudges`.
+ * The harness review's B3, first lever (docs/HARNESS_REVIEW_2026-11-29.md, section 4), approved by the owner on 2026-12-02 for the writer
+ * loop: in a phase with `lengthRetry`, a reply cut at the output limit is answered by one retry with thinking off instead of the length
+ * nudge. The retry repeats the cut call's conversation (the cut reply stays out of it), with the turn's guidance and budget line
+ * recomputed, as an ordinary call: it spends one call of the allowance and runs on the same clock, with the configured per-reply cap.
+ * It applies only on the owned vLLM shape, where thinking off is `enable_thinking: false`, to a model whose configured thinking is on and
+ * whose calls are zero-risk at the broker (a zero-fee local model). A cut on the retry, or a cut after which the run stops, takes the
+ * existing path, so the run still stops at the third cut reply in a row.
+ * The cut's `model_finished` records `lengthRetry`: the next model call is its retry, which records `retryOf`. A stop before that call
+ * (a cancel, the deadline) leaves the mark without a retry. A pause, or a retry attempt that failed before any reply, leaves the retry
+ * for the resumed run, which sends it again. Bound into the prompt protocol through `nudges`, in a phase with `lengthRetry` only.
  */
-export const LENGTH_RETRY_POLICY = Object.freeze({ version: 1, retries: 1, thinking: "disabled", models: "thinking_on_zero_risk" } as const);
+export const LENGTH_RETRY_POLICY = Object.freeze({ version: 1, retries: 1, thinking: "disabled", models: "vllm_thinking_on_zero_risk" } as const);
 const NUDGE_NO_ACTION = "No tool was called, so nothing happened and one model call was used. Respond with exactly one tool call from the available tools; plain text alone does not act.";
 const NUDGE_MULTI = "More than one tool call was returned and none was executed. Return exactly one tool call per response.";
 /**
@@ -317,7 +328,7 @@ function promptLayoutFor(begin: Record<string, unknown> | undefined): PromptLayo
   return (PROMPT_LAYOUT_VERSIONS as readonly unknown[]).includes(version) ? PROMPT_LAYOUTS[version as PromptLayoutVersion] : undefined;
 }
 
-export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence"> & { model: Pick<PrivateAgentModel, "config"> };
+export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry"> & { model: Pick<PrivateAgentModel, "config"> };
 /**
  * The static prompt, tool definitions, protocol inputs and the identities the runner records in `started`, per layout
  * version. Binding the actual prompt and protocol, not just the owner's task, keeps a historical run from silently
@@ -341,7 +352,8 @@ export function promptProtocol(options: PromptProtocolOptions, layoutVersion: Pr
     outputLimitFeedback: outputLimitFeedback(options.model.config.maxOutputTokens), incompleteExecuteLimit: INCOMPLETE_EXECUTE_LIMIT,
     incompleteExecuteStop: INCOMPLETE_EXECUTE_STOP,
     nudges: { noAction: NUDGE_NO_ACTION, multi: NUDGE_MULTI, limit: NUDGE_LIMIT, length: lengthFeedback(options.model.config.maxOutputTokens, "reasoning"),
-      lengthOutput: lengthFeedback(options.model.config.maxOutputTokens, "output"), lengthLimit: LENGTH_LIMIT, lengthRetry: LENGTH_RETRY_POLICY },
+      lengthOutput: lengthFeedback(options.model.config.maxOutputTokens, "output"), lengthLimit: LENGTH_LIMIT,
+      ...(options.lengthRetry === true ? { lengthRetry: LENGTH_RETRY_POLICY } : {}) },
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
     ...(layout.version === 1 ? {} : { promptLayout: { version: layout.version, systemMessage: "static_prompt", turnMessage: "trailing_user_progress_and_budget" } }) };
   const promptProtocolSha256 = digest(canonical(protocol));
@@ -416,12 +428,14 @@ export class GeneralAgentRunner {
   }
 
   /**
-   * Whether a cut reply gets the thinking-off retry (LENGTH_RETRY_POLICY): the configured thinking is on, the shape can send thinking
-   * off (the Anthropic shape cannot), and the model's calls are zero-risk at the broker, so the retry never adds a fee.
+   * Whether a cut reply gets the thinking-off retry (LENGTH_RETRY_POLICY): the writer's phase, the owned vLLM shape, whose thinking-off
+   * body sends `enable_thinking: false` (the Anthropic shape refuses thinking off, the OpenAI chat shape only drops the effort, and both
+   * OpenAI shapes serve priced cloud models), thinking on, and calls that are zero-risk at the broker, so the retry never adds a fee.
    */
   private thinkingOffRetryApplies(): boolean {
     const { config } = this.options.model;
-    if (LENGTH_RETRY_POLICY.retries < 1 || config.thinking === LENGTH_RETRY_POLICY.thinking || config.api === "anthropic_messages") return false;
+    if (this.options.lengthRetry !== true || LENGTH_RETRY_POLICY.retries < 1 || config.thinking === LENGTH_RETRY_POLICY.thinking ||
+        (config.api !== undefined && config.api !== "vllm")) return false;
     try { return this.options.model.zeroRisk(); } catch { return false; }
   }
 

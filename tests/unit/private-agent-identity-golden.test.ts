@@ -35,9 +35,8 @@ describe("identities that existed before the Anthropic adapter", () => {
     const { promptProtocol: historicalProtocol, ...before } = BEFORE_ADAPTER;
     expect(unchanged).toEqual(before);
     // Re-pinned for the writer fixes after E2 (the length nudge's two forms); before them sha256 76f77ad3… and identity 92a8ee81….
-    // Re-pinned for the thinking-off retry after a cut (the harness review's B3, first lever); before it sha256 a1327cf7… and identity ffaf3893….
-    expect(promptProtocol).toEqual({ sha256: "284b32f829e19c7f7fedad4e941dc1e5195b9db13ffcb6fab812c64c850abd76",
-      identity: "564e5a8ca37fe3875d1270a99c4816d02d84b109e1e53e1d0bd3490264f9df4f" });
+    expect(promptProtocol).toEqual({ sha256: "a1327cf707693547faeaa6be1ba417b4c531248bcb5cf5d36c719f05cb92f3e7",
+      identity: "ffaf38939e0dfdbb74b6f587618b0138642a5ac6822bfab33bdab4938126e301" });
     expect(promptProtocol).not.toEqual(historicalProtocol);
   });
 

@@ -36,13 +36,11 @@ const HISTORICAL_V1 = {
 /**
  * New pins for the explicitly approved draft-first policy; historical pins remain above. Re-pinned for the writer fixes after E2
  * (the owner's "Fix first"): the length nudge's two forms changed the protocol. The draft-first values were plain 11f6322b…/111cc1ae…
- * and public a63e0bb5…/78e41f93…; a task started under them fails closed rather than resume under the new nudge. Re-pinned again
- * for the thinking-off retry after a cut (the harness review's B3, first lever), bound through `nudges.lengthRetry`: the values
- * before it were plain 9d61aade…/0278ff1f… and public bbc3963e…/7f877952….
+ * and public a63e0bb5…/78e41f93…; a task started under them fails closed rather than resume under the new nudge.
  */
 const PINNED_V1 = {
-  plain: { promptProtocolSha256: "51ba7a254afbc44575560c4c278cfb85263f82fba2151f186633de991f0222ee", identity: "3edb6c82e77d2722d689146764e3d5d137ae356b0159414b7080d54b2356a43f" },
-  public: { promptProtocolSha256: "195d796f987106ba11efe79133e3c370fb168396b5205db2c22830ccc9f8a1e8", identity: "2f792c6e7b4ad541c31fff4ad1fafa2a1118e111b23ce597d20434051f62ccaf" },
+  plain: { promptProtocolSha256: "9d61aade0dae66df5ba9bdc9d7d00575a03dadf355a5d21b0f3e21c2ccc7101a", identity: "0278ff1f4d91f980baf1ba50c0474b0ae2528363db6f1e69524376b191a2e760" },
+  public: { promptProtocolSha256: "bbc3963e4d91ded6bb4400796436c9bb53ffdd7b01a7071d2f78a4d75261f1c1", identity: "7f877952b7b2824a31c37b7335d7486e4c194f4228b71aa2a0f0a8de0e1f5961" },
 };
 
 /** The same synthetic job the pin was taken from: fixed contract, input, image, checks and model configuration. */

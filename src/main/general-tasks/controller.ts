@@ -120,6 +120,7 @@ const summaries: Record<string, string> = {
   claims_entailment: "Claim support judged by the local model and recorded as evidence.",
   host_heartbeat: "A host heartbeat fired late: the machine slept or the app was starved. The gap on each clock is recorded.",
   consultation_response: "Consultant response saved as untrusted advice.",
+  length_retry_failed: "The host refused the thinking-off retry's reply, so the cut gets the length nudge instead.",
   host_flags: "Host flags recorded for the owner's attention; they decide nothing.",
 };
 /** Bounded, exact-text projections of model-authored text for the owner surface; never instructions, never trusted. */

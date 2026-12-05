@@ -1,6 +1,6 @@
 # Cloud check card: bind each consequential sentence to a quoted source before export
 
-Status: **`Proposed`** (BL-20261205-1150-cloud-check-card). Nothing in it is built or run. The design and rules take effect on the owner's go, and each paid or endpoint step in section 9 needs its own go, recorded in an entry before it starts.
+Status: **`Approved`** (BL-20261205-1150-cloud-check-card). The owner approved it on 2026-12-05 at about 19:15 UTC, writing in the coordinating session, verbatim: "Approve the cloud-check card". Nothing in it is built or run. Its design and rules now govern the implementation, and each paid or endpoint step in section 9 still needs its own go, recorded in an entry before it starts.
 
 This card carries out the B1 fix and section 7, item 4, of [HARNESS_REVIEW_2026-11-29.md](../HARNESS_REVIEW_2026-11-29.md). The stock loop ships unsupported claims: all 9 judged E5 rejections contained a material false claim, and a plain desktop task passes on structure alone. On 2026-12-02 the owner permitted a cloud step on public or synthetic material only, within USD 8 per task and USD 300 for the program, with the prepaid ledger verified outside test mode before first use (BL-20261202-1745-owner-decisions-and-handoff-restated, decision 2). On 2026-12-05 the owner decided that E5's first restarted cohort waits for one build with both the approved writer settings (B3) and a cloud check (BL-20261205-1131-owner-answers-e5-open-questions). This card proposes that check.
 
@@ -177,7 +177,7 @@ A fail leads to one changed lever (the failure policy, the instructions or the m
 
 | Step | What it involves | Go |
 | --- | --- | --- |
-| 1. This card | The design, rules and caps, the export gate, and sending without a grant for each packet | The owner's go to merge, which makes it `Approved` |
+| 1. This card | The design, rules and caps, the export gate, and sending without a grant for each packet | The owner's go to merge, which makes it `Approved`. Given on 2026-12-05 |
 | 2. Implementation pull request | Code that is off by default, tested only against a loopback fake | Review and green CI. It sends nothing before step 5 |
 | 3. Prepaid account and credential | An account with auto-recharge off; the credential in the launch shell | The owner's own step |
 | 4. Allocation | USD 30 inside the program's USD 300 | Needed |

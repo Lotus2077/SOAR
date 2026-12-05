@@ -185,7 +185,8 @@ describe("Anthropic Messages reply decoding and settlement", () => {
     await expect(f.model.complete([{ role: "user", content: "q" }], [tool], new AbortController().signal)).rejects.toThrow(message);
   });
 
-  it("adds no thinking field to the usage of an existing shape", async () => {
+  // The chat-completions shape records its own count when the reply reports one (private-agent-model-reasoning-tokens.test.ts).
+  it("adds no thinking field to the usage of the Responses shape, or of a chat reply that reports no reasoning count", async () => {
     const responses: PrivateModelConfig = { destinationId: "cloud", model: "gpt-6-sol", api: "openai_responses", maxOutputTokens: 4096, inputUsdPerMillion: 2, outputUsdPerMillion: 10, thinking: "medium" };
     const f = fixture(() => ({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }],
       usage: { input_tokens: 10, output_tokens: 5, output_tokens_details: { reasoning_tokens: 3 } } }), responses);

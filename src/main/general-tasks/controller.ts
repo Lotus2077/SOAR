@@ -804,7 +804,8 @@ export class GeneralTaskController {
               "The next local-model request failed its context or deployment checks and was not sent." : event.type === "model_request_not_dispatched" && event.reason === BROKER_DENIED_STOP ?
                 "The broker refused the next model request before it was sent; nothing is uncertain." : event.type === "nudge" && event.kind === "length" ? "The reply was cut at the output limit; the host asked for smaller writes." :
                   // The writer's thinking-off retry after a cut (the harness review's B3, first lever) records no nudge, so both of its events say so.
-                  event.type === "model_finished" && event.lengthRetry !== undefined ? "The reply was cut at the output limit; the host retries that request once with thinking off." :
+                  // The cut's mark plans the retry; a cancel or the deadline can still end the run before it is sent.
+                  event.type === "model_finished" && event.lengthRetry !== undefined ? "The reply was cut at the output limit; the host plans to retry that request once with thinking off." :
                   event.type === "model_started" && event.retryOf !== undefined ? "Retrying the cut request once with thinking off." :
                   // A validation the host closed without a verifier result (#43, A and 12) recorded no checks.
                   event.type === "host_validation_finished" && event.passed === false && (event.verificationFailure !== undefined || event.captureFailure !== undefined) ?

@@ -325,7 +325,7 @@ describe("desktop general-task host controller", () => {
     } });
     const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
     const summaries = f.controller.get(task.id).events.filter(event => ["model_started", "model_finished", "nudge"].includes(event.type)).map(event => event.summary);
-    expect(summaries).toEqual(["Requesting the next local-model action.", "The reply was cut at the output limit; the host retries that request once with thinking off.",
+    expect(summaries).toEqual(["Requesting the next local-model action.", "The reply was cut at the output limit; the host plans to retry that request once with thinking off.",
       "Retrying the cut request once with thinking off.", "Local-model response received.", "The reply was cut at the output limit; the host asked for smaller writes."]);
   });
 

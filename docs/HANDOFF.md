@@ -79,7 +79,7 @@ Comparisons follow the review's method (section 7, item 5):
 - paired comparisons on the same documents, with repeats;
 - coverage, delivered precision and false admissions reported separately.
 
-The crossing study's sealed panel, gold and raw replies are outside git, in an ignored `.soar/experiments/crossing-study-20261201/` folder in the study's worktree. They are not yet in the canonical checkout ([result section 9](experiments/crossing-study-2026-12-01-arm-c-result.md)).
+The crossing study's sealed panel, gold and raw replies are outside git, in the canonical checkout's ignored `.soar/experiments/crossing-study-20261201/` folder. They were copied there unopened from the study's worktree on December 5, before its session was archived, and the copy was checked byte for byte ([result section 9](experiments/crossing-study-2026-12-01-arm-c-result.md)).
 
 ### Weekly MVP and E5
 

@@ -1,10 +1,12 @@
 {
- "schemaVersion": 1,
+ "schemaVersion": 2,
  "name": "cloud-check-panel-v1",
- "createdUtc": "2026-12-06T16:56:50Z",
+ "createdUtc": "2026-12-06T17:19:58Z",
  "card": "docs/experiments/cloud-check-card-2026-12-05.md",
  "batchRoot": ".soar/experiments/cloud-check-2026-12-06",
- "digestMethod": "A file's sha256 is SHA-256 of its bytes. A task's treeSha256 is SHA-256 of the lines \"<sha256>  <path>\\n\" of its files sorted by path. tasksSha256 and developmentSha256 are SHA-256 of JSON.stringify of that array, compact, keys in the order written here.",
+ "digestMethod": "Every path is relative to batchRoot. A file's sha256 is SHA-256 of its bytes. A treeSha256 is SHA-256 of the lines \"<sha256>  <path>\\n\" of its files sorted by path, as sha256sum prints them. tasksSha256 and developmentSha256 are SHA-256 of the canonical JSON of the tasks and development arrays respectively (compact, keys sorted, ASCII), the method of e2-fresh-tasks-v1.json's tasksSha256. The development array holds D01-D06 and PROBE. Check results sit in checks.taskResults, outside both arrays, so they never change those digests.",
+ "provenance": "Synthetic. Subagents wrote every task from the author brief, which asks for fictional organisations, places and people and forbids e-mail addresses, web addresses, IP-like numbers, file paths, account names, phone numbers, keys and real people's names.",
+ "tablesMethod": "Detected by the fixed scan: a .csv source, an .html file containing <table, or a .txt source with at least two lines that hold a tab.",
  "authorBrief": {
   "path": "briefs/author-v1.md",
   "sha256": "08890e66d3fe4f8ccd1173a91e3a19a76326098877b5c93bdc57fd58a3051d8f",
@@ -20,24 +22,24 @@
    "deck": 10,
    "website": 10
   },
-  "tablesPerFamily": {
+  "tasksWithTable": {
    "document_review": {
     "any": 6,
-    "tsv": 2,
     "csv": 2,
-    "html": 2
+    "html": 2,
+    "tsv": 2
    },
    "deck": {
     "any": 6,
-    "tsv": 2,
     "csv": 2,
-    "html": 2
+    "html": 2,
+    "tsv": 2
    },
    "website": {
     "any": 6,
-    "tsv": 2,
     "csv": 2,
-    "html": 2
+    "html": 2,
+    "tsv": 2
    }
   }
  },
@@ -80,10 +82,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P02",
@@ -123,10 +122,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P03",
@@ -159,10 +155,7 @@
     "sha256": "43817759f3ce97eda15c07f491e1c1e9ed44a4c34c2b07c6fdb8a20272270944",
     "bytes": 3049
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P04",
@@ -197,10 +190,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P05",
@@ -233,10 +223,7 @@
     "sha256": "ce04d47f3cb9843eba473b65742d670dd12ae65cfea3ecff1935d16e0ce2b885",
     "bytes": 3336
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P06",
@@ -271,10 +258,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P07",
@@ -309,10 +293,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P08",
@@ -345,10 +326,7 @@
     "sha256": "cb19872b35921fa757c554e3f0922680831764408c0a8861467531a10f67b2cb",
     "bytes": 3178
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P09",
@@ -383,10 +361,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P10",
@@ -419,10 +394,7 @@
     "sha256": "a4c9bbf371ac6b633bcef03b2f8fcb20a87b513d3e4288d62dea49d8143c3929",
     "bytes": 3055
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P11",
@@ -462,10 +434,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P12",
@@ -500,10 +469,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P13",
@@ -536,10 +502,7 @@
     "sha256": "a629aa3d88b9b73a9e8f26b150d74044586afe0bf3ddee41d0495ad08356c400",
     "bytes": 2995
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P14",
@@ -574,10 +537,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P15",
@@ -610,10 +570,7 @@
     "sha256": "b147b2c0f3745028058ad4186eeadf6f0250ad496abe34b711b78f55e5402016",
     "bytes": 3023
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P16",
@@ -653,10 +610,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P17",
@@ -696,10 +650,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P18",
@@ -734,10 +685,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P19",
@@ -775,10 +723,7 @@
     "sha256": "63c070905e6402a136b5131751401ce5ad04a17acfc66eb63e6fecca4e7d0b59",
     "bytes": 4286
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P20",
@@ -811,10 +756,7 @@
     "sha256": "1280edb85a0f0cff2203e1a5d38f4841514683a7349031555718eda44ed51a7d",
     "bytes": 3091
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P21",
@@ -849,10 +791,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P22",
@@ -887,10 +826,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P23",
@@ -923,10 +859,7 @@
     "sha256": "8f87a6cf5fc8cf7f582fb13d06d813c0f266e6222de992c090382face6aa6d94",
     "bytes": 2771
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P24",
@@ -961,10 +894,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P25",
@@ -997,10 +927,7 @@
     "sha256": "c4b17e8cdc3f8ef122f9884003c73594343fdb99a80240f46b73aff1adf61df3",
     "bytes": 2726
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P26",
@@ -1040,10 +967,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P27",
@@ -1078,10 +1002,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P28",
@@ -1116,10 +1037,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "P29",
@@ -1152,10 +1070,7 @@
     "sha256": "c1273a294e61aa9ea8daa99cca597560f73103559e72f2d1cfad8078cdda10f0",
     "bytes": 2878
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "P30",
@@ -1188,13 +1103,10 @@
     "sha256": "4ebf82337e94ed50d1a608368411f0f83254f3b1629e6dd2b39f2b7f4fe857d6",
     "bytes": 2652
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   }
  ],
- "tasksSha256": "755ec16c7f8a70a406010d661a9f146556432c91e1f638ebadd2b187d8066551",
+ "tasksSha256": "813a5ce67e0de2b78afc834c1ebc914eb7983bb52f8a39813f3ad1f236fb5736",
  "development": [
   {
    "id": "D01",
@@ -1234,10 +1146,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "D02",
@@ -1270,10 +1179,7 @@
     "sha256": "bf09fe2b5206299f3a09ff414aee0c89986578d94bcbfe3d4c0e261abb20568b",
     "bytes": 4057
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "D03",
@@ -1313,10 +1219,7 @@
    },
    "tables": [
     "tsv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "D04",
@@ -1354,10 +1257,7 @@
     "sha256": "d128394c6beef54cc2635ed1a7a9234e0796f741d1a515cf3b0933c4058d00ce",
     "bytes": 4100
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   },
   {
    "id": "D05",
@@ -1397,10 +1297,7 @@
    },
    "tables": [
     "html"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "D06",
@@ -1440,10 +1337,7 @@
    },
    "tables": [
     "csv"
-   ],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   ]
   },
   {
    "id": "PROBE",
@@ -1476,14 +1370,235 @@
     "sha256": "36b5ba99e17e0e3e20a0e608e0d5260c2503da45c8fab73f3b6a0abcc5b445fc",
     "bytes": 3607
    },
-   "tables": [],
-   "sheetCheck": "pass",
-   "fixedScan": "pass",
-   "markerScan": "not_run"
+   "tables": []
   }
  ],
- "developmentSha256": "65b53d6ca4532635bb9f069e4b06694a848f17c36d78d97942ed04396459d06f",
+ "developmentSha256": "649caa796c06977a2c4f2ccae5370773048aed8aa3b7f5c3d354be8e0cead574",
  "checks": {
+  "taskResults": [
+   {
+    "id": "P01",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P02",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P03",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P04",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P05",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P06",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P07",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P08",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P09",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P10",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P11",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P12",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P13",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P14",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P15",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P16",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P17",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P18",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P19",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P20",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P21",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P22",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P23",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P24",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P25",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P26",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P27",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P28",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P29",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P30",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D01",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D02",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D03",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D04",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D05",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D06",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "PROBE",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   }
+  ],
   "sheetCheckDetails": [
    {
     "set": "development",
@@ -1516,6 +1631,68 @@
     "bytes": 7757
    }
   ],
+  "prompts": [
+   {
+    "role": "author A, P01-P15",
+    "path": "checks/prompts/author-a.md",
+    "sha256": "268188ce68f93a4b783be4b61ca10d9536910cfbb3550f8783da6d50dd8b4e3d",
+    "bytes": 6083
+   },
+   {
+    "role": "author B, P16-P30",
+    "path": "checks/prompts/author-b.md",
+    "sha256": "72dd55bd5fd59595c4fc15d9366fa1b0ce11825cfa460422ad6815b4dacb1442",
+    "bytes": 6083
+   },
+   {
+    "role": "development author, D01-D06 and PROBE",
+    "path": "checks/prompts/author-dev.md",
+    "sha256": "33ebe5aafac644599f5f50f50bd9da58472dc3cc2f536088b568428ab0a4949a",
+    "bytes": 6906
+   },
+   {
+    "role": "author B, first replacement request (P19, P21)",
+    "path": "checks/prompts/author-b-replacement-1.md",
+    "sha256": "f69ad97c97dc1a50040315fd2b0852f4a0aff1148e03c0371093296a54adc7bf",
+    "bytes": 1173
+   },
+   {
+    "role": "author B, second replacement request (P19)",
+    "path": "checks/prompts/author-b-replacement-2.md",
+    "sha256": "d120f19120163abf3504b209d084a639b6746f43fb5ca41aecef5d8211e4b827",
+    "bytes": 774
+   },
+   {
+    "role": "sheet checker, development",
+    "path": "checks/prompts/checker-dev.md",
+    "sha256": "53a18780d14fb1b4a94f0b52ec5f44a2019e1b647c1bf1823a74e1cc544562d1",
+    "bytes": 3504
+   },
+   {
+    "role": "sheet checker, P01-P15",
+    "path": "checks/prompts/checker-panel-a.md",
+    "sha256": "519b703eb5f5bcced75da7b4ec1a9825302e14017f6cb468bcd6e38efd455ae7",
+    "bytes": 2914
+   },
+   {
+    "role": "sheet checker, P16-P30",
+    "path": "checks/prompts/checker-panel-b.md",
+    "sha256": "946c8cc9600aaedaa99514fcdccab9f7c4a779a96bece1d7c50b08a10afcd732",
+    "bytes": 2904
+   },
+   {
+    "role": "sheet checker, replacements P19 and P21",
+    "path": "checks/prompts/checker-panel-b-replacements.md",
+    "sha256": "73d9b4195896aff86929dad2586c87d4924f48871ca354d5b05ae181c69ca242",
+    "bytes": 2965
+   },
+   {
+    "role": "sheet checker, second replacement P19",
+    "path": "checks/prompts/checker-panel-b-replacements-2.md",
+    "sha256": "795aba7bebcd4a24a09cb93354651f26f7bedbf8cdd5927e654858619b08a64f",
+    "bytes": 2813
+   }
+  ],
   "fixedScan": {
    "utc": "2026-12-06T16:56:30Z",
    "path": "checks/scan-fixed-20261206T165630Z.json",
@@ -1526,7 +1703,35 @@
    {
     "id": "P19",
     "version": "v1",
+    "family": "document_review",
     "sheetCheck": "fail S2",
+    "files": [
+     {
+      "path": "replaced/panel/P19-v1/brief.md",
+      "sha256": "41786c6202253567beba6cbb97104340be5ed84e72507dda73569e9f8e7ad9ba",
+      "bytes": 1478
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/coordinator_notes.txt",
+      "sha256": "55b865c9cc114645da834fd7c7abab4825ea284f90958d4f25690dd761ea682b",
+      "bytes": 1266
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/draft_application.md",
+      "sha256": "e914b0983c8634fdccdcfa52dd82ed7c3ffce0e577be9cf08f38c959c237485d",
+      "bytes": 1845
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/funder_guidance.txt",
+      "sha256": "4bfc8112dab742e0d07f4e6d4ede5ec7c699c3e2ac4a2a7652ec007a2e407abf",
+      "bytes": 1100
+     },
+     {
+      "path": "replaced/panel/P19-v1/task.json",
+      "sha256": "a8557e08405aeb42c647919652e7c95682216a79e3fbb77f85af60245aa16e57",
+      "bytes": 43
+     }
+    ],
     "treeSha256": "63dd537be3fb304ef21a6ac11042296266295c9ac4b7350ae603deca7f4b6726",
     "factSheet": {
      "path": "sealed/replaced/panel/P19-v1.md",
@@ -1537,7 +1742,30 @@
    {
     "id": "P21",
     "version": "v1",
+    "family": "deck",
     "sheetCheck": "fail S2",
+    "files": [
+     {
+      "path": "replaced/panel/P21-v1/brief.md",
+      "sha256": "1b2a35d0e523f67de4478da6b3d1e970a0db2e7328e0ce820e055dbe168cf737",
+      "bytes": 1423
+     },
+     {
+      "path": "replaced/panel/P21-v1/input/pilot_results.txt",
+      "sha256": "71420be6a6062d2bcc7b17170de15f91e3a65eb53bff00dcab925887440dc3ff",
+      "bytes": 684
+     },
+     {
+      "path": "replaced/panel/P21-v1/input/rollout_proposal.md",
+      "sha256": "6d80ded963b4bc85ebb0a537cf12c41a5a7a34a0b1b5a951793fd6e0b5f753be",
+      "bytes": 1883
+     },
+     {
+      "path": "replaced/panel/P21-v1/task.json",
+      "sha256": "c23073575c9dbddc66d66558c4d341f4398916e4dfb76992320b09ecaa2a05b4",
+      "bytes": 32
+     }
+    ],
     "treeSha256": "03ba75413a51ef002cb54a956e3158427212afdb3a80e92a2b1ab8de272ee058",
     "factSheet": {
      "path": "sealed/replaced/panel/P21-v1.md",
@@ -1548,7 +1776,35 @@
    {
     "id": "P19",
     "version": "v2",
+    "family": "document_review",
     "sheetCheck": "fail S1",
+    "files": [
+     {
+      "path": "replaced/panel/P19-v2/brief.md",
+      "sha256": "c5defc5e4d363bdc0a5f6f6d1791c6158a96b72a9d5c366472579610cb3fd165",
+      "bytes": 1409
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/agency_rate_letter.txt",
+      "sha256": "71ce4bf51f143d5468a25647e61649124b2376aa7037880c664ddd1070a095d0",
+      "bytes": 855
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/finance_note.txt",
+      "sha256": "0b3af0cf0f1fb1d65e15028a608564fe5b062d3faf613bc2f141da2e0ecad504",
+      "bytes": 1008
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/housekeeping_proposal.md",
+      "sha256": "42b76e65326da5db348a5db35aa44885245566a8149dbdd4e31c3a94ab9b938a",
+      "bytes": 2272
+     },
+     {
+      "path": "replaced/panel/P19-v2/task.json",
+      "sha256": "a8557e08405aeb42c647919652e7c95682216a79e3fbb77f85af60245aa16e57",
+      "bytes": 43
+     }
+    ],
     "treeSha256": "881d78f5ffe843091c3b27c8f278502e6804c858dc4e186e2f2627606c0d42b2",
     "factSheet": {
      "path": "sealed/replaced/panel/P19-v2.md",

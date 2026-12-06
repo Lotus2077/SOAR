@@ -1015,14 +1015,46 @@ describe("runCloudCheck: holds before any send", () => {
     expect(f.events).toEqual([{ ...verdictBase(), outcome: "held", hold, cause, revise: false, calls: 0 }]);
     expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
   });
-  it("passes a deliverable with no visible text without a call, and reuses that verdict", async () => {
-    const f = await fixture(); f.extractWith(async () => extraction([{ type: "paragraph", text: " \n " }]));
-    expect(await f.run()).toEqual({ outcome: "passed", deliverableSha256: cloudCheckDeliverableSha256(DELIVERABLE) });
-    expect(f.events).toEqual([{ ...verdictBase(), outcome: "passed", judged: true, revise: false, calls: 0, cause: "no_units",
-      counts: { units: 0, consequential: 0, failing: 0 } }]);
-    expect([f.ledger.reserve, f.requests]).toEqual([[], []]);
-    expect(await f.run()).toMatchObject({ outcome: "passed" });
-    expect(f.extracted).toHaveLength(1);
+  it("holds a deliverable with no visible text as unreadable, scanning, reserving and sending nothing", async () => {
+    // The brief names a private marker: with no deliverable text nothing would be sent, so nothing is scanned and no stop is recorded.
+    const f = await fixture({ check: { brief: `${BRIEF}\nThe pilot is run by ${MARKER}.` } });
+    f.extractWith(async () => extraction([{ type: "paragraph", text: " \n " }, { type: "heading", text: "\t" }]));
+    const held = { outcome: "held", hold: "check_unreadable", cause: "no_visible_text" };
+    expect(await f.run()).toEqual(held);
+    expect(f.events).toEqual([{ ...verdictBase(), outcome: "held", hold: "check_unreadable", cause: "no_visible_text", revise: false, calls: 0,
+      unreadable: [{ path: NOTE, reason: "no_visible_text" }] }]);
+    expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
+    // A hold is no finding to reuse: the same files are extracted again and held again, never passed.
+    expect(await f.run()).toEqual(held);
+    expect(f.extracted).toHaveLength(2);
+    expect(f.view()).toMatchObject({ state: "check_unreadable", cause: "no_visible_text", calls: 0, failing: [], failingCount: 0 });
+    expect(f.view()).not.toHaveProperty("passedDeliverableSha256");
+  });
+  it("holds a deliverable whose only file is the claims ledger, or that has none, as showing no visible text, before any extraction", async () => {
+    for (const deliverable of [[DELIVERABLE[1]!], []]) {
+      const f = await fixture();
+      expect(await f.run({ deliverable })).toEqual({ outcome: "held", hold: "check_unreadable", cause: "no_visible_text" });
+      expect(f.extracted).toEqual([]);
+      expect(f.events).toEqual([{ ...verdictBase(deliverable), outcome: "held", hold: "check_unreadable", cause: "no_visible_text", revise: false, calls: 0, unreadable: [] }]);
+      expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
+    }
+  });
+  it("holds when any deliverable file shows no visible text beside one that does, naming only that file", async () => {
+    // A deck whose text is only inside images extracts to no block; the note beside it would pass, but the deck was never read.
+    const DECK = "output/deck.pptx", deliverable = [...DELIVERABLE, { path: DECK, bytes: Buffer.from("a deck of images") }];
+    const f = await fixture();
+    f.extractWith(async () => ({ ...extraction(), documents: [...extraction().documents, { path: DECK, role: "deliverable" as const, format: "pptx" as const, blocks: [] }] }));
+    f.answers.push(answer(PASS));
+    expect(await f.run({ deliverable })).toEqual({ outcome: "held", hold: "check_unreadable", cause: "no_visible_text" });
+    expect(f.events).toEqual([{ ...verdictBase(deliverable), outcome: "held", hold: "check_unreadable", cause: "no_visible_text", revise: false, calls: 0,
+      unreadable: [{ path: DECK, reason: "no_visible_text" }] }]);
+    expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
+    // The scan comes first beside a readable file, so a hit in the note still refuses the request and stops the campaign.
+    const g = await fixture();
+    g.extractWith(async () => ({ ...extraction([{ type: "paragraph", text: `The pilot is run by ${MARKER}.` }]),
+      documents: [...extraction([{ type: "paragraph", text: `The pilot is run by ${MARKER}.` }]).documents, { path: DECK, role: "deliverable" as const, format: "pptx" as const, blocks: [] }] }));
+    expect(await g.run({ deliverable })).toEqual({ outcome: "held", hold: "check_refused", cause: "scan_hit" });
+    expect([g.ledger.reserve, g.requests, g.ledger.stop]).toEqual([[], [], [["scan_hit", ["private_marker"]]]]);
   });
   it("holds when the ledger has stopped cloud checks, before reserving", async () => {
     const f = await fixture(); f.ledgerState.status = () => ({ open: false, reason: "stopped_scan_hit" });

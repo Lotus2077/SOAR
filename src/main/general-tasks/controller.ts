@@ -115,7 +115,7 @@ const fixedReasons: Record<string, string> = {
   check_unavailable: "The cloud check could not be completed, so the run was held without a verdict on the deliverable. Export offers the files only as they are, which the receipt records. This task cannot resume.",
   check_refused: "The check's scan found material it may not send, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
   check_too_large: "The check's request would exceed its 96 KiB limit, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
-  check_unreadable: "An input or deliverable file is in a format the check cannot read as text, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
+  check_unreadable: "An input or deliverable file could not be read as text, or a deliverable file showed no text, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
 };
 /** A checked task's own fields, refused whole on any other shape: null, an extra key, an unknown state or a negative time. */
 const TaskCloudCheckSchema = z.object({ identity: z.string().regex(/^[a-f0-9]{64}$/u), model: z.string().regex(CLOUD_CHECK_MODEL_NAME) }).strict();
@@ -133,6 +133,7 @@ const cloudCheckNotes: Record<string, string> = {
   file_count: "The task has more files than the check reads at once (64), so nothing was sent.",
   extraction_oversize: "The extracted text was too large for the check, so nothing was sent.",
   format: "A file is in a format the check cannot read as text (an image, a spreadsheet or a scanned page, say), so nothing was sent.",
+  no_visible_text: "A deliverable file showed no text the check could read (an empty file, say, or text only inside images), so nothing was sent.",
   packet_invalid: "The check's request could not be built from the extracted text, so nothing was sent.",
   request_body: "The check's request would exceed its 96 KiB limit, so nothing was sent.",
   scan_hit: "The check's scan found a credential, a private marker, a local path, an endpoint address or an e-mail address in the request, so nothing was sent.",

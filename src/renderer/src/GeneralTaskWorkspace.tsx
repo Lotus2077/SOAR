@@ -87,7 +87,7 @@ const CLOUD_CHECK_STATES: Record<GeneralTaskCloudCheck["state"], string> = {
   not_checked: "Not checked yet", passed: "Passed: every consequential statement is bound to a quoted source",
   failed: "Failed: some statements are not supported as written", held_unsupported: "Held: unsupported statements remain",
   check_unavailable: "Held: the check could not be completed", check_refused: "Held: the scan refused the request, so nothing was sent",
-  check_too_large: "Held: the request was too large, so nothing was sent", check_unreadable: "Held: a file could not be read as text, so nothing was sent",
+  check_too_large: "Held: the request was too large, so nothing was sent", check_unreadable: "Held: a file could not be read as text or showed none, so nothing was sent",
 };
 /** What a checked task sends to the cloud check's model (card section 2), said before the task is created and on the task itself. */
 const cloudCheckSends = (model: string) => `The cloud check is on for this task: once a deliverable passes the host's checks, the text of it, of your goal, of the input files and of any retained public sources goes to ${model}, a cloud model, through the check's prepaid account. The host scans that text first and sends nothing if it finds a credential, a private marker, a local path, an endpoint address or an e-mail address.`;

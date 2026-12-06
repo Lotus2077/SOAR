@@ -284,6 +284,17 @@ describe("the cloud check in the runner", () => {
     expect(atAllowance.events().find(event => event.type === "host_validation_finished")).toMatchObject({ passed: false, cloudCheck: { held: "check_unavailable" } });
   });
 
+  it("holds a deliverable that shows no visible text, at a finish and at the allowance's end, sending nothing", async () => {
+    const atFinish = await fixture([write(" "), finish]);
+    expect(await new GeneralAgentRunner(atFinish.options).run()).toMatchObject({ status: "incomplete", reason: "check_unreadable" });
+    expect(atFinish.events().find(event => event.type === "cloud_check_verdict")).toMatchObject({ trigger: "finish", outcome: "held", cause: "no_visible_text", calls: 0 });
+    expect(atFinish.finishOutputs()).toMatchObject([{ complete: false, cloudCheck: { passed: false, held: "check_unreadable" } }]);
+    const atAllowance = await fixture([write(" ")], { maxModelCalls: 1 });
+    expect(await new GeneralAgentRunner(atAllowance.options).run()).toMatchObject({ status: "incomplete", reason: "check_unreadable" });
+    expect(atAllowance.events().find(event => event.type === "host_validation_finished")).toMatchObject({ passed: false, cloudCheck: { held: "check_unreadable" } });
+    for (const f of [atFinish, atAllowance]) { expect(f.state.requests).toHaveLength(0); expect(f.checkLedger.calls).toEqual([]); expect(f.extracts).toHaveLength(1); }
+  });
+
   it("never completes a run when recording the check's hold itself fails", async () => {
     const f = await fixture([write("The budget is 30 dollars."), finish], { maxModelCalls: 2 });
     failRetainedReadsAfterFirst();

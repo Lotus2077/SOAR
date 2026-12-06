@@ -2339,6 +2339,8 @@ describe("the cloud check in the controller (cloud-check card, step 2)", () => {
     expect(await noteFor({ hold: "check_unavailable", cause: "broker_destination_not_allowed" })).toBe("The broker refused the check's request before sending it, so nothing was sent.");
     for (const cause of ["ledger_allocation_spent", "ledger_amount_mismatch"]) expect(await noteFor({ hold: "check_unavailable", cause })).toBe("The check's ledger refused the call, so nothing was sent.");
     expect(await noteFor({ hold: "check_unavailable", cause: "extraction_mismatch" })).toContain("did not answer for exactly the files");
+    expect(await noteFor({ hold: "check_unreadable", cause: "no_visible_text" }))
+      .toBe("A deliverable file showed no text the check could read (an empty file, say, or text only inside images), so nothing was sent.");
     expect(await noteFor({ hold: "check_unavailable", cause: "unit_unknown_cause" })).toBeUndefined();
   });
 
@@ -2356,9 +2358,12 @@ describe("the cloud check in the controller (cloud-check card, step 2)", () => {
 
   it("writes a held run's receipt with no failing units when its last verdict judged nothing, even when its owner accepts it", async () => {
     const c = checkedFixture(), { f } = c;
-    for (const held of [{ hold: "check_unavailable", cause: "extraction_unavailable" }, { hold: "held_unsupported", cause: "calls_exhausted" }]) {
+    for (const held of [{ hold: "check_unavailable", cause: "extraction_unavailable" }, { hold: "held_unsupported", cause: "calls_exhausted" },
+      { hold: "check_unreadable", cause: "no_visible_text" }]) {
       c.heldBeforeSend = held; const task = f.create();
       f.controller.start(task.id); await f.controller.wait(task.id);
+      if (held.cause === "no_visible_text") expect(f.controller.get(task.id).reason).toBe("An input or deliverable file could not be read as text, or a deliverable file showed no text, " +
+        "so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.");
       f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 2, interventions: 0, exportedThroughApp: false });
       const bytes = f.controller.verdictReceipt(task.id).bytes;
       expect(JSON.parse(bytes.toString("utf8")), held.cause).toMatchObject({ version: 3, arm: "local-standard-check-held", runStatus: "incomplete", terminalCause: held.hold,

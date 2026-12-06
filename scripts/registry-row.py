@@ -294,7 +294,7 @@ def classify_core(end: dict, reason: str):
     if reason == "model_request_denied" and listed(INFRA_BROKER_CODES, broker):
         return broker
     verification = end.get("verificationFailure")
-    if reason == "bounded_allowance_exhausted" and (isinstance(end.get("captureFailure"), str) or (isinstance(verification, str) and verification.startswith("sandbox_"))):
+    if reason in ("bounded_allowance_exhausted", "repeated_identical_rejection") and (isinstance(end.get("captureFailure"), str) or (isinstance(verification, str) and verification.startswith("sandbox_"))):
         return "verification_unavailable"
     if end.get("stopSignalled") is True and (listed(STOP_REASONS, reason) or (reason == "local_token_admission_denied" and token == STOP_TOKEN_ADMISSION_CODE)):
         return "operator_stop"

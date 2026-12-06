@@ -90,7 +90,7 @@ function classifyCore(end: RunEndEvidence, reason: string): string | null {
   }
   if (reason === "local_token_admission_denied" && has(INFRA_TOKEN_ADMISSION_CODES, end.tokenAdmissionCode)) return end.tokenAdmissionCode;
   if (reason === "model_request_denied" && has(INFRA_BROKER_CODES, end.brokerDenialCode)) return end.brokerDenialCode;
-  if (reason === "bounded_allowance_exhausted" && (typeof end.captureFailure === "string" || (typeof end.verificationFailure === "string" && end.verificationFailure.startsWith("sandbox_")))) return "verification_unavailable";
+  if ((reason === "bounded_allowance_exhausted" || reason === "repeated_identical_rejection") && (typeof end.captureFailure === "string" || (typeof end.verificationFailure === "string" && end.verificationFailure.startsWith("sandbox_")))) return "verification_unavailable";
   if (end.stopSignalled === true && (has(STOP_REASONS, reason) || (reason === "local_token_admission_denied" && end.tokenAdmissionCode === STOP_TOKEN_ADMISSION_CODE))) return "operator_stop";
   return null;
 }

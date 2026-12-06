@@ -68,7 +68,7 @@ const fixedReasons: Record<string, string> = {
   repeated_identical_execution_failure: "The agent selected the same failed command after a recovery warning. The command was stopped before execution. Saved progress is retained; this task cannot resume.",
   // The writer's stop on a repeated rejection (the harness review's B3, second lever). Where the host's checks ran on the frozen draft after
   // the stop, as at a spent allowance, they did not pass; a pass submits the task instead.
-  repeated_identical_rejection: "The agent got the same rejection three times while its draft stayed unchanged, the last after a warning, so the host stopped it before the rest of its allowance was spent. Saved progress is retained; this task cannot resume.",
+  repeated_identical_rejection: "The agent got the same rejection three times while its draft stayed unchanged, the last after a warning, so the host stopped it. Saved progress is retained; this task cannot resume.",
   deadline: "The task reached its time limit.",
   deadline_before_request: "The time left was shorter than one model request's limit, so no further request was sent. Nothing is uncertain; saved progress is retained, and this task cannot resume.",
   fee_cap_reached: "The task reached its cloud fee cap before the next request; nothing more was sent. Saved progress is retained; this task cannot resume.",
@@ -814,7 +814,7 @@ export class GeneralTaskController {
                   event.type === "model_started" && event.retryOf !== undefined ? "Retrying the cut request once with thinking off." :
                   // The writer's stop on a repeated rejection (the harness review's B3, second lever): its notice, then its stop.
                   event.type === "tool_finished" && isRepeatedRejectionStop(event) ? "The same rejection came back a third time on an unchanged draft, so the host stopped the agent." :
-                  event.type === "tool_finished" && repeatedRejectionNotice(event) !== undefined ? "The same rejection came back on an unchanged draft; the host warned the agent that a third would stop it." :
+                  event.type === "tool_finished" && repeatedRejectionNotice(event) !== undefined ? "The same rejection came back a second time on an unchanged draft; a third would stop the agent." :
                   event.type === "host_validation_started" && event.trigger === REPEATED_REJECTION_STOP ? "Checking the frozen artifact once after the repeated-rejection stop." :
                   // A validation the host closed without a verifier result (#43, A and 12) recorded no checks.
                   event.type === "host_validation_finished" && event.passed === false && (event.verificationFailure !== undefined || event.captureFailure !== undefined) ?

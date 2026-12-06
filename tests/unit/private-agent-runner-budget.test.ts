@@ -1651,6 +1651,9 @@ describe("general runner stop on a repeated rejection (the harness review's B3, 
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
     expect(f.requests).toHaveLength(4);
     expect(countsOf(f)).toEqual([undefined, undefined, 2, 3]);
+    // Each failed finish closes its container and is checked in a verifier of its own; the stop ends the loop before its body would create
+    // the next container.
+    expect(f.create).toHaveBeenCalledTimes(6);
     const finished = eventsOf(f, "tool_finished"), checkpoints = eventsOf(f, "checkpoint");
     expect(finished[2]!.repeatedRejection).toEqual({ version: 1, count: 2, tool: "finish", codes: ["fixture_check_failed"], fields: [],
       rejectionSha256: (finished[3]!.repeatedRejection as RepeatedRejection).rejectionSha256, draftSha256: draftSha256(checkpoints.at(-1)!.snapshot as WorkspaceSnapshot),
@@ -1709,11 +1712,17 @@ describe("general runner stop on a repeated rejection (the harness review's B3, 
     expect(f.requests).toHaveLength(4); expect(g.requests).toHaveLength(4);
   });
 
-  it("counts only the same tool, arguments and output: other arguments are another rejection", async () => {
+  it("counts only the same tool, input and output: another text to replace is another rejection, a reworded replacement is not", async () => {
     const f = fixture([write, replace("first absent"), replace("second absent"), replace("third absent"), replace("first absent"), finish], writer);
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 6 });
     expect(countsOf(f)).toEqual([undefined, undefined, undefined, undefined, 2, undefined]);
     expect(eventsOf(f, "tool_finished")[4]!.repeatedRejection).toMatchObject({ toolCallIds: ["tool_1", "tool_4"] });
+    // The same absent text with another replacement each time, the last in another key order and spacing, is the same rejection.
+    const reworded = (replacement: string): Action => ({ name: "str_replace", arguments: JSON.stringify({ path: "output.txt", old: "text the draft does not hold", new: replacement }) });
+    const reordered: Action = { name: "str_replace", arguments: ' { "new": "three", "old": "text the draft does not hold", "path": "output.txt" } ' };
+    const g = fixture([write, reworded("one"), reworded("two"), reordered, finish], writer);
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 4 });
+    expect(countsOf(g)).toEqual([undefined, undefined, 2, 3]);
   });
 
   it("counts each rejection apart while the draft stays unchanged, so two that alternate still stop", async () => {
@@ -1780,6 +1789,29 @@ describe("general runner stop on a repeated rejection (the harness review's B3, 
     expect(JSON.stringify(eventsOf(g, "tool_finished").map(event => event.repeatedRejection))).not.toMatch(/SENTENCE-TEXT|QUOTE-TEXT/u);
   });
 
+  it("does not count a finish whose verifier could not run a check: the check is reported failed, but no verdict was reached", async () => {
+    const f = fixture([write, finish, finish, finish, write, finish], writer);
+    let faults = 0;
+    f.afterExecute(command => { if (command.includes("python3 -I -c") && faults < 3) { faults++; throw new SandboxError("command_timeout"); } });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 6 });
+    const finished = eventsOf(f, "tool_finished");
+    for (const index of [1, 2, 3]) {
+      expect(JSON.parse(String(finished[index]!.output))).toEqual({ checks: [{ id: "fixture_check", passed: false }], complete: false, missingArtifacts: [] });
+      expect(finished[index]!.checkFaults).toEqual(["fixture_check"]);
+    }
+    expect(countsOf(f).some(count => count !== undefined)).toBe(false);
+    expect(finished[5]).not.toHaveProperty("checkFaults");
+    // Between two real failures of the same check, the finishes the verifier could not check are skipped, live and in the history: the
+    // second real failure is the first one's repeat.
+    const g = fixture([write, finish, finish, finish, finish], { ...writer, maxModelCalls: 5, checkExitCode: 1 });
+    let checks = 0;
+    g.afterExecute(command => { if (command.includes("python3 -I -c") && [2, 3].includes(++checks)) throw new SandboxError("command_timeout"); });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 5 });
+    expect(eventsOf(g, "tool_finished").map(event => event.checkFaults)).toEqual([undefined, undefined, ["fixture_check"], ["fixture_check"], undefined]);
+    expect(countsOf(g)).toEqual([undefined, undefined, undefined, undefined, 2]);
+    expect((eventsOf(g, "tool_finished")[4]!.repeatedRejection as RepeatedRejection).toolCallIds).toEqual(["tool_1", "tool_4"]);
+  });
+
   it("is not set off by host faults or failed commands, which the host or the execution-progress stop answer", async () => {
     const busy: Action = { name: "execute", arguments: '{"command":"throw sandbox busy"}' };
     const f = fixture([write, busy, busy, busy, finish], writer);
@@ -1796,12 +1828,17 @@ describe("general runner stop on a repeated rejection (the harness review's B3, 
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 5 });
     expect(countsOf(f).some(count => count !== undefined)).toBe(false);
     expect(f.requests.some(messages => noticeIn(messages).length > 0)).toBe(false);
+    // A check the verifier could not run is recorded for the stop only.
+    const g = fixture([write, finish], { maxModelCalls: 2, maxToolCalls: 8 });
+    g.afterExecute(command => { if (command.includes("python3 -I -c")) throw new SandboxError("command_timeout"); });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted" });
+    expect(eventsOf(g, "tool_finished").some(event => "checkFaults" in event)).toBe(false);
   });
 
   // Binding moves the writer's protocol identity, which a recorded run is checked against on resume. Every other loop keeps its identity.
   it("binds the stop's policy into the writer's prompt protocol on both layouts, and leaves every other loop's protocol as it was", () => {
     const f = fixture([], writer);
-    expect(REPEATED_REJECTION_POLICY).toMatchObject({ version: 1, warnAt: 2, stopAt: 3, draft: "workspace_checkpoint_content", sameRejection: "tool_arguments_output", stopReason: REPEATED_REJECTION_STOP });
+    expect(REPEATED_REJECTION_POLICY).toMatchObject({ version: 1, warnAt: 2, stopAt: 3, draft: "workspace_checkpoint_content", sameRejection: "tool_input_output", stopReason: REPEATED_REJECTION_STOP });
     expect(Object.isFrozen(REPEATED_REJECTION_POLICY)).toBe(true);
     const { repeatedRejectionStop: _stop, ...without } = f.options;
     for (const layout of [1, 2] as const) {

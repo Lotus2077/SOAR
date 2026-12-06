@@ -375,9 +375,9 @@ describe("desktop general-task host controller", () => {
     const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
     const snapshot = f.controller.get(task.id);
     expect(snapshot).toMatchObject({ status: "incomplete", canResume: false });
-    expect(snapshot.reason).toBe("The agent got the same rejection three times while its draft stayed unchanged, the last after a warning, so the host stopped it before the rest of its allowance was spent. Saved progress is retained; this task cannot resume.");
+    expect(snapshot.reason).toBe("The agent got the same rejection three times while its draft stayed unchanged, the last after a warning, so the host stopped it. Saved progress is retained; this task cannot resume.");
     const summaries = snapshot.events.filter(event => ["tool_finished", "host_validation_started"].includes(event.type)).map(event => event.summary);
-    expect(summaries).toEqual(["Action result recorded.", "The same rejection came back on an unchanged draft; the host warned the agent that a third would stop it.",
+    expect(summaries).toEqual(["Action result recorded.", "The same rejection came back a second time on an unchanged draft; a third would stop the agent.",
       "The same rejection came back a third time on an unchanged draft, so the host stopped the agent.", "Checking the frozen artifact once after the repeated-rejection stop."]);
   });
 

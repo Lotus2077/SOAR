@@ -265,8 +265,11 @@ type CaptureOutcome = { ok: true; snapshot: WorkspaceSnapshot; files: { path: st
 const DENIED_WITHOUT_RESUME: ReadonlySet<BrokerDenialCode> = new Set<BrokerDenialCode>(["packet_scan_incomplete_or_blocked", "packet_size_exceeded", "destination_missing", "cloud_after_assist_unknown"]);
 /** What a twelve-call writer's first-ledger check records on its tool_finished: the check's feedback, or that it could not run. */
 type ClaimsLedgerCheckRecord = ClaimsLedgerFeedback | { unavailable: true };
-/** A verification at finish or at the allowance's end: each check's verdict, a passing ledger's output for the entailment pass, a failing ledger's feedback. */
-type Verification = { checks: GeneralJobResult["checks"]; claimsOutput?: string; claimsFeedback?: ClaimsLedgerFeedback };
+/**
+ * A verification at finish or at the allowance's end: each check's verdict, a passing ledger's output for the entailment pass, a failing
+ * ledger's feedback, and the checks whose command the verifier could not run (`faults`), each recorded as failed though no verdict was reached.
+ */
+type Verification = { checks: GeneralJobResult["checks"]; claimsOutput?: string; claimsFeedback?: ClaimsLedgerFeedback; faults?: string[] };
 const hasLedger = (files: readonly { path: string; bytes: number }[]) => files.some(file => file.path === CLAIMS_LEDGER_PATH && file.bytes > 0);
 /**
  * The host notice after the tool result of the action that first left output/claims.json in a twelve-call writer's workspace: the
@@ -843,6 +846,8 @@ export class GeneralAgentRunner {
         let complete = false;
         let contextReady = execution !== undefined;
         let finishCapture: CaptureOutcome | undefined;
+        // The checks the verifier could not run at a finish, recorded for the repeated-rejection stop, which does not count such a result.
+        let checkFaults: string[] | undefined;
         let invalidExecuteAtOutputLimit = false;
         let publicResponseReceived = false;
         let consultationRequest: z.infer<typeof consultationArguments> | undefined;
@@ -928,6 +933,7 @@ export class GeneralAgentRunner {
               try { await frozen.close(); verified = missing.length ? { checks: [] } : await this.verify(files, boundedSignal, endpoint); }
               catch (error) { if (error instanceof ObservationIntegrityError) throw error; throw new ToolError("verification_unavailable"); }
               checks = verified.checks;
+              if (this.options.repeatedRejectionStop === true && verified.faults) checkFaults = verified.faults;
               complete = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
               // A failed ledger check says what failed (claim ids, codes, citations, sections), so a repair can follow.
               output = canonical({ complete, missingArtifacts: missing.map(artifact => artifact.path), checks,
@@ -987,12 +993,12 @@ export class GeneralAgentRunner {
         // The writer's stop on a repeated rejection: how often this result came back since the draft last changed, read from the events
         // before this action's checkpoint, so a resumed run counts as this one does. A second time records a notice, a third the stop.
         const repeated = this.options.repeatedRejectionStop === true ? repeatedRejection(this.history(), { tool: action.function.name, argumentsText: action.function.arguments,
-          output, toolCallId: action.id, snapshot, captureFailed: captureFailure !== undefined || recheckCaptureFailure !== undefined }) : undefined;
+          output, toolCallId: action.id, snapshot, hostFault: captureFailure !== undefined || recheckCaptureFailure !== undefined || checkFaults !== undefined }) : undefined;
         const extras = { ...(executionCapture ? { executionCapture } : {}), ...(executionObservation ? { executionObservation } : {}),
           ...(observationCapture ? { observationCapture } : {}), ...(observationRead ? { observationRead } : {}),
           ...(captureFailure ? { captureFailure } : {}), ...(recheckCaptureFailure ? { recheckCaptureFailure } : {}),
           ...(captured?.ok && captured.omitted ? { captureOmitted: captured.omitted } : {}), ...(claimsLedgerCheck ? { claimsLedgerCheck } : {}),
-          ...(repeated ? { repeatedRejection: repeated } : {}) };
+          ...(checkFaults ? { checkFaults } : {}), ...(repeated ? { repeatedRejection: repeated } : {}) };
         if (consultationRequest) {
           try {
             store.atomic(() => {
@@ -1194,7 +1200,7 @@ export class GeneralAgentRunner {
     const verifier = await DockerSandbox.create({ imageId: this.options.imageId, jobId: this.options.jobId,
       contextId: this.options.contextId, endpoint, files: verified, lifetimeSeconds: Math.min(PRIVATE_SANDBOX_LIMITS.lifetimeSeconds, 120 + 110 * this.options.checks.length) });
     try {
-      const results: GeneralJobResult["checks"] = []; let claimsOutput: string | undefined, claimsFeedback: ClaimsLedgerFeedback | undefined;
+      const results: GeneralJobResult["checks"] = [], faults: string[] = []; let claimsOutput: string | undefined, claimsFeedback: ClaimsLedgerFeedback | undefined;
       for (const check of this.options.checks) {
         // -I excludes candidate modules/PYTHONPATH and user-site packages. The
         // embedded script is a host-owned value, not a mutable workspace file.
@@ -1205,9 +1211,10 @@ export class GeneralAgentRunner {
           // carries ids, codes and limits only, never a sentence, a quote or a window.
           if (check.id === CLAIMS_LEDGER_CHECK_ID && response.exitCode === 0) claimsOutput = response.stdout.slice(0, CLAIMS_OUTPUT_MAX_BYTES);
           else if (check.id === CLAIMS_LEDGER_CHECK_ID) claimsFeedback = claimsLedgerFeedback(response.stdout.slice(0, CLAIMS_OUTPUT_MAX_BYTES), false);
-        } catch { results.push({ id: check.id, passed: false }); }
+        } catch { results.push({ id: check.id, passed: false }); faults.push(check.id); }
       }
-      return { checks: results, ...(claimsOutput === undefined ? {} : { claimsOutput }), ...(claimsFeedback === undefined ? {} : { claimsFeedback }) };
+      return { checks: results, ...(claimsOutput === undefined ? {} : { claimsOutput }), ...(claimsFeedback === undefined ? {} : { claimsFeedback }),
+        ...(faults.length ? { faults } : {}) };
     } finally { await verifier.close(); }
   }
 }

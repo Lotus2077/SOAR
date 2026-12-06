@@ -11,7 +11,8 @@ const draftB: WorkspaceSnapshot = [{ path: "output/report.md", sha256: sha("c"),
 const failedFinish = canonical({ complete: false, missingArtifacts: [], checks: [{ id: "structure", passed: true }, { id: "claims_ledger", passed: false }],
   claimsLedger: { passed: false, failedClaims: [{ id: "C3", code: "quote_not_found" }], claimsNotCited: ["C9"], codes: { quote_not_found: "rule" } } });
 const refusedEdit = canonical({ ok: false, reason: "occurrences_not_one", occurrences: 0, path: "output/report.md", completed: false });
-const replaceArgs = (old: string) => JSON.stringify({ path: "output/report.md", old, new: "x" });
+const replaceArgs = (old: string, replacement = "x") => JSON.stringify({ path: "output/report.md", old, new: replacement });
+const refused = (reason: string, path = "output/report.md") => canonical({ ok: false, reason, path, completed: false });
 
 describe("what the repeated-rejection stop counts as a rejection", () => {
   it("names a failed finish's codes and fields, and leaves its summary out of the identity", () => {
@@ -48,13 +49,34 @@ describe("what the repeated-rejection stop counts as a rejection", () => {
       .toMatchObject({ codes: ["check_claims_failed", "claim_quote"], fields: ["entry 3"] });
   });
 
-  it("names a refused edit by its reason and path, and keeps its arguments in the identity", () => {
+  it("names a refused edit by its reason and path, and keeps in its identity only the input its verdict reads", () => {
     const one = rejectionOf("str_replace", replaceArgs("absent"), refusedEdit);
     expect(one).toMatchObject({ codes: ["occurrences_not_one"], fields: ["output/report.md"] });
     expect(rejectionOf("str_replace", replaceArgs("absent"), refusedEdit)).toEqual(one);
     expect(rejectionOf("str_replace", replaceArgs("other"), refusedEdit)!.sha256).not.toBe(one!.sha256);
-    for (const tool of ["write_file", "append_file"]) expect(rejectionOf(tool, "{}", canonical({ ok: false, reason: "path_not_writable", path: "a/b", completed: false })), tool).toMatchObject({ codes: ["path_not_writable"] });
+    // A text that is not there is not there whatever replaces it, and whatever order or spacing the arguments come in.
+    expect(rejectionOf("str_replace", replaceArgs("absent", "reworded"), refusedEdit)).toEqual(one);
+    expect(rejectionOf("str_replace", ' { "new": "y", "old": "absent", "path": "output/report.md" } ', refusedEdit)).toEqual(one);
+    // A path the sandbox refuses is refused whatever the call would write: the output names the path, so another path is another rejection.
+    for (const tool of ["write_file", "append_file"]) {
+      const write = (content: string, path = "a/b") => rejectionOf(tool, JSON.stringify({ path, content }), refused("path_not_writable", path));
+      expect(write("first"), tool).toMatchObject({ codes: ["path_not_writable"], fields: ["a/b"] });
+      expect(write("second"), tool).toEqual(write("first"));
+      expect(write("first", "a/c")!.sha256, tool).not.toBe(write("first")!.sha256);
+      expect(rejectionOf(tool, JSON.stringify({ path: "a/b", content: "x" }), refused("path_not_regular_file", "a/b"))!.sha256)
+        .toBe(rejectionOf(tool, JSON.stringify({ path: "a/b", content: "y" }), refused("path_not_regular_file", "a/b"))!.sha256);
+    }
+    expect(rejectionOf("str_replace", replaceArgs("a"), refused("file_missing"))).toEqual(rejectionOf("str_replace", replaceArgs("b", "c"), refused("file_missing")));
+    // The same refusal of the same path from another tool is another rejection: the tool is part of the identity.
+    const unwritable = (tool: string) => rejectionOf(tool, JSON.stringify({ path: "a/b", content: "x" }), refused("path_not_writable", "a/b"))!.sha256;
+    expect(unwritable("append_file")).not.toBe(unwritable("write_file"));
+    // A size limit reads every argument.
+    const large = (content: string) => rejectionOf("append_file", JSON.stringify({ path: "output/report.md", content }), refused("file_too_large"));
+    expect(large("one")).toMatchObject({ codes: ["file_too_large"] });
+    expect(large("two")!.sha256).not.toBe(large("one")!.sha256);
     expect(rejectionOf("str_replace", replaceArgs("present"), canonical({ ok: true, bytes: 5, path: "output/report.md", completed: true }))).toBeUndefined();
+    // A write that failed is the host's fault, and a reason the sandbox does not give is no rejection.
+    for (const reason of ["write_failed", "toString", "something_else"]) expect(rejectionOf("write_file", JSON.stringify({ path: "a/b", content: "x" }), refused(reason, "a/b")), reason).toBeUndefined();
     // Only the edit tools' results are edit refusals.
     expect(rejectionOf("execute", "{}", refusedEdit)).toBeUndefined();
   });
@@ -66,6 +88,13 @@ describe("what the repeated-rejection stop counts as a rejection", () => {
       const output = canonical(TOOL_ERROR_FEEDBACK[code]);
       expect(rejectionOf("read_observation", '{"a":1}', output), code).toMatchObject({ codes: [code], fields: ["read_observation"] });
       expect(rejectionOf("read_observation", '{"a":2}', output)!.sha256, code).not.toBe(rejectionOf("read_observation", '{"a":1}', output)!.sha256);
+      expect(rejectionOf("read_observation", ' { "a" : 1 } ', output), code).toEqual(rejectionOf("read_observation", '{"a":1}', output));
+    }
+    // Arguments that do not parse, or parse to a value the canonical encoding refuses, are compared as their exact text.
+    const invalidArguments = canonical(TOOL_ERROR_FEEDBACK.path_invalid);
+    for (const text of ['{"a":', '{"a":1e999}', '{"a":"\\u0000"}']) {
+      expect(rejectionOf("write_file", text, invalidArguments), text).toMatchObject({ codes: ["path_invalid"] });
+      expect(rejectionOf("write_file", ` ${text}`, invalidArguments)!.sha256, text).not.toBe(rejectionOf("write_file", text, invalidArguments)!.sha256);
     }
     const invalid = canonical({ error: "invalid_tool_arguments", completed: false, actionInvoked: false, requiredArguments: {}, instruction: "x" });
     expect(rejectionOf("finish", '{"summary":""}', invalid)).toMatchObject({ codes: ["invalid_tool_arguments"], fields: ["finish"] });
@@ -100,7 +129,7 @@ describe("the draft and the count of repeated rejections", () => {
     { type: "tool_started", operationId: `op_${id}`, toolCallId: id, name }, { type: "tool_finished", operationId: `op_${id}`, toolCallId: id, output, ...extra }];
   const checkpoint = (snapshot: WorkspaceSnapshot) => ({ type: "checkpoint", snapshot, sha256: sha("f") });
   const current = (toolCallId: string, snapshot = draftA, extra: Partial<ActionResult> = {}): ActionResult =>
-    ({ tool: "finish", argumentsText: '{"summary":"again"}', output: failedFinish, toolCallId, snapshot, captureFailed: false, ...extra });
+    ({ tool: "finish", argumentsText: '{"summary":"again"}', output: failedFinish, toolCallId, snapshot, hostFault: false, ...extra });
 
   it("identifies a draft by its content, whatever order the capture listed it in", () => {
     expect(draftSha256([...draftA].reverse())).toBe(draftSha256(draftA));
@@ -130,7 +159,7 @@ describe("the draft and the count of repeated rejections", () => {
     expect(repeatedRejection([...events, checkpoint([...draftA].reverse())], current("t2"))).toMatchObject({ count: 2 });
   });
 
-  it("counts each rejection apart, reads each call's own arguments, and skips a rejection whose capture failed", () => {
+  it("counts each rejection apart, reads each call's own arguments, and skips a rejection with a host fault", () => {
     const events = [checkpoint(draftA), replaceCall("t1", "absent"), checkpoint(draftA), ...action("t1", "str_replace", refusedEdit),
       finishCall("t2"), checkpoint(draftA), ...action("t2", "finish", failedFinish),
       replaceCall("t3", "other"), checkpoint(draftA), ...action("t3", "str_replace", refusedEdit)];
@@ -138,8 +167,8 @@ describe("the draft and the count of repeated rejections", () => {
     expect(repeatedRejection(events, edit("t4", "absent"))).toMatchObject({ count: 2, toolCallIds: ["t1", "t4"] });
     expect(repeatedRejection(events, edit("t4", "third"))).toBeUndefined();
     expect(repeatedRejection(events, current("t4"))).toMatchObject({ count: 2, toolCallIds: ["t2", "t4"] });
-    expect(repeatedRejection(events, edit("t4", "absent", { captureFailed: true }))).toBeUndefined();
-    for (const failure of [{ captureFailure: { code: "sandbox_unusable" } }, { recheckCaptureFailure: { code: "sandbox_unusable" } }]) {
+    expect(repeatedRejection(events, edit("t4", "absent", { hostFault: true }))).toBeUndefined();
+    for (const failure of [{ captureFailure: { code: "sandbox_unusable" } }, { recheckCaptureFailure: { code: "sandbox_unusable" } }, { checkFaults: ["structure"] }]) {
       const skipped = [checkpoint(draftA), replaceCall("t1", "absent"), checkpoint(draftA), ...action("t1", "str_replace", refusedEdit, failure)];
       expect(repeatedRejection(skipped, edit("t2", "absent"))).toBeUndefined();
     }
@@ -150,7 +179,7 @@ describe("the repeated-rejection notice and policy", () => {
   it("sends one notice at the second rejection, naming the tool, the earlier calls and the repeated codes and fields", () => {
     const record = { version: 1, count: 2, tool: "str_replace", codes: ["occurrences_not_one"], fields: ["output/report.md"], rejectionSha256: sha("1"), draftSha256: sha("2"), toolCallIds: ["call_a", "call_b"] };
     const notice = repeatedRejectionNotice({ type: "tool_finished", repeatedRejection: record })!;
-    expect(notice).toBe('{"hostNotice":"repeated_rejection","instruction":"The host has now returned this same result twice to this same action, and nothing in the workspace changed in between, so repeating the action cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run before your allowance is spent.","repeated":{"codes":["occurrences_not_one"],"fields":["output/report.md"]},"sameAs":["call_a"],"tool":"str_replace"}');
+    expect(notice).toBe('{"hostNotice":"repeated_rejection","instruction":"The host has now returned this same rejection twice, and nothing in the workspace changed in between, so sending the action again, however reworded, cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run.","repeated":{"codes":["occurrences_not_one"],"fields":["output/report.md"]},"sameAs":["call_a"],"tool":"str_replace"}');
     expect(digest(notice.slice(notice.indexOf('"instruction":"') + 15, notice.indexOf('","repeated"')))).toBe(REPEATED_REJECTION_POLICY.warningSha256);
     expect(repeatedRejectionNotice({ type: "tool_finished", repeatedRejection: { ...record, count: 3 } })).toBeUndefined();
     expect(repeatedRejectionNotice({ type: "tool_finished" })).toBeUndefined();
@@ -158,6 +187,6 @@ describe("the repeated-rejection notice and policy", () => {
 
   it("pins the policy the writer's prompt protocol binds", () => {
     expect(REPEATED_REJECTION_STOP).toBe("repeated_identical_rejection");
-    expect(digest(canonical(REPEATED_REJECTION_POLICY))).toBe("1e4559ce265e24d15e9af14086f0dd50c01c7874e8f8bc211d8e24decac4743d");
+    expect(digest(canonical(REPEATED_REJECTION_POLICY))).toBe("fe74351e203599cdc1f179a10cead2b5828d199e493ac2e1c581134d2bceea8b");
   });
 });

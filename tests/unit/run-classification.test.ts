@@ -83,10 +83,14 @@ const CASES: [string, RunEndEvidence, RunClass][] = [
   ["an allowance end after a sandbox verification failure", end({ reason: "bounded_allowance_exhausted", verificationFailure: "sandbox_unavailable" }), infra("verification_unavailable")],
   ["an allowance end after another verification failure", end({ reason: "bounded_allowance_exhausted", verificationFailure: "verification_failed" }), TASK],
   ["an allowance end with a verified validation", end({ reason: "bounded_allowance_exhausted" }), TASK],
+  // The writer's stop on a repeated rejection checks the frozen draft as a spent allowance does, so the same faults in that check are the host's.
+  ["a repeated-rejection stop after a capture failure", end({ reason: "repeated_identical_rejection", captureFailure: "capture_timeout" }), infra("verification_unavailable")],
+  ["a repeated-rejection stop after a sandbox verification failure", end({ reason: "repeated_identical_rejection", verificationFailure: "sandbox_unavailable" }), infra("verification_unavailable")],
+  ["a repeated-rejection stop after another verification failure", end({ reason: "repeated_identical_rejection", verificationFailure: "verification_failed" }), TASK],
   ...STOP_REASONS.map(reason => [`${reason} cut by the loop's interrupt`, end({ reason, stopSignalled: true }), infra("operator_stop")] as [string, RunEndEvidence, RunClass]),
   ...STOP_REASONS.map(reason => [`${reason} without the loop's mark`, end({ reason }), TASK] as [string, RunEndEvidence, RunClass]),
   ...["session_deadline", "deadline_before_request", "deadline_before_completion", "fee_cap_reached", "request_body_size_exceeded", "research_plan_invalid", "model_output_incomplete",
-    "repeated_identical_execution_failure", "research_stage_not_replayed", "checkpoint_identity_mismatch", "runtime_contract_drift"].flatMap(reason =>
+    "repeated_identical_execution_failure", "repeated_identical_rejection", "research_stage_not_replayed", "checkpoint_identity_mismatch", "runtime_contract_drift"].flatMap(reason =>
     [[`${reason}`, end({ reason }), TASK], [`${reason} with the loop's mark`, end({ reason, stopSignalled: true }), TASK]] as [string, RunEndEvidence, RunClass][]),
 ];
 
@@ -112,7 +116,7 @@ describe("the infra_invalid classification (backlog item 11, part 3a)", () => {
     const source = files.map(path => readFileSync(path, "utf8")).join("\n");
     const codes = [...INFRA_HOST_REASONS, ...INFRA_TOKEN_ADMISSION_CODES, ...INFRA_BROKER_CODES, ...STOP_REASONS, ...INFRA_CRITIQUE_CODES, ...TRANSIENT_TRANSPORT_CODES, FAILED_CALL_STAGE_CODE,
       STOP_TOKEN_ADMISSION_CODE, UNCERTAIN_CALL_BROKER_CODE, "runtime_failure",
-      "model_unavailable", "research_request_denied", "local_token_admission_denied", "model_request_denied", "bounded_allowance_exhausted", "broker_denied"];
+      "model_unavailable", "research_request_denied", "local_token_admission_denied", "model_request_denied", "bounded_allowance_exhausted", "repeated_identical_rejection", "broker_denied"];
     for (const code of codes) expect(source, code).toContain(`"${code}"`);
     expect(new Set([...INFRA_HOST_REASONS, ...STOP_REASONS]).size).toBe(INFRA_HOST_REASONS.length + STOP_REASONS.length);
     expect(INFRA_TOKEN_ADMISSION_CODES).not.toContain("local_token_context_exceeded");

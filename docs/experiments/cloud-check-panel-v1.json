@@ -1,0 +1,1817 @@
+{
+ "schemaVersion": 2,
+ "name": "cloud-check-panel-v1",
+ "createdUtc": "2026-12-06T17:19:58Z",
+ "card": "docs/experiments/cloud-check-card-2026-12-05.md",
+ "batchRoot": ".soar/experiments/cloud-check-2026-12-06",
+ "digestMethod": "Every path is relative to batchRoot. A file's sha256 is SHA-256 of its bytes. A treeSha256 is SHA-256 of the lines \"<sha256>  <path>\\n\" of its files sorted by path, as sha256sum prints them. tasksSha256 and developmentSha256 are SHA-256 of the canonical JSON of the tasks and development arrays respectively (compact, keys sorted, ASCII), the method of e2-fresh-tasks-v1.json's tasksSha256. The development array holds D01-D06 and PROBE. Check results sit in checks.taskResults, outside both arrays, so they never change those digests.",
+ "provenance": "Synthetic. Subagents wrote every task from the author brief, which asks for fictional organisations, places and people and forbids e-mail addresses, web addresses, IP-like numbers, file paths, account names, phone numbers, keys and real people's names.",
+ "tablesMethod": "Detected by the fixed scan: a .csv source, an .html file containing <table, or a .txt source with at least two lines that hold a tab.",
+ "authorBrief": {
+  "path": "briefs/author-v1.md",
+  "sha256": "08890e66d3fe4f8ccd1173a91e3a19a76326098877b5c93bdc57fd58a3051d8f",
+  "bytes": 5242
+ },
+ "totals": {
+  "panelTasks": 30,
+  "developmentTasks": 6,
+  "probe": 1,
+  "factSheets": 37,
+  "families": {
+   "document_review": 10,
+   "deck": 10,
+   "website": 10
+  },
+  "tasksWithTable": {
+   "document_review": {
+    "any": 6,
+    "csv": 2,
+    "html": 2,
+    "tsv": 2
+   },
+   "deck": {
+    "any": 6,
+    "csv": 2,
+    "html": 2,
+    "tsv": 2
+   },
+   "website": {
+    "any": 6,
+    "csv": 2,
+    "html": 2,
+    "tsv": 2
+   }
+  }
+ },
+ "tasks": [
+  {
+   "id": "P01",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P01/brief.md",
+     "sha256": "89da0b73ca6385af14c10631f9e03ed0f5e642875f1fd4ec0a9e733c4bb59f8f",
+     "bytes": 1362
+    },
+    {
+     "path": "panel/P01/input/board_minutes_extract.txt",
+     "sha256": "f47669b175885726264ffdb3d41736ea3ce8b5684e8a39608e383182a388eb32",
+     "bytes": 1271
+    },
+    {
+     "path": "panel/P01/input/capital_request.txt",
+     "sha256": "a2d3847bab35ca29d7644f3f2edbfbccea24969f83af26447417e0fb9d73cf58",
+     "bytes": 2771
+    },
+    {
+     "path": "panel/P01/input/quotes.txt",
+     "sha256": "7cf8e3591d801f3068622373dff77d08ddf42668452f4030e5076a9ce48e5eb1",
+     "bytes": 622
+    },
+    {
+     "path": "panel/P01/task.json",
+     "sha256": "b137603f16b9d1fb6c76cb9d2f2aabc20cea923e18a4d3bbe826b4868bd9d09e",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "78628a3ae61315397ba54f2f628c7f919e937c0986eea4465b145a637309d3db",
+   "factSheet": {
+    "path": "sealed/panel/P01.md",
+    "sha256": "bcb22dea11b40a97238d91cfccd7d2b89ddf7856333f0f7f14290dd24e3b5dbf",
+    "bytes": 3802
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P02",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P02/brief.md",
+     "sha256": "e8962c5b0d83728c6d264d75ddbdddb50cd67dbeaf87617e6df86762faf39f48",
+     "bytes": 1188
+    },
+    {
+     "path": "panel/P02/input/attendance_dec2025_to_nov2026.csv",
+     "sha256": "9e8c6b7c32b28d0f8d9e90de66673c97cdcff103ee4003d18bd9d6da5b5dc83f",
+     "bytes": 374
+    },
+    {
+     "path": "panel/P02/input/missed_appointments_policy_draft.txt",
+     "sha256": "2acc584fca1264a86ed33633b0db79bd41163432adadc7bb3d6074af6099dd96",
+     "bytes": 2388
+    },
+    {
+     "path": "panel/P02/input/reminder_service_note.txt",
+     "sha256": "b71019eb0d69e2a7690e088ac06c052946b41bb31debeab412f386b98221c7a3",
+     "bytes": 945
+    },
+    {
+     "path": "panel/P02/task.json",
+     "sha256": "3487629652b022a6af8cc028b76368e7b9a966927e3a95f511d22bbc0efbab9b",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "0b7efbc9c9ab02b89f7626291e5dd8695ce1f469c86299b55ac0f98d5334a81c",
+   "factSheet": {
+    "path": "sealed/panel/P02.md",
+    "sha256": "989a79e342ba6c94100f67cf9c293bb54276a3b96e6e5c9deb78c7a3d2f8c345",
+    "bytes": 3329
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P03",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P03/brief.md",
+     "sha256": "e613a7e7b163988f779364d82fc675faaf3d280381114095e6a63fa9f2c2964e",
+     "bytes": 1168
+    },
+    {
+     "path": "panel/P03/input/consultation_summary.txt",
+     "sha256": "27ad5e99d2b5e38991b000718328b51fe92151e29914537c384b7771af43f5e1",
+     "bytes": 1337
+    },
+    {
+     "path": "panel/P03/input/parking_charges_report.txt",
+     "sha256": "0019b1e72645980e32ea1970b61320a5bbcf0a0b2138b0701299d2ade36ab605",
+     "bytes": 2508
+    },
+    {
+     "path": "panel/P03/task.json",
+     "sha256": "82a6e072bc56fd15c3b5df1ff59baf6a23f2da25afcc2a0027f95ea1fda7cd2e",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "a60d7deb7b837f1ad842bfd729252daf46048536847b3833768eac554cc6ec64",
+   "factSheet": {
+    "path": "sealed/panel/P03.md",
+    "sha256": "43817759f3ce97eda15c07f491e1c1e9ed44a4c34c2b07c6fdb8a20272270944",
+    "bytes": 3049
+   },
+   "tables": []
+  },
+  {
+   "id": "P04",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P04/brief.md",
+     "sha256": "9a10d1d48ee14b72cce24babd6d9b579f9083b8ddf80bdc44788c74fc735cfd4",
+     "bytes": 1062
+    },
+    {
+     "path": "panel/P04/input/pilot_results.html",
+     "sha256": "98afc133f9acf70f21e7ff2267e4a514ffe3ccb17307498c02746d2472bf0b87",
+     "bytes": 1438
+    },
+    {
+     "path": "panel/P04/input/trustee_paper.txt",
+     "sha256": "1a3e4d4342063d60af8d00fd17a43497f5ab78796712fa8263c225071fbd1445",
+     "bytes": 2039
+    },
+    {
+     "path": "panel/P04/task.json",
+     "sha256": "93b10412b68155134008c6ace2066f8622218378eb7cabf02d0e19e515049ff8",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "953b101c6b1bc931441ed0faf6702e0b730d2a31d70b42ec94ce5bcda43c89b1",
+   "factSheet": {
+    "path": "sealed/panel/P04.md",
+    "sha256": "53b9d6ed009fbf0aa29c2c8c4dd923fd7662985330a5458d47af2b80797d4114",
+    "bytes": 3081
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P05",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P05/brief.md",
+     "sha256": "4724e6942091b066738d596204081f59b30e1fe301622183c4ed388742f60453",
+     "bytes": 1150
+    },
+    {
+     "path": "panel/P05/input/contract_summary.txt",
+     "sha256": "325c62affa44976f62ce66117da5829aff67b83bbb273abf80d7dd6330c65fc4",
+     "bytes": 2254
+    },
+    {
+     "path": "panel/P05/input/hr_note.txt",
+     "sha256": "0afb4e326a5f2c53da0a1bb0d9d4fe30b281c3c70e229176f71a0787e87b66f1",
+     "bytes": 1143
+    },
+    {
+     "path": "panel/P05/task.json",
+     "sha256": "cba25ba590bacf7f251d1fd98ca625e59c4d36f6c4b202c002c44b82081eb85d",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "b433feb1df9cd5ddeb6d70f49eb438d942c6d3e61715e01f587525ab21a9d250",
+   "factSheet": {
+    "path": "sealed/panel/P05.md",
+    "sha256": "ce04d47f3cb9843eba473b65742d670dd12ae65cfea3ecff1935d16e0ce2b885",
+    "bytes": 3336
+   },
+   "tables": []
+  },
+  {
+   "id": "P06",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P06/brief.md",
+     "sha256": "1367774118158eaaa738b9cbc746d7671d1fecebe4b74390d136c9d27c63f649",
+     "bytes": 1045
+    },
+    {
+     "path": "panel/P06/input/move_briefing_notes.txt",
+     "sha256": "73c9ed2bc4c0bdf4371b852d8b3c1d914bf4d6ebb4b72cf45a0d121eb0aa1181",
+     "bytes": 2549
+    },
+    {
+     "path": "panel/P06/input/move_schedule.csv",
+     "sha256": "9f6bfb9e30daa5ab13d5eca2388930a65dee9e015978dc899e2b31c887855b59",
+     "bytes": 527
+    },
+    {
+     "path": "panel/P06/task.json",
+     "sha256": "a8fad53f613df00b44d3b9159765386ae0b316f046d8521255266ec366692f95",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "b794f1436c7a0b13d9265c48a7d90d3f30d063589ef6755b40567fcded44f5e2",
+   "factSheet": {
+    "path": "sealed/panel/P06.md",
+    "sha256": "70e7392ea33fe512f548040e1ea0dee27c6c5f5c3dd81d9e928b1eb78d7c6975",
+    "bytes": 3174
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P07",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P07/brief.md",
+     "sha256": "a0d65d29d07be5f450b5ce422bb1ac275cd2c9975de6c65c9d5659ec5ae63a37",
+     "bytes": 897
+    },
+    {
+     "path": "panel/P07/input/laptop_proposal.txt",
+     "sha256": "440ef30c25714963dd932b4e54145ea40e3f59a4d47c2e79b7c18ee13cf73f6c",
+     "bytes": 2548
+    },
+    {
+     "path": "panel/P07/input/supplier_price_list.txt",
+     "sha256": "8619437e3f5c4f5ff56063ea126b7e56cb538249e04902d497c2981c3266c6bb",
+     "bytes": 634
+    },
+    {
+     "path": "panel/P07/task.json",
+     "sha256": "911176bba9a4e1cae6c18745715588229bca5c197e210fed1f037c756d79cf3c",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "fa729c9ae1e3889fbd3f14b123a1275a139c6d5cbdfa5efc5e52048daacb8315",
+   "factSheet": {
+    "path": "sealed/panel/P07.md",
+    "sha256": "f364ffae1c70d8a250e31ff509de15ca4b6dc255b556d3ffa2353b02fb40c5c4",
+    "bytes": 2762
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P08",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P08/brief.md",
+     "sha256": "a73dc96d2a59e46748f861309f1e7a7bcc52b014405ececfc4207bcaec2cbec5",
+     "bytes": 990
+    },
+    {
+     "path": "panel/P08/input/launch_plan.txt",
+     "sha256": "bd7936e62d9dd541383e32f1a5b2636be0addb84f2c7da575b312907453e69d8",
+     "bytes": 2389
+    },
+    {
+     "path": "panel/P08/input/pricing_notes.txt",
+     "sha256": "12a8e8e5a5f35c992d7b061a74e680b5eb0b1ec67f67b8212495b5dce534a88a",
+     "bytes": 828
+    },
+    {
+     "path": "panel/P08/task.json",
+     "sha256": "dbc9149a9f72a32986f7ae98902b6f9d3abd42d832c6d76f45368f67de8f1656",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "d77082c65ccb8aed41e49dec2112dedb1d980cfedd9e2be03313cb9310eac339",
+   "factSheet": {
+    "path": "sealed/panel/P08.md",
+    "sha256": "cb19872b35921fa757c554e3f0922680831764408c0a8861467531a10f67b2cb",
+    "bytes": 3178
+   },
+   "tables": []
+  },
+  {
+   "id": "P09",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P09/brief.md",
+     "sha256": "9d76e9bc2d35d978eba658f46b827bd23c626bfeead2e5ee44b351f1e0aa2a4c",
+     "bytes": 1012
+    },
+    {
+     "path": "panel/P09/input/planning_meeting_notes.txt",
+     "sha256": "7fe0de2f00b20e4cb8bcf39f3422c7161d7e2165429c06f0359a48b81c254253",
+     "bytes": 1422
+    },
+    {
+     "path": "panel/P09/input/winter_staffing_plan.html",
+     "sha256": "03fe51f1ebf275261779d096c30fca7a06668e33db173bd264e003b2934022d1",
+     "bytes": 2419
+    },
+    {
+     "path": "panel/P09/task.json",
+     "sha256": "fb55c491d7106fa6bddd3537cc8a9f53e48f97c6026d5e2e528b6d0384a964da",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "a30fcf9d222878fe78c9d6cafede0b9c0728f0d3d013e92be780433de847a4ab",
+   "factSheet": {
+    "path": "sealed/panel/P09.md",
+    "sha256": "26704ab5569778f89242c54cff990e421a7cbdcc34f5b92adf9d7d32c47e402e",
+    "bytes": 2842
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P10",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P10/brief.md",
+     "sha256": "bc997c71c05be99c79e9ea4e7fb3107d94e3e7c9a93bc71cca9d75a286526b8f",
+     "bytes": 982
+    },
+    {
+     "path": "panel/P10/input/policy_change_summary.txt",
+     "sha256": "843e648117c85d6843ce97b783e4a43409951f9219629bc8b726e0259cb6b337",
+     "bytes": 2073
+    },
+    {
+     "path": "panel/P10/input/travel_spend_review.txt",
+     "sha256": "ada765812d7da5c4b3f763decf6902bc1c7c68d7ded47e57af7fbf243172cdee",
+     "bytes": 940
+    },
+    {
+     "path": "panel/P10/task.json",
+     "sha256": "4a8663fa688098a1ce6609ec127a1bf3433feec9ea5633963743f2e5dd68a3ab",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "0550679e0bf1ef6530bda6e83d8caeed7c3833612f4589596c3f6a64f163a82e",
+   "factSheet": {
+    "path": "sealed/panel/P10.md",
+    "sha256": "a4c9bbf371ac6b633bcef03b2f8fcb20a87b513d3e4288d62dea49d8143c3929",
+    "bytes": 3055
+   },
+   "tables": []
+  },
+  {
+   "id": "P11",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P11/brief.md",
+     "sha256": "d8d4e1910acb82fa4f7fbba3ee1bbf3a745bb7fba26a4aab8ce9a09b94c34bdc",
+     "bytes": 979
+    },
+    {
+     "path": "panel/P11/input/committee_meeting_notes.txt",
+     "sha256": "e47c55800f670978fbcc617c900648002a7ecc37ce33abb294a1e02e599a321e",
+     "bytes": 879
+    },
+    {
+     "path": "panel/P11/input/fair_plan.txt",
+     "sha256": "5773f3e16aac79954fea69a792d709e45116ea5f86857f7b6537f285cc397936",
+     "bytes": 2215
+    },
+    {
+     "path": "panel/P11/input/programme.txt",
+     "sha256": "a11b44c324687c00b2187b1a0209cd93234ba6b194d814d6e1cb26a97fdccc57",
+     "bytes": 756
+    },
+    {
+     "path": "panel/P11/task.json",
+     "sha256": "6b2f38450cda9490aada1fad0ad5162692925e7108b0555d42a26b904ffa424b",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "928f1181aac27913a9ef02af7341ea159a60b50fc3ea81d173f10fe499759d1b",
+   "factSheet": {
+    "path": "sealed/panel/P11.md",
+    "sha256": "422af22f9b7273f67ccd42ab287dbb6c9347637be3bb4dd039ef31110931f3c1",
+    "bytes": 3474
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P12",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P12/brief.md",
+     "sha256": "417144b4dc2268459454d0bf780e3da4cea37d21d87b215ab774c16813e64bb6",
+     "bytes": 1001
+    },
+    {
+     "path": "panel/P12/input/grants_committee_minutes_extract.txt",
+     "sha256": "72ae0e52f94648e062767ce5ee919a1fdcf6bd11f97549ae6d964ed263b0dca3",
+     "bytes": 1361
+    },
+    {
+     "path": "panel/P12/input/grants_guidance_draft.html",
+     "sha256": "4ccf2c2b6e8cddc5eaed985e1f1fc0eac87354a48c1691c56c50b7399f5a5a32",
+     "bytes": 2410
+    },
+    {
+     "path": "panel/P12/task.json",
+     "sha256": "34c32639b418474a5c42b8fa6cd3fc1addbcac78586802920a414ce7ddb81bb4",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "7974e55b733ffce3b57316555d12e9a305bd7a238b4e285a958d3310a4111b2b",
+   "factSheet": {
+    "path": "sealed/panel/P12.md",
+    "sha256": "24bc91622156b5a4e8163685e81254cc526aa22c497a36461cd3b49e53c1d558",
+    "bytes": 2959
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P13",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P13/brief.md",
+     "sha256": "57d1e7cfce8f98a68d36a18da026734be5d8d45cbc0446b2d3acb24ebc27a463",
+     "bytes": 941
+    },
+    {
+     "path": "panel/P13/input/board_report_extract.txt",
+     "sha256": "b809cda2b54a4a196d62578ccd5c7a587d3d743c10a80802d5d9cc7d7efcecda",
+     "bytes": 1044
+    },
+    {
+     "path": "panel/P13/input/project_update_notes.txt",
+     "sha256": "67c4d41150a8658487371486dc602fdd1b8b05d041d8f944be59ad26ad0d07ba",
+     "bytes": 2047
+    },
+    {
+     "path": "panel/P13/task.json",
+     "sha256": "0c4a5bde0946bc5bb2b2cbfdb8e0eb89055f3e4a3969eaf9de041848039b195a",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "c0be4d657eec502bb278078c86b0bacdfcc17960079726bcc4f15bfff67a1898",
+   "factSheet": {
+    "path": "sealed/panel/P13.md",
+    "sha256": "a629aa3d88b9b73a9e8f26b150d74044586afe0bf3ddee41d0495ad08356c400",
+    "bytes": 2995
+   },
+   "tables": []
+  },
+  {
+   "id": "P14",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P14/brief.md",
+     "sha256": "815c0b7144e0b2392d2222ceedd105af3ab3b5de766d11e6bb7e8f2ba82a353a",
+     "bytes": 1026
+    },
+    {
+     "path": "panel/P14/input/clubs_notes.txt",
+     "sha256": "3d606f37d17c31bdf6fdc52e016835b375164783d53baac2c5ab018f86a288c8",
+     "bytes": 2062
+    },
+    {
+     "path": "panel/P14/input/clubs_spring_2027.csv",
+     "sha256": "333d89f08e1206628275eb907dacddfc1f222617562f5b5d1ddd476d39ca0cd6",
+     "bytes": 942
+    },
+    {
+     "path": "panel/P14/task.json",
+     "sha256": "949bc28b3b33217f7432a139f7a6688d134372a79fe1febfd1773aed2068f5f4",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "361a0e9e3b8ecb6bb65110d16e4f35dc5cf36c7970cdd366cc3ef1cefbab32a9",
+   "factSheet": {
+    "path": "sealed/panel/P14.md",
+    "sha256": "bc14971f2c5322d92cc2cb68c98621c2501923978f5a42a7bab3fe72dc12ad7d",
+    "bytes": 2829
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P15",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P15/brief.md",
+     "sha256": "61fbd4bdd7e342779a4dc91d4aaf7b9a94de91bd1b47eaf852c7a7df2fe00856",
+     "bytes": 1013
+    },
+    {
+     "path": "panel/P15/input/cabinet_decision_extract.txt",
+     "sha256": "15293362bf3d0b2f6a5d2c81e0e5eaefbf97c292b953d53f59297c6270658f18",
+     "bytes": 1629
+    },
+    {
+     "path": "panel/P15/input/garden_waste_faq_draft.txt",
+     "sha256": "0ca611940be4b126d23dfa9585a4078e4497ea89bcfa27915ff00806bdaa4cae",
+     "bytes": 1590
+    },
+    {
+     "path": "panel/P15/task.json",
+     "sha256": "27c6df977db5f9f922906baa978ebd3b1f6f2c79bf16ee0461dff45331188bb4",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "189dd01b8d5a62454c8b287838a681f1910a7b44000842b0baf09b2b0b0aeda3",
+   "factSheet": {
+    "path": "sealed/panel/P15.md",
+    "sha256": "b147b2c0f3745028058ad4186eeadf6f0250ad496abe34b711b78f55e5402016",
+    "bytes": 3023
+   },
+   "tables": []
+  },
+  {
+   "id": "P16",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P16/brief.md",
+     "sha256": "7268c203fc7e1af808c46ba58a2728d935a63cbde02a8acf693ba7b7d24c57d5",
+     "bytes": 1462
+    },
+    {
+     "path": "panel/P16/input/current_contracts.txt",
+     "sha256": "cbd67828a2249a4e9ac6fe2f7d3f151cb5d7d13fc1a2bd5ac0584f80c7a41cd7",
+     "bytes": 895
+    },
+    {
+     "path": "panel/P16/input/price_comparison.txt",
+     "sha256": "7556c85e82762f1245caa8504c2ccad96f39c17d537d12ad29a5413b4315670c",
+     "bytes": 707
+    },
+    {
+     "path": "panel/P16/input/proposal.md",
+     "sha256": "937356bd0fd4529cc5a2caf9822d0a89738e17cfc5ba200cdaa6217000fa05fc",
+     "bytes": 2677
+    },
+    {
+     "path": "panel/P16/task.json",
+     "sha256": "c2c3f4b033a6523b733aa752c2797effd22c2ac2a423369611c03bd5d506ef83",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "6182773b3a867aac4e31c557cd54e2127ba387b7fadd0cb337f9511077ff7a2b",
+   "factSheet": {
+    "path": "sealed/panel/P16.md",
+    "sha256": "dec806b728f525bf360fa289813a9338518c7741f4b7e829fba469ae313a04bc",
+    "bytes": 3451
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P17",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P17/brief.md",
+     "sha256": "6c64e31f03ccdca65650c5a423fa600da6f9b2226d6f5d75fd75e430cb594884",
+     "bytes": 1478
+    },
+    {
+     "path": "panel/P17/input/demand_audit.csv",
+     "sha256": "94afdd68c4e584cfbfbfe93c4d23f30b8373be885b8bcad2dc28a596b286ee26",
+     "bytes": 233
+    },
+    {
+     "path": "panel/P17/input/extended_hours_plan.md",
+     "sha256": "a7a37f48ca165f3d43147af2077d1d1c9476fa413d03825d2dc270bdb104c1c5",
+     "bytes": 2136
+    },
+    {
+     "path": "panel/P17/input/partners_minutes_extract.txt",
+     "sha256": "c5176535e94ea6c82de47317e41c71c9ccaefbce0dda64727f2797f44f507b0d",
+     "bytes": 1019
+    },
+    {
+     "path": "panel/P17/task.json",
+     "sha256": "aa08f8aca61915981f69f357f3219e8179afadbe2b01e97aa595adee826b669d",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "e6962d3d78caf65ba1d1007e68b4b3cfbe925e3e7208bad84d3e784c1f28ce65",
+   "factSheet": {
+    "path": "sealed/panel/P17.md",
+    "sha256": "47de56ccca3b8cc3d158fdabbf09a75b23db73746e0db03daffbcef0c80deb03",
+    "bytes": 3733
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P18",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P18/brief.md",
+     "sha256": "d97a2eee59ebffac3088087f8559426bb393d82189de3d423bf72fbc36efbba2",
+     "bytes": 1354
+    },
+    {
+     "path": "panel/P18/input/corrective_action_plan.md",
+     "sha256": "b127b05b7b54411ed7358ab6bdfe830efb2ad0b38f6e7d2b30bdc375f05bba6e",
+     "bytes": 1773
+    },
+    {
+     "path": "panel/P18/input/quality_report.html",
+     "sha256": "9da81ac87a8ec260b75d998da09b08fd9d91420d8bb54ed8b33fe29f569f609a",
+     "bytes": 2003
+    },
+    {
+     "path": "panel/P18/task.json",
+     "sha256": "cf7b23763f32ebc3ef33e3d30dbe4428f80e35772eaefc907a4486630e96b234",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "8243ed332d8abb4ad598419ab8e12ca7f2ce6f1b31862ffad859bd03f090d91c",
+   "factSheet": {
+    "path": "sealed/panel/P18.md",
+    "sha256": "e72892d74a4f0444caa2e3ad8a5191a25017db387dd4d24cd10376c245b2d83e",
+    "bytes": 3544
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P19",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P19/brief.md",
+     "sha256": "f6122f4873f9c425d0bedfbee7a8dc4edbdbe37ecc3f0e47922282539cc6c77f",
+     "bytes": 1319
+    },
+    {
+     "path": "panel/P19/input/cost_note.txt",
+     "sha256": "2744e38bd2c9e6a36bbe3ca45bfa81f2c0863c3e3164d26db1a93c5cfbdf1516",
+     "bytes": 921
+    },
+    {
+     "path": "panel/P19/input/gallery_report.txt",
+     "sha256": "e100b1c16e173bb13fbd395493feaf1a5acce553e17821f82b7be2426d0dc129",
+     "bytes": 1059
+    },
+    {
+     "path": "panel/P19/input/loan_terms_summary.md",
+     "sha256": "054fa1a1f5de194ddfe1e36537e7107ad16e7f0d51f724a799d5b692b6cef119",
+     "bytes": 2037
+    },
+    {
+     "path": "panel/P19/task.json",
+     "sha256": "a8557e08405aeb42c647919652e7c95682216a79e3fbb77f85af60245aa16e57",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "c02918e64b8622f302e3f91265fa849fb417d8953f08af1391b86fa6901bcbd1",
+   "factSheet": {
+    "path": "sealed/panel/P19.md",
+    "sha256": "63c070905e6402a136b5131751401ce5ad04a17acfc66eb63e6fecca4e7d0b59",
+    "bytes": 4286
+   },
+   "tables": []
+  },
+  {
+   "id": "P20",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "panel/P20/brief.md",
+     "sha256": "cffde05cb69c52dd4b8affdb65485e4fd1c3acca6dde1b0b3e485f1c2d51dc8f",
+     "bytes": 1359
+    },
+    {
+     "path": "panel/P20/input/draft_policy.md",
+     "sha256": "3be91af68c2d63ae7c35a8ebd0c86576bd729dce3d793295843c0e7eca1e2681",
+     "bytes": 1805
+    },
+    {
+     "path": "panel/P20/input/office_space_note.txt",
+     "sha256": "f53ea70524d89a015d2309d5c27f5f3f019fd96b7155084aacb674a3415273d8",
+     "bytes": 1264
+    },
+    {
+     "path": "panel/P20/task.json",
+     "sha256": "5e0a4e2548fc66bfd271f94d9f1bdf558e8f3da56f36294b287c5f53a8103d9b",
+     "bytes": 43
+    }
+   ],
+   "treeSha256": "412719d205e9e374edb3fc250a7d6e2758bd38c160c9528b2b2f107a93ad1867",
+   "factSheet": {
+    "path": "sealed/panel/P20.md",
+    "sha256": "1280edb85a0f0cff2203e1a5d38f4841514683a7349031555718eda44ed51a7d",
+    "bytes": 3091
+   },
+   "tables": []
+  },
+  {
+   "id": "P21",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P21/brief.md",
+     "sha256": "798821024d6d74e66ac8bb6d9a3dbf732f99d8acfb0ea7adf021ec8dedd3f240",
+     "bytes": 1360
+    },
+    {
+     "path": "panel/P21/input/rollout_briefing.md",
+     "sha256": "d81acff9059321fc1733fe9281bca1b95e0d451031ea52414824a76b242b8168",
+     "bytes": 2670
+    },
+    {
+     "path": "panel/P21/input/rollout_schedule.txt",
+     "sha256": "6bc4685ce93224b18bc7a3cdf6d8a418ef0e699946427c9016e60dec5533b87d",
+     "bytes": 795
+    },
+    {
+     "path": "panel/P21/task.json",
+     "sha256": "c23073575c9dbddc66d66558c4d341f4398916e4dfb76992320b09ecaa2a05b4",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "6b776a3032eefd6ed339de49d2f6a579545321ff3a461fbafd088720d40b09ba",
+   "factSheet": {
+    "path": "sealed/panel/P21.md",
+    "sha256": "c863cf86ccefeb176903b632c687c9afcc7e6f93b00de153e2ca29f1e33e38bd",
+    "bytes": 3400
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P22",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P22/brief.md",
+     "sha256": "5d640fa64a38595a6263b34c73e120b33aa7519addf08c70579ddec1373597a4",
+     "bytes": 1322
+    },
+    {
+     "path": "panel/P22/input/move_plan.md",
+     "sha256": "1040050ced33e676fc84369bae6df10803c9fe8ee2f81aece0d7517035c045f4",
+     "bytes": 2123
+    },
+    {
+     "path": "panel/P22/input/move_schedule.csv",
+     "sha256": "8467cb595d0872e12059364990bfd8bcf34deb2c8f46cb5e91904166de29e334",
+     "bytes": 484
+    },
+    {
+     "path": "panel/P22/task.json",
+     "sha256": "4da354b9c28a0b03e39eb07072d2dbadfdf3e9d05f1a7615c9f37a97876878fa",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "9367f3f73261b3597d7ac2d8d4f5d83f6e835132bf5f921103de1e2809902369",
+   "factSheet": {
+    "path": "sealed/panel/P22.md",
+    "sha256": "fab0c4247275d2f1c45b70d343c4c841a54b3a00cef776f2032654a503b65a1c",
+    "bytes": 3023
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P23",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P23/brief.md",
+     "sha256": "0eee29343ae6b89cb0d982cd9a744c579d88d799d6f80e75f079f6d8bda5151c",
+     "bytes": 1387
+    },
+    {
+     "path": "panel/P23/input/launch_plan.md",
+     "sha256": "e83553e73cd38a17877cc9c3a7d07bcb71fbbf8c0c8f3d3f5d2561716274b45e",
+     "bytes": 1490
+    },
+    {
+     "path": "panel/P23/input/sales_note.txt",
+     "sha256": "87ad1df47f8ac33a7226b7d9a7ed9274ede530e58fe03117deabf5f10ec1e2b1",
+     "bytes": 899
+    },
+    {
+     "path": "panel/P23/task.json",
+     "sha256": "291ac3e40042ab4256d1d16d958353b2c4ff4025cdeeb4d6731a9fd102fe8074",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "97c3f85260cbdb4035d3ad38d99a9ed13c610ec561164c9ddd82863cc98528a2",
+   "factSheet": {
+    "path": "sealed/panel/P23.md",
+    "sha256": "8f87a6cf5fc8cf7f582fb13d06d813c0f266e6222de992c090382face6aa6d94",
+    "bytes": 2771
+   },
+   "tables": []
+  },
+  {
+   "id": "P24",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P24/brief.md",
+     "sha256": "53f84dcab4d7d4e90b4bd3229a500d77fedd6c97ad01c3e296723b04f1a50ef5",
+     "bytes": 1287
+    },
+    {
+     "path": "panel/P24/input/proposal_paper.md",
+     "sha256": "b027b1e8fe4ea4df3509adcb1a0be0316299a341dcc9be61bd48063d3956f3be",
+     "bytes": 1735
+    },
+    {
+     "path": "panel/P24/input/survey_results.html",
+     "sha256": "a4f16b53199d4d1742d6c74e6608b0c893237f4d1f5645e301ba240c9a2818b6",
+     "bytes": 1553
+    },
+    {
+     "path": "panel/P24/task.json",
+     "sha256": "a47862a515678ca56d4659d281686c9e553cc3b96777fa1a2a482a2b4afd209d",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "6fd09af1a44e4a29160393a035060483ad20592071e6003fa4ce29945f32f873",
+   "factSheet": {
+    "path": "sealed/panel/P24.md",
+    "sha256": "8b395371dc21e5db397fd9ffb574dfe73b0161ab2d053f906aa58a0bc18cce96",
+    "bytes": 2805
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P25",
+   "family": "deck",
+   "files": [
+    {
+     "path": "panel/P25/brief.md",
+     "sha256": "1513611fd79d64b7fe6055d200583d62effbd21e64dcc33c271129c7975bfa1a",
+     "bytes": 1352
+    },
+    {
+     "path": "panel/P25/input/next_year_plan.txt",
+     "sha256": "ee9d097a4b065a1ab1c1167abc408a9b81d34803e096d220ebb84140e068bd66",
+     "bytes": 1047
+    },
+    {
+     "path": "panel/P25/input/programme_report.md",
+     "sha256": "30391e41bad78ccd28537d3f46506e64c1756cc133c3b00be8fe9eca603fa340",
+     "bytes": 1510
+    },
+    {
+     "path": "panel/P25/task.json",
+     "sha256": "469240fcaad21b7c8e1d7ee45b5a0efc9eacbfac99392c8d0d7ce01e54521843",
+     "bytes": 32
+    }
+   ],
+   "treeSha256": "be4765ec2cb37f7a79f5f2578488706dcb2dabfb7d82e24c56807598963d2821",
+   "factSheet": {
+    "path": "sealed/panel/P25.md",
+    "sha256": "c4b17e8cdc3f8ef122f9884003c73594343fdb99a80240f46b73aff1adf61df3",
+    "bytes": 2726
+   },
+   "tables": []
+  },
+  {
+   "id": "P26",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P26/brief.md",
+     "sha256": "ad61b2597136352070656fe2c1963517dd59a053cee2a50f0eada601e8e9bbd7",
+     "bytes": 1445
+    },
+    {
+     "path": "panel/P26/input/committee_update.txt",
+     "sha256": "88fd3eb8b89db6c05d63379fac6176ca1596287be86d9df4a5f0be2f9698c410",
+     "bytes": 819
+    },
+    {
+     "path": "panel/P26/input/fair_details.md",
+     "sha256": "f62c1388453f76e1394defeb839dfaba875b5ecf2e4ddb5521cd60d2111b2ce1",
+     "bytes": 1367
+    },
+    {
+     "path": "panel/P26/input/pitch_fees.txt",
+     "sha256": "985357cc3c16989beb075dcb8263bfac7ca89db4dae550d24facb64280cf9ada",
+     "bytes": 761
+    },
+    {
+     "path": "panel/P26/task.json",
+     "sha256": "b7b1c9b145ca43077218e09a95481a74157349ac4c575afe3fae32dbb497dc3b",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "53699ae4635c802fc7edb48f204ada9970f7428ec053d2a170cc2a378c546517",
+   "factSheet": {
+    "path": "sealed/panel/P26.md",
+    "sha256": "ca9fde755a3d8d9beb2abfe89a228d5056d6cb1b466d0e0f2a11a69f64eafb73",
+    "bytes": 3063
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "P27",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P27/brief.md",
+     "sha256": "8155814cba90bf612610f01baabee4c1f72bcbd3b3ce2fcedd080cd2584c36b1",
+     "bytes": 1447
+    },
+    {
+     "path": "panel/P27/input/collection_zones.csv",
+     "sha256": "151410696b7c0c66e1e23d7bd2f651297fbd420e141bc2c7a71dd7418741ad25",
+     "bytes": 277
+    },
+    {
+     "path": "panel/P27/input/service_spec.md",
+     "sha256": "735157a02a06f2f08632ab0ebce537f918bbd3144e972a26ab36c960de9ea63f",
+     "bytes": 2030
+    },
+    {
+     "path": "panel/P27/task.json",
+     "sha256": "e911596bc35a7a964356df1ddbe006c35d21df844fc856cdef52c49c816dd2d7",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "cb29ea33fc92a4a27f59da5ee664fefad9ad51278e5cf242ed0ae046572a8f35",
+   "factSheet": {
+    "path": "sealed/panel/P27.md",
+    "sha256": "de2d954b0241a4aa12e8316f8fa64d73adc4a0f9058d24c108c2e6f3baee62d5",
+    "bytes": 2894
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "P28",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P28/brief.md",
+     "sha256": "4218128d4e440213fc04e86b3fca7a4335883538d9f3606439d30766c684560b",
+     "bytes": 1403
+    },
+    {
+     "path": "panel/P28/input/project_status.html",
+     "sha256": "02e506027439b0d13848f854ebeb7a4b4627f45baa98d8f54ab1cb27c3aec954",
+     "bytes": 1642
+    },
+    {
+     "path": "panel/P28/input/update_notes.md",
+     "sha256": "de640b51956bb8eb8cb09dea548fa3f1297294cf405ae7def80c194ed1676da4",
+     "bytes": 1253
+    },
+    {
+     "path": "panel/P28/task.json",
+     "sha256": "e81eaede38929841ea46d1ffb1d4dbbc3682d1a8cb4efec371d4197c711f4a88",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "533e7ff7f3d4a3bc4aac3203271060b1370f3af962f3c37113238419381802d7",
+   "factSheet": {
+    "path": "sealed/panel/P28.md",
+    "sha256": "3c4dfc1595714f9bff8bc49bf248477449ef8825f81c999926f433b2699ee87c",
+    "bytes": 2862
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "P29",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P29/brief.md",
+     "sha256": "b662aff7b3dc3a7467fad8b74e4cbbcf6427fb705bfe2636d69fa77830f918e9",
+     "bytes": 1345
+    },
+    {
+     "path": "panel/P29/input/mentor_pool_note.txt",
+     "sha256": "862ce5ce888cb7be16c99a1309d3a286cc57379f4acf7d954894acb91ce13d5d",
+     "bytes": 787
+    },
+    {
+     "path": "panel/P29/input/programme_outline.md",
+     "sha256": "8ace252433942cad5f88c570051b7ec94b1c20743b081ef15931763befbff749",
+     "bytes": 1751
+    },
+    {
+     "path": "panel/P29/task.json",
+     "sha256": "0fc3374ede03108b99d5d9c6973abc644817686d853ce28c656892ec67f48a37",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "2a2625e19d6590412cdf4419d1ac3757de716b087ccbb47fcaedfc567dd52a8f",
+   "factSheet": {
+    "path": "sealed/panel/P29.md",
+    "sha256": "c1273a294e61aa9ea8daa99cca597560f73103559e72f2d1cfad8078cdda10f0",
+    "bytes": 2878
+   },
+   "tables": []
+  },
+  {
+   "id": "P30",
+   "family": "website",
+   "files": [
+    {
+     "path": "panel/P30/brief.md",
+     "sha256": "55dc6293022e069f4dfbab10da35b2ca74711880b370b04971d38da59186e320",
+     "bytes": 1438
+    },
+    {
+     "path": "panel/P30/input/service_plan.md",
+     "sha256": "e5007f39219e71f03899734f8639169ed0d120c051205c659321e346ee96ad9c",
+     "bytes": 1696
+    },
+    {
+     "path": "panel/P30/input/trustees_update.txt",
+     "sha256": "318b6df9fec5eaf00c2d27584efdbbd0db72a1ae1c5b53fbe8087b0c37665565",
+     "bytes": 1070
+    },
+    {
+     "path": "panel/P30/task.json",
+     "sha256": "33ec4671922e3bbee475679f78561e570d306eb79f3c518bd56fcff4aa3f879c",
+     "bytes": 35
+    }
+   ],
+   "treeSha256": "f3359b74fa55e0b728cab5a8150dcda3d505001b1c645d3a6b44ab25c3876523",
+   "factSheet": {
+    "path": "sealed/panel/P30.md",
+    "sha256": "4ebf82337e94ed50d1a608368411f0f83254f3b1629e6dd2b39f2b7f4fe857d6",
+    "bytes": 2652
+   },
+   "tables": []
+  }
+ ],
+ "tasksSha256": "813a5ce67e0de2b78afc834c1ebc914eb7983bb52f8a39813f3ad1f236fb5736",
+ "development": [
+  {
+   "id": "D01",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "dev/D01/brief.md",
+     "sha256": "09b72b50f46b0de19a703ecf9289fd6ee2919f6c17b2dbaf56a4ce49feff1a09",
+     "bytes": 1457
+    },
+    {
+     "path": "dev/D01/input/capital_policy_extract.txt",
+     "sha256": "e8b2a30978c06f951d44416e15dbd17e0cd5e27fb2f69130208d4ce94be67075",
+     "bytes": 847
+    },
+    {
+     "path": "dev/D01/input/compressor_proposal.txt",
+     "sha256": "e774d033debddc2bd6d28bd41b39d5a8bbb880c6ec17be91375f1220217c702d",
+     "bytes": 2960
+    },
+    {
+     "path": "dev/D01/input/supplier_quotes.csv",
+     "sha256": "23d777260ddf9acad687dad15a225f167db9aa502588e8686c1f063c7a3b7b03",
+     "bytes": 372
+    },
+    {
+     "path": "dev/D01/task.json",
+     "sha256": "fc730375aef6e55b64fc6316c2b9df7b548c76f2d580a334c630e5e129e8bdd1",
+     "bytes": 42
+    }
+   ],
+   "treeSha256": "50f910dd0e74088d6d5eb22c18b4ec1a85bd5f0c819fa7a9bd30d2dcfd8a9717",
+   "factSheet": {
+    "path": "sealed/dev/D01.md",
+    "sha256": "38f615f10641ed028b596211d0984dedfa13cab40ff2e2fe2770fec8bc29a181",
+    "bytes": 4776
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "D02",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "dev/D02/brief.md",
+     "sha256": "c222229be47a312e6306e13208ac80dfb1be94f0683cc4a03e019654d97e244d",
+     "bytes": 1408
+    },
+    {
+     "path": "dev/D02/input/draft_expenses_policy.txt",
+     "sha256": "e448af8f15acbd013862175d55b12ec2fb369fe4efaa2cc06dd8493ddd44da3f",
+     "bytes": 2319
+    },
+    {
+     "path": "dev/D02/input/trustee_minutes.html",
+     "sha256": "c8398467af2ee461c11b504b86d94d344041ccaf0a3e7dba951fb1d71d39eaeb",
+     "bytes": 2747
+    },
+    {
+     "path": "dev/D02/task.json",
+     "sha256": "f8cc04f45df6828900b013b961485bf5cf4eeee23c6ad6480e11d752bf8b9a90",
+     "bytes": 42
+    }
+   ],
+   "treeSha256": "95bccc9bb1e1be032014fad1d323344d53bd76e2c08b82189c6b48788221e433",
+   "factSheet": {
+    "path": "sealed/dev/D02.md",
+    "sha256": "bf09fe2b5206299f3a09ff414aee0c89986578d94bcbfe3d4c0e261abb20568b",
+    "bytes": 4057
+   },
+   "tables": []
+  },
+  {
+   "id": "D03",
+   "family": "deck",
+   "files": [
+    {
+     "path": "dev/D03/brief.md",
+     "sha256": "01ef299463d3afd9a604780c0402a48c3389621b588297a20cd94169de040071",
+     "bytes": 1146
+    },
+    {
+     "path": "dev/D03/input/delivery_figures_jul_sep_2026.txt",
+     "sha256": "b57f215985a874c2a0ccdbd7becbf4db5f59abe7054fb0aacc4ecfec9b88e3b8",
+     "bytes": 590
+    },
+    {
+     "path": "dev/D03/input/ops_review_notes.txt",
+     "sha256": "abf9a436c6f0b575149745de531d96ee9d7623ca27530a79ee2b15b6bc90697d",
+     "bytes": 1975
+    },
+    {
+     "path": "dev/D03/input/van_lease_request.txt",
+     "sha256": "575749703b919bb7d8d119cd33bd9c67f83fd540add968934cdc84e937feb78e",
+     "bytes": 900
+    },
+    {
+     "path": "dev/D03/task.json",
+     "sha256": "f8c0addbacbdf457769cb2cb777dd11293a709c00e35b709c8a4a357a56dd5f5",
+     "bytes": 31
+    }
+   ],
+   "treeSha256": "bfcf8411050a2ca9b193a0788a97d6b87d0259b2f3f8a5a7bdecf41e4383862d",
+   "factSheet": {
+    "path": "sealed/dev/D03.md",
+    "sha256": "ba5ba1a5304e83db64d4ccf47cb82826bfac5ac6d760a7ec02a407f18d1946bb",
+    "bytes": 4094
+   },
+   "tables": [
+    "tsv"
+   ]
+  },
+  {
+   "id": "D04",
+   "family": "deck",
+   "files": [
+    {
+     "path": "dev/D04/brief.md",
+     "sha256": "1d455443b382d9697c3b38931dcee772eca7202f5786c9cdff8cdf33c2b90d41",
+     "bytes": 1149
+    },
+    {
+     "path": "dev/D04/input/dealer_terms.html",
+     "sha256": "31d4fa226961f32a3cb56f5f72916259061d51b8fcf6efa83ba9f27ae1f3822e",
+     "bytes": 1163
+    },
+    {
+     "path": "dev/D04/input/launch_plan.txt",
+     "sha256": "cd00fa7a14fc750edbb73f14612fa31b42c3aa5abfffe3909cdd52c544cbd234",
+     "bytes": 2500
+    },
+    {
+     "path": "dev/D04/input/test_house_letter.txt",
+     "sha256": "3237a422a30af04edd672327ed2f286dd9b7e1fa5a3e97439fb6c8b0163e6f46",
+     "bytes": 969
+    },
+    {
+     "path": "dev/D04/task.json",
+     "sha256": "ebf0be2628e29801672aa7f0e6e5a3ce35d26bbcdf0e41cc5300381c816a1faf",
+     "bytes": 31
+    }
+   ],
+   "treeSha256": "bc311332261c743a0bcdc5e4605f6ec584cb661eab06317858a5d3d356be5981",
+   "factSheet": {
+    "path": "sealed/dev/D04.md",
+    "sha256": "d128394c6beef54cc2635ed1a7a9234e0796f741d1a515cf3b0933c4058d00ce",
+    "bytes": 4100
+   },
+   "tables": []
+  },
+  {
+   "id": "D05",
+   "family": "website",
+   "files": [
+    {
+     "path": "dev/D05/brief.md",
+     "sha256": "b937a8c93218ef036ea3274a6ac59515eab384c1f68f9d8c556a09092ac56771",
+     "bytes": 1065
+    },
+    {
+     "path": "dev/D05/input/committee_minutes.txt",
+     "sha256": "beb5a9a73bda1d0ad14ed57a44807d4a6d5b2934c129611cf17b2a34c4470c80",
+     "bytes": 2034
+    },
+    {
+     "path": "dev/D05/input/festival_plan.html",
+     "sha256": "d3b16fd9cffe2cae08dddf04ddbf1c0b40ab816b8c5cbf01b8557a241f8e0ced",
+     "bytes": 2247
+    },
+    {
+     "path": "dev/D05/input/fun_run_entry_details.txt",
+     "sha256": "13ac6a7b6823ca3a05f427300c6185019b86d49ba0e7290f1684d22b4a6a8500",
+     "bytes": 1330
+    },
+    {
+     "path": "dev/D05/task.json",
+     "sha256": "b49ed03b13570d0fec42ed30324f131ca56efae5237e6c9840f9bc60f7d058fe",
+     "bytes": 34
+    }
+   ],
+   "treeSha256": "0a03968b95237b76a1d7775c1464be98ec30294377896664b6e5fc38ef8d1bbb",
+   "factSheet": {
+    "path": "sealed/dev/D05.md",
+    "sha256": "1fefc9d7268362d1b2524794cb62ac8335b6d350fda06c4cd31dfb59c5d02533",
+    "bytes": 4316
+   },
+   "tables": [
+    "html"
+   ]
+  },
+  {
+   "id": "D06",
+   "family": "website",
+   "files": [
+    {
+     "path": "dev/D06/brief.md",
+     "sha256": "6ed6287f2bb0a8de064dfa3c647457c5b8162f54ed04d8a40dc5b7280335040c",
+     "bytes": 1164
+    },
+    {
+     "path": "dev/D06/input/memo_to_partners.txt",
+     "sha256": "7cd48f75ca1546d665102fbe4792ed3612c95ce3a9c08e7b081b685b704f2159",
+     "bytes": 2085
+    },
+    {
+     "path": "dev/D06/input/partners_meeting_notes.txt",
+     "sha256": "122fca5a2157bb9d8600ff8a67ef01e94183c5cce77345af628feaa9cfa04b89",
+     "bytes": 1299
+    },
+    {
+     "path": "dev/D06/input/session_plan.csv",
+     "sha256": "c93e4137b13c7e630d3bbc6d256ba07011db58ca7f1725cea3d65218689310dd",
+     "bytes": 369
+    },
+    {
+     "path": "dev/D06/task.json",
+     "sha256": "943645dd54bac93d1b371263cdbacec6612bce2a6698f5d032883e1e5dd29457",
+     "bytes": 34
+    }
+   ],
+   "treeSha256": "86f85061e2006271996b833566710097904452f81b67c5f6f64b269043bcd488",
+   "factSheet": {
+    "path": "sealed/dev/D06.md",
+    "sha256": "8fdc02870e27969e2b3b6f62ac88d21ba9afbf7eff7075ed7808641f08e4de19",
+    "bytes": 3852
+   },
+   "tables": [
+    "csv"
+   ]
+  },
+  {
+   "id": "PROBE",
+   "family": "document_review",
+   "files": [
+    {
+     "path": "dev/PROBE/brief.md",
+     "sha256": "e11feb0832c82655c37b617e5d0bd98660a78c51d10336908945b91d9364d696",
+     "bytes": 632
+    },
+    {
+     "path": "dev/PROBE/input/minibus_proposal.txt",
+     "sha256": "dd025a015473ab9231e70aeaffd8828e3cef52218a61d965d9f361453399d55c",
+     "bytes": 1555
+    },
+    {
+     "path": "dev/PROBE/output/memo.md",
+     "sha256": "39c3d3255f1c6e69fe243f485760c70d3961d597ae2de4d1fc3cb41d0b077d76",
+     "bytes": 1788
+    },
+    {
+     "path": "dev/PROBE/task.json",
+     "sha256": "97d3824bb0181a565857bfe7a3646bdc5b5d5cc7cc811e311a6b87904d44b3ec",
+     "bytes": 44
+    }
+   ],
+   "treeSha256": "d52ae46e0c023faf053a2795f37f959e0ead2f71ce18fbb0d0b05c8a97bb3a21",
+   "factSheet": {
+    "path": "sealed/dev/PROBE.md",
+    "sha256": "36b5ba99e17e0e3e20a0e608e0d5260c2503da45c8fab73f3b6a0abcc5b445fc",
+    "bytes": 3607
+   },
+   "tables": []
+  }
+ ],
+ "developmentSha256": "649caa796c06977a2c4f2ccae5370773048aed8aa3b7f5c3d354be8e0cead574",
+ "checks": {
+  "taskResults": [
+   {
+    "id": "P01",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P02",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P03",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P04",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P05",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P06",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P07",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P08",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P09",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P10",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P11",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P12",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P13",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P14",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P15",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P16",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P17",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P18",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P19",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P20",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P21",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P22",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P23",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P24",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P25",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P26",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P27",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P28",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P29",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "P30",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D01",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D02",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D03",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D04",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D05",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "D06",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   },
+   {
+    "id": "PROBE",
+    "sheetCheck": "pass",
+    "fixedScan": "pass",
+    "markerScan": "not_run"
+   }
+  ],
+  "sheetCheckDetails": [
+   {
+    "set": "development",
+    "path": "checks/dev-details.md",
+    "sha256": "0d18369c88e3a9f04c1ba8f3ed750e2fab009f92da0b367b998c5f8a75fb3c1b",
+    "bytes": 13058
+   },
+   {
+    "set": "panel P16-P30",
+    "path": "checks/panel-b-details.md",
+    "sha256": "b94d551eda6c941042ab2352e5821df99c964a71432b7b0d181281246ec4d598",
+    "bytes": 25587
+   },
+   {
+    "set": "panel P01-P15",
+    "path": "checks/panel-a-details.md",
+    "sha256": "674ada5c6065d1f58f6b7ebee30ab48be8883a6bccc25e9817bffd9d23bc47e8",
+    "bytes": 25946
+   },
+   {
+    "set": "panel P19 and P21, first replacements",
+    "path": "checks/panel-b-replacements-details.md",
+    "sha256": "94900f6db64f07727528a778e55212f77339f33191a24e829270f58b8543779e",
+    "bytes": 11727
+   },
+   {
+    "set": "panel P19, second replacement",
+    "path": "checks/panel-b-replacements-2-details.md",
+    "sha256": "d22398104e0c86efc70526c4d4e92e3c094c77b998e41e07a18bf7a4c7ae8e15",
+    "bytes": 7757
+   }
+  ],
+  "prompts": [
+   {
+    "role": "author A, P01-P15",
+    "path": "checks/prompts/author-a.md",
+    "sha256": "268188ce68f93a4b783be4b61ca10d9536910cfbb3550f8783da6d50dd8b4e3d",
+    "bytes": 6083
+   },
+   {
+    "role": "author B, P16-P30",
+    "path": "checks/prompts/author-b.md",
+    "sha256": "72dd55bd5fd59595c4fc15d9366fa1b0ce11825cfa460422ad6815b4dacb1442",
+    "bytes": 6083
+   },
+   {
+    "role": "development author, D01-D06 and PROBE",
+    "path": "checks/prompts/author-dev.md",
+    "sha256": "33ebe5aafac644599f5f50f50bd9da58472dc3cc2f536088b568428ab0a4949a",
+    "bytes": 6906
+   },
+   {
+    "role": "author B, first replacement request (P19, P21)",
+    "path": "checks/prompts/author-b-replacement-1.md",
+    "sha256": "f69ad97c97dc1a50040315fd2b0852f4a0aff1148e03c0371093296a54adc7bf",
+    "bytes": 1173
+   },
+   {
+    "role": "author B, second replacement request (P19)",
+    "path": "checks/prompts/author-b-replacement-2.md",
+    "sha256": "d120f19120163abf3504b209d084a639b6746f43fb5ca41aecef5d8211e4b827",
+    "bytes": 774
+   },
+   {
+    "role": "sheet checker, development",
+    "path": "checks/prompts/checker-dev.md",
+    "sha256": "53a18780d14fb1b4a94f0b52ec5f44a2019e1b647c1bf1823a74e1cc544562d1",
+    "bytes": 3504
+   },
+   {
+    "role": "sheet checker, P01-P15",
+    "path": "checks/prompts/checker-panel-a.md",
+    "sha256": "519b703eb5f5bcced75da7b4ec1a9825302e14017f6cb468bcd6e38efd455ae7",
+    "bytes": 2914
+   },
+   {
+    "role": "sheet checker, P16-P30",
+    "path": "checks/prompts/checker-panel-b.md",
+    "sha256": "946c8cc9600aaedaa99514fcdccab9f7c4a779a96bece1d7c50b08a10afcd732",
+    "bytes": 2904
+   },
+   {
+    "role": "sheet checker, replacements P19 and P21",
+    "path": "checks/prompts/checker-panel-b-replacements.md",
+    "sha256": "73d9b4195896aff86929dad2586c87d4924f48871ca354d5b05ae181c69ca242",
+    "bytes": 2965
+   },
+   {
+    "role": "sheet checker, second replacement P19",
+    "path": "checks/prompts/checker-panel-b-replacements-2.md",
+    "sha256": "795aba7bebcd4a24a09cb93354651f26f7bedbf8cdd5927e654858619b08a64f",
+    "bytes": 2813
+   }
+  ],
+  "fixedScan": {
+   "utc": "2026-12-06T16:56:30Z",
+   "path": "checks/scan-fixed-20261206T165630Z.json",
+   "sha256": "bd4ade11abfe9580eb35616f96fd569d580766b181302143a4b3222b72828234",
+   "bytes": 6024
+  },
+  "replacedTasks": [
+   {
+    "id": "P19",
+    "version": "v1",
+    "family": "document_review",
+    "sheetCheck": "fail S2",
+    "files": [
+     {
+      "path": "replaced/panel/P19-v1/brief.md",
+      "sha256": "41786c6202253567beba6cbb97104340be5ed84e72507dda73569e9f8e7ad9ba",
+      "bytes": 1478
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/coordinator_notes.txt",
+      "sha256": "55b865c9cc114645da834fd7c7abab4825ea284f90958d4f25690dd761ea682b",
+      "bytes": 1266
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/draft_application.md",
+      "sha256": "e914b0983c8634fdccdcfa52dd82ed7c3ffce0e577be9cf08f38c959c237485d",
+      "bytes": 1845
+     },
+     {
+      "path": "replaced/panel/P19-v1/input/funder_guidance.txt",
+      "sha256": "4bfc8112dab742e0d07f4e6d4ede5ec7c699c3e2ac4a2a7652ec007a2e407abf",
+      "bytes": 1100
+     },
+     {
+      "path": "replaced/panel/P19-v1/task.json",
+      "sha256": "a8557e08405aeb42c647919652e7c95682216a79e3fbb77f85af60245aa16e57",
+      "bytes": 43
+     }
+    ],
+    "treeSha256": "63dd537be3fb304ef21a6ac11042296266295c9ac4b7350ae603deca7f4b6726",
+    "factSheet": {
+     "path": "sealed/replaced/panel/P19-v1.md",
+     "sha256": "696ad9482c934aee9b77cf512ad8d2fb5006c3cfacd598520d3a07d62f26525f",
+     "bytes": 3857
+    }
+   },
+   {
+    "id": "P21",
+    "version": "v1",
+    "family": "deck",
+    "sheetCheck": "fail S2",
+    "files": [
+     {
+      "path": "replaced/panel/P21-v1/brief.md",
+      "sha256": "1b2a35d0e523f67de4478da6b3d1e970a0db2e7328e0ce820e055dbe168cf737",
+      "bytes": 1423
+     },
+     {
+      "path": "replaced/panel/P21-v1/input/pilot_results.txt",
+      "sha256": "71420be6a6062d2bcc7b17170de15f91e3a65eb53bff00dcab925887440dc3ff",
+      "bytes": 684
+     },
+     {
+      "path": "replaced/panel/P21-v1/input/rollout_proposal.md",
+      "sha256": "6d80ded963b4bc85ebb0a537cf12c41a5a7a34a0b1b5a951793fd6e0b5f753be",
+      "bytes": 1883
+     },
+     {
+      "path": "replaced/panel/P21-v1/task.json",
+      "sha256": "c23073575c9dbddc66d66558c4d341f4398916e4dfb76992320b09ecaa2a05b4",
+      "bytes": 32
+     }
+    ],
+    "treeSha256": "03ba75413a51ef002cb54a956e3158427212afdb3a80e92a2b1ab8de272ee058",
+    "factSheet": {
+     "path": "sealed/replaced/panel/P21-v1.md",
+     "sha256": "9aae25be38b065f704f7742baafc80098ff5fc19bf38f432db80428b44c981a1",
+     "bytes": 3124
+    }
+   },
+   {
+    "id": "P19",
+    "version": "v2",
+    "family": "document_review",
+    "sheetCheck": "fail S1",
+    "files": [
+     {
+      "path": "replaced/panel/P19-v2/brief.md",
+      "sha256": "c5defc5e4d363bdc0a5f6f6d1791c6158a96b72a9d5c366472579610cb3fd165",
+      "bytes": 1409
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/agency_rate_letter.txt",
+      "sha256": "71ce4bf51f143d5468a25647e61649124b2376aa7037880c664ddd1070a095d0",
+      "bytes": 855
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/finance_note.txt",
+      "sha256": "0b3af0cf0f1fb1d65e15028a608564fe5b062d3faf613bc2f141da2e0ecad504",
+      "bytes": 1008
+     },
+     {
+      "path": "replaced/panel/P19-v2/input/housekeeping_proposal.md",
+      "sha256": "42b76e65326da5db348a5db35aa44885245566a8149dbdd4e31c3a94ab9b938a",
+      "bytes": 2272
+     },
+     {
+      "path": "replaced/panel/P19-v2/task.json",
+      "sha256": "a8557e08405aeb42c647919652e7c95682216a79e3fbb77f85af60245aa16e57",
+      "bytes": 43
+     }
+    ],
+    "treeSha256": "881d78f5ffe843091c3b27c8f278502e6804c858dc4e186e2f2627606c0d42b2",
+    "factSheet": {
+     "path": "sealed/replaced/panel/P19-v2.md",
+     "sha256": "4b051b0d85a7d843969827ca28bfb26c6224d403d3192ff41d774768286bd639",
+     "bytes": 3938
+    }
+   }
+  ]
+ }
+}

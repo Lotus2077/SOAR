@@ -1695,6 +1695,20 @@ describe("general runner stop on a repeated rejection (the harness review's B3, 
     expect(eventsOf(g, "host_validation_started")).toHaveLength(1); expect(g.requests).toHaveLength(4);
   });
 
+  it("ends with the stop's own reason where the check after the stop cannot capture the frozen draft or start its verifier", async () => {
+    const validating = (f: ReturnType<typeof fixture>) => eventsOf(f, "host_validation_started").length > 0;
+    const f = fixture([write, absent, absent, absent, finish], writer);
+    f.beforeListFiles(() => { if (validating(f)) throw new SandboxError("unavailable"); });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(eventsOf(f, "host_validation_finished")).toEqual([expect.objectContaining({ passed: false, checks: [], captureFailure: { code: "sandbox_unavailable" } })]);
+    const g = fixture([write, absent, absent, absent, finish], writer);
+    const create = g.create.getMockImplementation()!;
+    g.create.mockImplementation(async input => { if (validating(g)) throw new SandboxError("unavailable"); return create(input); });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(eventsOf(g, "host_validation_finished")).toEqual([expect.objectContaining({ passed: false, checks: [], verificationFailure: { code: "sandbox_unavailable" } })]);
+    expect(f.requests).toHaveLength(4); expect(g.requests).toHaveLength(4);
+  });
+
   it("counts only the same tool, arguments and output: other arguments are another rejection", async () => {
     const f = fixture([write, replace("first absent"), replace("second absent"), replace("third absent"), replace("first absent"), finish], writer);
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 6 });

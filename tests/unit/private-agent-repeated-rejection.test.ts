@@ -42,6 +42,10 @@ describe("what the repeated-rejection stop counts as a rejection", () => {
     expect(rejectionOf("check_claims", "{}", canonical({ passed: false, exitCode: 1, result: "not the check's object", stderr: "" })))
       .toMatchObject({ codes: ["check_claims_failed", "result_unreadable"], fields: [] });
     expect(rejectionOf("check_claims", "{}", canonical({ passed: true, exitCode: 0, result: '{"passed":true}', stderr: "" }))).toBeUndefined();
+    // A check that stopped at a ledger entry names the code it stopped by and the entry.
+    const stopped = JSON.stringify({ passed: false, code: "claim_quote", claims: [{ id: "C1", found: true }, { id: "C2", found: true }] });
+    expect(rejectionOf("check_claims", "{}", canonical({ passed: false, exitCode: 1, result: stopped, stderr: "" })))
+      .toMatchObject({ codes: ["check_claims_failed", "claim_quote"], fields: ["entry 3"] });
   });
 
   it("names a refused edit by its reason and path, and keeps its arguments in the identity", () => {
@@ -83,6 +87,9 @@ describe("what the repeated-rejection stop counts as a rejection", () => {
     const output = canonical({ complete: false, missingArtifacts: [], checks: [{ id: "claims_ledger", passed: false }], claimsLedger: { passed: false, failedClaims } });
     expect(rejectionOf("finish", "{}", output)).toMatchObject({ codes: ["claims_ledger_failed", "quote_not_found", "quote_too_short"],
       fields: ["C1", "C10", "C11", "C12", "C2", "C3", "C4", "C5", "4 more"] });
+    // Exactly eight are all named, with no count of the rest.
+    const eight = canonical({ complete: false, missingArtifacts: [], checks: [{ id: "claims_ledger", passed: false }], claimsLedger: { passed: false, failedClaims: failedClaims.slice(0, 8) } });
+    expect(rejectionOf("finish", "{}", eight)!.fields).toEqual(["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]);
   });
 });
 

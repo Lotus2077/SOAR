@@ -402,9 +402,10 @@ export class GeneralAgentSession {
         if (policyChanged()) return { status: "incomplete" as const, reason: policyReason(), snapshot: [], checks: [], modelCalls: 0 };
         const prior = this.completed(contextId); if (prior) return prior;
         if (this.pauseRequested || boundedSignal.aborted) return { status: this.pauseRequested ? "paused" as const : "incomplete" as const, reason: "session_stopped", snapshot: [], checks: [], modelCalls: 0 };
-        // The writer's phase alone answers a cut with the thinking-off retry (the harness review's B3, first lever, approved for the writer loop).
+        // The writer's phase alone answers a cut with the thinking-off retry and stops on a repeated rejection (the harness review's B3, first
+        // and second levers, approved for the writer loop).
         const args: GeneralJobOptions = { jobId, contextId, imageId: options.imageId, store, broker: options.broker, checkpoints, model, ...phase, webDestinations, maxPublicFetches, sessionDeadlineMs,
-          ...(contextId === privateContextId ? { lengthRetry: true } : {}),
+          ...(contextId === privateContextId ? { lengthRetry: true, repeatedRejectionStop: true } : {}),
           ...(options.consultation && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}) };
         this.active = options.trustedHostRunnerFactory?.(args) ?? new GeneralAgentRunner(args);
         try { return await this.active.run(boundedSignal); } finally { this.active = undefined; }

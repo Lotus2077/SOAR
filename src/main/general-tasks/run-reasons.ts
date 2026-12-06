@@ -25,6 +25,8 @@ export const RUN_REASONS: Readonly<Record<string, RunReasonClass>> = Object.free
   request_body_size_exceeded: "terminal", fee_cap_reached: "terminal", local_token_admission_denied: "terminal",
   deadline_before_request: "terminal", model_request_denied: "terminal", repeated_identical_execution_failure: "terminal",
   configuration_changed: "terminal", deadline: "terminal",
+  // Terminal: a run that stopped at a repeated rejection never calls the model again (the harness review's B3, second lever).
+  repeated_identical_rejection: "terminal",
   // Terminal, because a later run repeats them.
   runtime_contract_drift: "terminal", checkpoint_identity_mismatch: "terminal", host_validation_not_replayed: "terminal",
   repeated_incomplete_tool_arguments_at_output_limit: "terminal", duplicate_tool_call_id: "terminal", bounded_allowance_exhausted: "terminal",

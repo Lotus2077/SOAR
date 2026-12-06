@@ -353,6 +353,34 @@ describe("desktop general-task host controller", () => {
       "The reply was cut at the output limit; the host asked for smaller writes."]);
   });
 
+  it("summarises the writer's notice and stop on a repeated rejection, the check that follows the stop, and offers no resume after it", async () => {
+    const f = fixture();
+    f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {
+      f.executions.push(args);
+      const { store, jobId, contextId, checkpoints } = args;
+      const snapshot = checkpoints.save(args.files), record = { version: 1, tool: "finish", codes: ["structure_failed"], fields: [], rejectionSha256: "1".repeat(64), draftSha256: "2".repeat(64) };
+      for (const [index, count] of [[1, undefined], [2, 2], [3, 3]] as const) {
+        const operationId = randomUUID();
+        store.append(jobId, { type: "tool_started", operationId, contextId, toolCallId: `call_${index}`, name: "finish" });
+        store.append(jobId, { type: "checkpoint", contextId, snapshot, sha256: checkpoints.fingerprint(snapshot) });
+        store.append(jobId, { type: "tool_finished", operationId, contextId, toolCallId: `call_${index}`, output: "{}",
+          ...(count ? { repeatedRejection: { ...record, count, toolCallIds: ["call_1", "call_2", "call_3"].slice(0, count) } } : {}) });
+      }
+      const validation = randomUUID();
+      store.append(jobId, { type: "host_validation_started", operationId: validation, contextId, trigger: "repeated_identical_rejection" });
+      store.append(jobId, { type: "host_validation_finished", operationId: validation, contextId, passed: false, checks: [{ id: "structure", passed: false }], missingArtifacts: [] });
+      store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+      return { status: "incomplete", reason: "repeated_identical_rejection", snapshot, checks: [{ id: "structure", passed: false }], modelCalls: 3 };
+    } });
+    const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
+    const snapshot = f.controller.get(task.id);
+    expect(snapshot).toMatchObject({ status: "incomplete", canResume: false });
+    expect(snapshot.reason).toBe("The agent got the same rejection three times while its draft stayed unchanged, the last after a warning, so the host stopped it before the rest of its allowance was spent. Saved progress is retained; this task cannot resume.");
+    const summaries = snapshot.events.filter(event => ["tool_finished", "host_validation_started"].includes(event.type)).map(event => event.summary);
+    expect(summaries).toEqual(["Action result recorded.", "The same rejection came back on an unchanged draft; the host warned the agent that a third would stop it.",
+      "The same rejection came back a third time on an unchanged draft, so the host stopped the agent.", "Checking the frozen artifact once after the repeated-rejection stop."]);
+  });
+
   it.each(["valid", "malformed", "missing", "orphan", "unknown"])("preserves the %s token-admission stop without replay after reopening", async variant => {
     const f = fixture();
     f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {

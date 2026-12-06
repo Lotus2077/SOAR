@@ -19,6 +19,8 @@ import { BROKER_DENIED_STOP, MODEL_REQUEST_DENIED_STOP, MODEL_REQUEST_SIZE_STOP,
 import { listedByLister, workspaceListing } from "../helpers/workspace-listing";
 import { EXECUTION_OBSERVATION_MAX_BYTES, EXECUTION_OBSERVATION_BUDGET_BYTES, verifyExecutionObservations } from "../../src/main/private-agent/observations";
 import { EXECUTION_PROGRESS_STOP, readExecutionProgressStop } from "../../src/main/private-agent/progress";
+import { REPEATED_REJECTION_POLICY, REPEATED_REJECTION_STOP, draftSha256, repeatedRejectionNotice, type RepeatedRejection } from "../../src/main/private-agent/repeated-rejection";
+import type { WorkspaceSnapshot } from "../../src/main/private-agent/checkpoints";
 import { CLAIMS_LEDGER_CHECK_ID, claimsLedgerCheck } from "../../src/main/private-agent/claims";
 import { CLAIMS_LEDGER_CODE_TEXT } from "../../src/main/private-agent/claims-feedback";
 import { researchTransferPhase, type SessionPhase } from "../../src/main/private-agent/session";
@@ -41,7 +43,9 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
   /** The model's configured thinking, output cap and shape; the default is thinking off at 4,096 tokens on the owned vLLM shape. */
   modelConfig?: Partial<Pick<PrivateModelConfig, "thinking" | "maxOutputTokens" | "api" | "sampling">>;
   /** The writer's phase, as the session sets it: a cut may get the thinking-off retry. */
-  lengthRetry?: boolean } = {}) {
+  lengthRetry?: boolean;
+  /** The writer's phase, as the session sets it: the same rejection three times on an unchanged draft ends the loop. */
+  repeatedRejectionStop?: boolean } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "soar-runner-budget-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
   const dbPath = join(directory, "state.sqlite"), db = new Database(dbPath); cleanup.push(() => db.close());
@@ -64,6 +68,7 @@ function fixture(actions: Action[], limits: Partial<Pick<GeneralJobContract, "ma
     ...(limits.phase?.initialEvidence ? { initialEvidence: limits.phase.initialEvidence } : {}),
     ...(limits.firstLedgerCheck ? { claimsCheckOnFirstLedger: true } : {}),
     ...(limits.lengthRetry ? { lengthRetry: true } : {}),
+    ...(limits.repeatedRejectionStop ? { repeatedRejectionStop: true } : {}),
     imageId: `sha256:${"a".repeat(64)}`, checkpoints: new PrivateCheckpointStore(join(directory, "checkpoints"), jobId),
     checks: limits.phase?.checks ?? [{ id: "fixture_check", python: "# fixed synthetic host check" }, ...(claimsCheck ? [claimsCheck] : [])] };
   let clock = 0;
@@ -1627,6 +1632,169 @@ describe("general runner thinking-off retry after a cut (the harness review's B3
       expect(writerProtocol.protocol).toEqual({ ...other, nudges: { ...other.nudges, lengthRetry: LENGTH_RETRY_POLICY } });
       expect(writerProtocol.prompt).toBe(otherProtocol.prompt);
       expect(writerProtocol.promptProtocolSha256).not.toBe(otherProtocol.promptProtocolSha256);
+      expect(writerProtocol.identity).not.toBe(otherProtocol.identity);
+    }
+  });
+});
+
+describe("general runner stop on a repeated rejection (the harness review's B3, second lever)", () => {
+  // The writer's phase, the one the session sets the stop for.
+  const writer = { repeatedRejectionStop: true, maxModelCalls: 8, maxToolCalls: 8 };
+  const replace = (old: string): Action => ({ name: "str_replace", arguments: JSON.stringify({ path: "output.txt", old, new: "replaced" }) });
+  const absent = replace("text the draft does not hold");
+  const draft = (text: string, path = "output.txt"): Action => ({ name: "write_file", arguments: JSON.stringify({ path, content: text }) });
+  const countsOf = (f: ReturnType<typeof fixture>) => eventsOf(f, "tool_finished").map(event => (event.repeatedRejection as { count?: number } | undefined)?.count);
+  const noticeIn = (messages: GeneralMessage[]) => messages.filter(message => message.role === "user" && message.content?.includes('"hostNotice":"repeated_rejection"'));
+
+  it("warns once at the second identical rejection on an unchanged draft and stops the loop at the third", async () => {
+    const f = fixture([write, finish, finish, finish, write, finish], { ...writer, checkExitCode: 1 });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(f.requests).toHaveLength(4);
+    expect(countsOf(f)).toEqual([undefined, undefined, 2, 3]);
+    const finished = eventsOf(f, "tool_finished"), checkpoints = eventsOf(f, "checkpoint");
+    expect(finished[2]!.repeatedRejection).toEqual({ version: 1, count: 2, tool: "finish", codes: ["fixture_check_failed"], fields: [],
+      rejectionSha256: (finished[3]!.repeatedRejection as RepeatedRejection).rejectionSha256, draftSha256: draftSha256(checkpoints.at(-1)!.snapshot as WorkspaceSnapshot),
+      toolCallIds: ["tool_1", "tool_2"] });
+    expect(finished[3]!.repeatedRejection).toMatchObject({ count: 3, toolCallIds: ["tool_1", "tool_2", "tool_3"] });
+    // The notice follows the second rejection's tool result, once: the request before it has none, and the stop sends nothing after it.
+    const notice = repeatedRejectionNotice(finished[2]!)!;
+    expect(f.requests.map(messages => noticeIn(messages).length)).toEqual([0, 0, 0, 1]);
+    expect(f.requests[3]!.findIndex(message => message.content === notice)).toBe(f.requests[3]!.findIndex(message => message.role === "tool" && message.tool_call_id === "tool_2") + 1);
+    expect(JSON.parse(notice)).toMatchObject({ hostNotice: "repeated_rejection", tool: "finish", sameAs: ["tool_1"], repeated: { codes: ["fixture_check_failed"], fields: [] } });
+    // A failed finish already checked this draft, so the stop checks nothing more, as a spent allowance after a failed finish does not.
+    expect(eventsOf(f, "host_validation_started")).toEqual([]);
+    // A resumed run calls the model no more and ends the same way.
+    const reopened = new Database(f.dbPath); cleanup.push(() => reopened.close());
+    expect(await new GeneralAgentRunner({ ...f.options, store: new PrivateAgentStore(reopened) }).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(f.requests).toHaveLength(4);
+  });
+
+  it("counts nothing across a changed draft, so a finish that keeps failing the same way while the draft changes runs on (the review's s12 caution)", async () => {
+    for (const path of ["output.txt", "notes/scratch.md"]) {
+      const f = fixture([write, finish, draft("draft 1", path), finish, draft("draft 2", path), finish, draft("draft 3", path), finish], { ...writer, checkExitCode: 1 });
+      expect(await new GeneralAgentRunner(f.options).run(), path).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 8 });
+      expect(countsOf(f).some(count => count !== undefined), path).toBe(false);
+      expect(f.requests.some(messages => noticeIn(messages).length > 0), path).toBe(false);
+      // The four rejections are byte-identical, so a stop on the rejection alone would have ended this run at its third.
+      expect(new Set(eventsOf(f, "tool_finished").filter((_, index) => index % 2 === 1).map(event => event.output)).size, path).toBe(1);
+    }
+  });
+
+  it("stops an edit the sandbox refuses three times with the same arguments, then checks the frozen draft once as at a spent allowance", async () => {
+    const f = fixture([write, absent, absent, absent, finish], writer);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 4 });
+    expect(countsOf(f)).toEqual([undefined, undefined, 2, 3]);
+    expect(eventsOf(f, "tool_finished")[3]!.repeatedRejection).toMatchObject({ tool: "str_replace", codes: ["occurrences_not_one"], fields: ["output.txt"] });
+    expect(eventsOf(f, "host_validation_started")).toEqual([expect.objectContaining({ trigger: REPEATED_REJECTION_STOP })]);
+    expect(eventsOf(f, "host_validation_finished")).toEqual([expect.objectContaining({ passed: true })]);
+    // Where that check fails, the run ends with the stop's own reason, and a resumed run does not check again.
+    const g = fixture([write, absent, absent, absent, finish], { ...writer, checkExitCode: 1 });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(eventsOf(g, "host_validation_finished")).toEqual([expect.objectContaining({ passed: false, checks: [{ id: "fixture_check", passed: false }] })]);
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ reason: "host_validation_not_replayed", modelCalls: 4 });
+    expect(eventsOf(g, "host_validation_started")).toHaveLength(1); expect(g.requests).toHaveLength(4);
+  });
+
+  it("counts only the same tool, arguments and output: other arguments are another rejection", async () => {
+    const f = fixture([write, replace("first absent"), replace("second absent"), replace("third absent"), replace("first absent"), finish], writer);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 6 });
+    expect(countsOf(f)).toEqual([undefined, undefined, undefined, undefined, 2, undefined]);
+    expect(eventsOf(f, "tool_finished")[4]!.repeatedRejection).toMatchObject({ toolCallIds: ["tool_1", "tool_4"] });
+  });
+
+  it("counts each rejection apart while the draft stays unchanged, so two that alternate still stop", async () => {
+    const f = fixture([write, finish, absent, finish, absent, finish, write], { ...writer, checkExitCode: 1 });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 6 });
+    expect(countsOf(f)).toEqual([undefined, undefined, undefined, 2, 2, 3]);
+    expect(eventsOf(f, "tool_finished").map(event => (event.repeatedRejection as RepeatedRejection | undefined)?.tool)).toEqual([undefined, undefined, undefined, "finish", "str_replace", "finish"]);
+    expect(f.requests.map(messages => noticeIn(messages).length)).toEqual([0, 0, 0, 0, 1, 2]);
+  });
+
+  it("does not count a rejection whose workspace capture failed", async () => {
+    const f = fixture([write, absent, absent, absent, absent, finish], writer);
+    let failed = false;
+    f.beforeListFiles(() => { if (!failed && f.commands.filter(command => command === "replace:output.txt").length === 2) { failed = true; throw new SandboxError("unusable"); } });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 5 });
+    expect(eventsOf(f, "tool_finished")[2]).toMatchObject({ captureFailure: { code: "sandbox_unusable" } });
+    expect(countsOf(f)).toEqual([undefined, undefined, undefined, 2, 3]);
+  });
+
+  it("replays the notice in place after a pause and reopening, and the resumed run counts on to the stop", async () => {
+    const f = fixture([write, finish, finish, finish, write], { ...writer, checkExitCode: 1 });
+    const first = new GeneralAgentRunner(f.options);
+    f.afterResponse(count => { if (count === 3) first.pause(); });
+    expect(await first.run()).toMatchObject({ status: "paused", modelCalls: 3 });
+    const reopened = new Database(f.dbPath); cleanup.push(() => reopened.close());
+    expect(await new GeneralAgentRunner({ ...f.options, store: new PrivateAgentStore(reopened) }).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(countsOf(f)).toEqual([undefined, undefined, 2, 3]);
+    // The resumed request holds the recorded notice where the live run put it, right after the second rejection's result.
+    const live = fixture([write, finish, finish, finish, write], { ...writer, checkExitCode: 1 });
+    await new GeneralAgentRunner(live.options).run();
+    expect(f.requests[3]!.map(message => message.role)).toEqual(live.requests[3]!.map(message => message.role));
+    const at = f.requests[3]!.findIndex(message => noticeIn([message]).length > 0);
+    expect(at).toBe(live.requests[3]!.findIndex(message => noticeIn([message]).length > 0));
+    expect(f.requests[3]![at]).toEqual(live.requests[3]![at]);
+  });
+
+  it("finishes a stop that a pause interrupted with the host's one check, without another model call", async () => {
+    const f = fixture([write, absent, absent, absent, finish], writer);
+    const first = new GeneralAgentRunner(f.options);
+    f.afterResponse(count => { if (count === 4) first.pause(); });
+    expect(await first.run()).toMatchObject({ status: "paused", reason: "checkpoint_saved", modelCalls: 4 });
+    expect(eventsOf(f, "host_validation_started")).toEqual([]);
+    const reopened = new Database(f.dbPath); cleanup.push(() => reopened.close());
+    expect(await new GeneralAgentRunner({ ...f.options, store: new PrivateAgentStore(reopened) }).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed_at_allowance", modelCalls: 4 });
+    expect(f.requests).toHaveLength(4);
+    expect(eventsOf(f, "host_validation_started")).toEqual([expect.objectContaining({ trigger: REPEATED_REJECTION_STOP })]);
+  });
+
+  it("stops repeated argument refusals without checking the draft, as after any invalid action, and repeated failing claims checks after checking it", async () => {
+    const invalid: Action = { name: "write_file", arguments: '{"path":"output.txt"}' };
+    const f = fixture([write, invalid, invalid, invalid, finish], writer);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    expect(eventsOf(f, "tool_finished")[3]!.repeatedRejection).toMatchObject({ count: 3, tool: "write_file", codes: ["invalid_tool_arguments"], fields: ["write_file"] });
+    expect(eventsOf(f, "host_validation_started")).toEqual([]);
+    const failing = JSON.stringify({ passed: false, claims: [{ id: "C2", found: false, code: "quote_not_found", sentence: "SENTENCE-TEXT", quote: "QUOTE-TEXT" }],
+      report: { citations: { missing: [], unknown: ["C40"] }, sections: { "Conflicting evidence": true, "Unanswered questions": false } } });
+    const check: Action = { name: "check_claims", arguments: "{}" };
+    const g = fixture([write, check, check, { ...check, arguments: "" }, finish], { ...writer, claimsLedger: true, claimsReply: () => ({ exitCode: 1, stdout: failing }) });
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: REPEATED_REJECTION_STOP, modelCalls: 4 });
+    // check_claims takes no arguments, so a call that carries none is the same rejection.
+    expect(eventsOf(g, "tool_finished")[3]!.repeatedRejection).toMatchObject({ count: 3, tool: "check_claims",
+      codes: ["check_claims_failed", "cited_without_claim", "missing_section", "quote_not_found"], fields: ["C2", "C40", "Unanswered questions"] });
+    expect(eventsOf(g, "host_validation_finished")).toEqual([expect.objectContaining({ passed: false })]);
+    expect(JSON.stringify(eventsOf(g, "tool_finished").map(event => event.repeatedRejection))).not.toMatch(/SENTENCE-TEXT|QUOTE-TEXT/u);
+  });
+
+  it("is not set off by host faults or failed commands, which the host or the execution-progress stop answer", async () => {
+    const busy: Action = { name: "execute", arguments: '{"command":"throw sandbox busy"}' };
+    const f = fixture([write, busy, busy, busy, finish], writer);
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "completed", reason: "critical_checks_passed", modelCalls: 5 });
+    expect(countsOf(f).some(count => count !== undefined)).toBe(false);
+    const failed: Action = { name: "execute", arguments: '{"command":"fail same"}' };
+    const g = fixture([failed, failed, failed, write, finish], writer);
+    expect(await new GeneralAgentRunner(g.options).run()).toMatchObject({ status: "incomplete", reason: EXECUTION_PROGRESS_STOP, modelCalls: 3 });
+    expect(countsOf(g).some(count => count !== undefined)).toBe(false);
+  });
+
+  it("leaves every other loop as it was: without the option the same rejections run on to the allowance, and nothing is recorded or bound", async () => {
+    const f = fixture([write, finish, finish, finish, finish], { maxModelCalls: 5, maxToolCalls: 8, checkExitCode: 1 });
+    expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "bounded_allowance_exhausted", modelCalls: 5 });
+    expect(countsOf(f).some(count => count !== undefined)).toBe(false);
+    expect(f.requests.some(messages => noticeIn(messages).length > 0)).toBe(false);
+  });
+
+  // Binding moves the writer's protocol identity, which a recorded run is checked against on resume. Every other loop keeps its identity.
+  it("binds the stop's policy into the writer's prompt protocol on both layouts, and leaves every other loop's protocol as it was", () => {
+    const f = fixture([], writer);
+    expect(REPEATED_REJECTION_POLICY).toMatchObject({ version: 1, warnAt: 2, stopAt: 3, draft: "workspace_checkpoint_content", sameRejection: "tool_arguments_output", stopReason: REPEATED_REJECTION_STOP });
+    expect(Object.isFrozen(REPEATED_REJECTION_POLICY)).toBe(true);
+    const { repeatedRejectionStop: _stop, ...without } = f.options;
+    for (const layout of [1, 2] as const) {
+      const writerProtocol = promptProtocol(f.options, layout), otherProtocol = promptProtocol(without, layout);
+      expect(otherProtocol.protocol).not.toHaveProperty("repeatedRejection");
+      expect(writerProtocol.protocol).toEqual({ ...otherProtocol.protocol, repeatedRejection: REPEATED_REJECTION_POLICY });
+      expect(writerProtocol.prompt).toBe(otherProtocol.prompt);
       expect(writerProtocol.identity).not.toBe(otherProtocol.identity);
     }
   });

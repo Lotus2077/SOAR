@@ -103,6 +103,15 @@ describe("general isolated phase session", () => {
     expect(phases).toEqual([{ contextId: start.publicContextId, lengthRetry: undefined }, { contextId: start.privateContextId, lengthRetry: true }]);
   });
 
+  it("gives the writer's private phase alone the stop on a repeated rejection, so the public retrieval phase runs on to its allowance as before", async () => {
+    const f = await fixture(), config = options(f, "repeat-stop", "PRIVATE-REPEAT"), original = config.trustedHostRunnerFactory!;
+    const phases: { contextId: string; repeatedRejectionStop: boolean | undefined }[] = [];
+    config.trustedHostRunnerFactory = input => { phases.push({ contextId: input.contextId, repeatedRejectionStop: input.repeatedRejectionStop }); return original(input); };
+    expect((await new GeneralAgentSession(config).run()).status).toBe("submitted");
+    const start = f.store.events("repeat-stop").find(event => event.type === "session_started")!;
+    expect(phases).toEqual([{ contextId: start.publicContextId, repeatedRejectionStop: undefined }, { contextId: start.privateContextId, repeatedRejectionStop: true }]);
+  });
+
   it("judges the verified claims once, after the private completion is durable, and records verdicts as evidence", async () => {
     const f = await fixture(), judge: unknown[][] = [];
     const spy = vi.spyOn(PrivateAgentModel.prototype, "complete").mockImplementation(async function (this: PrivateAgentModel, messages, tools, _signal, overrides) {

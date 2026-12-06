@@ -21,6 +21,7 @@ import { claimsLedgerFeedback, type ClaimsLedgerFeedback } from "./claims-feedba
 import { EXECUTION_PROGRESS_POLICY, EXECUTION_PROGRESS_STOP, deriveExecutionProgress, executionProgressBlocks,
   executionProgressStop, readExecutionProgressStop, hasUnresolvedExecutionProgressAction } from "./progress";
 import { researchPresentationIdentity, validateResearchPresentation, type ResearchPresentationV1 } from "./research-presentation";
+import { REPEATED_REJECTION_POLICY, REPEATED_REJECTION_STOP, isRepeatedRejectionStop, repeatedRejection, repeatedRejectionNotice } from "./repeated-rejection";
 import { RESEARCH_FILES } from "./research-contract";
 
 const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description: z.string().min(1).max(2000) }).strict();
@@ -66,6 +67,12 @@ export interface GeneralJobOptions {
    * sets it for its private writer phase only, the loop the owner approved it for; any other loop keeps the length nudge alone.
    */
   lengthRetry?: boolean;
+  /**
+   * The writer's phase: the same rejection three times on an unchanged draft ends the loop, after one host notice at the second
+   * (REPEATED_REJECTION_POLICY, repeated-rejection.ts). The session sets it for its private writer phase only, the loop the owner approved
+   * it for; any other loop runs on to its allowance as before.
+   */
+  repeatedRejectionStop?: boolean;
 }
 export interface GeneralJobResult {
   status: "completed" | "paused" | "incomplete";
@@ -343,7 +350,7 @@ function promptLayoutFor(begin: Record<string, unknown> | undefined): PromptLayo
   return (PROMPT_LAYOUT_VERSIONS as readonly unknown[]).includes(version) ? PROMPT_LAYOUTS[version as PromptLayoutVersion] : undefined;
 }
 
-export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry"> & { model: Pick<PrivateAgentModel, "config"> };
+export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry" | "repeatedRejectionStop"> & { model: Pick<PrivateAgentModel, "config"> };
 /**
  * The static prompt, tool definitions, protocol inputs and the identities the runner records in `started`, per layout
  * version. Binding the actual prompt and protocol, not just the owner's task, keeps a historical run from silently
@@ -370,6 +377,7 @@ export function promptProtocol(options: PromptProtocolOptions, layoutVersion: Pr
       lengthOutput: lengthFeedback(options.model.config.maxOutputTokens, "output"), lengthLimit: LENGTH_LIMIT,
       ...(options.lengthRetry === true ? { lengthRetry: LENGTH_RETRY_POLICY } : {}) },
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
+    ...(options.repeatedRejectionStop === true ? { repeatedRejection: REPEATED_REJECTION_POLICY } : {}),
     ...(layout.version === 1 ? {} : { promptLayout: { version: layout.version, systemMessage: "static_prompt", turnMessage: "trailing_user_progress_and_budget" } }) };
   const promptProtocolSha256 = digest(canonical(protocol));
   const identity = digest(canonical({ contract, imageId: options.imageId, checks: options.checks, model: modelIdentity(options.model.config),
@@ -468,6 +476,8 @@ export class GeneralAgentRunner {
     let incompleteExecuteStreak = 0;
     let noActionStreak = 0;
     let lengthStreak = 0;
+    /** The same rejection came back a third time on an unchanged draft (REPEATED_REJECTION_POLICY): the loop ends as at a spent allowance. */
+    let repeatStopped = false;
     /** Consecutive workspace-capture failures in this run; the second ends the run as before, with its operation closed (#43, A). */
     let captureFailures = 0;
     let allowanceFinalizationEligible = false;
@@ -572,6 +582,9 @@ export class GeneralAgentRunner {
         return finish("incomplete", "host_validation_not_replayed");
       }
       if (incompleteExecuteStreak >= INCOMPLETE_EXECUTE_LIMIT) return finish("incomplete", INCOMPLETE_EXECUTE_STOP);
+      // A run that stopped at a repeated rejection calls the model no more: it goes on as a spent allowance does, to the host's one check
+      // of the frozen draft where that applies (a pause or the clock may have come first).
+      repeatStopped = history.some(isRepeatedRejectionStop);
       if (!begin) {
         snapshot = checkpoints.save(this.options.files);
         this.record({ type: "started", identity, promptProtocolSha256, promptLayoutVersion: layout.version,
@@ -625,6 +638,7 @@ export class GeneralAgentRunner {
           // The host notice about a failed or partial capture follows its tool result on replay exactly as it did live (#43, A).
           const notice = captureNotice(event); if (notice) messages.push({ role: "user", content: notice });
           const ledgerNotice = claimsCheckNotice(event); if (ledgerNotice) messages.push({ role: "user", content: ledgerNotice });
+          const repeatNotice = repeatedRejectionNotice(event); if (repeatNotice) messages.push({ role: "user", content: repeatNotice });
         }
         else if (event.type === "steering") messages.push({ role: "user", content: String(event.message) });
         // A fallback's nudge entered with its cut, above.
@@ -642,7 +656,7 @@ export class GeneralAgentRunner {
       // check, does not check again, even if the ledger was removed since.
       let firstLedgerPending = this.options.claimsCheckOnFirstLedger === true && claimsCheck !== undefined && !hasLedger(snapshot) &&
         !history.some(event => event.type === "tool_finished" && event.claimsLedgerCheck !== undefined);
-      while (calls < contract.maxModelCalls && tools < contract.maxToolCalls) {
+      while (!repeatStopped && calls < contract.maxModelCalls && tools < contract.maxToolCalls) {
         if (!sandbox) return finish("incomplete", "execution_context_unavailable");
         if (this.pauseRequested) { this.record({ type: "paused" }); return finish("paused", "checkpoint_saved"); }
         if (boundedSignal.aborted || store.policy(jobId).cancelled) return finish("incomplete", "cancelled_or_deadline");
@@ -970,10 +984,15 @@ export class GeneralAgentRunner {
             if (error instanceof SandboxError && error.code !== "invalid_input" && error.code !== "busy") sandbox = undefined;
           }
         }
+        // The writer's stop on a repeated rejection: how often this result came back since the draft last changed, read from the events
+        // before this action's checkpoint, so a resumed run counts as this one does. A second time records a notice, a third the stop.
+        const repeated = this.options.repeatedRejectionStop === true ? repeatedRejection(this.history(), { tool: action.function.name, argumentsText: action.function.arguments,
+          output, toolCallId: action.id, snapshot, captureFailed: captureFailure !== undefined || recheckCaptureFailure !== undefined }) : undefined;
         const extras = { ...(executionCapture ? { executionCapture } : {}), ...(executionObservation ? { executionObservation } : {}),
           ...(observationCapture ? { observationCapture } : {}), ...(observationRead ? { observationRead } : {}),
           ...(captureFailure ? { captureFailure } : {}), ...(recheckCaptureFailure ? { recheckCaptureFailure } : {}),
-          ...(captured?.ok && captured.omitted ? { captureOmitted: captured.omitted } : {}), ...(claimsLedgerCheck ? { claimsLedgerCheck } : {}) };
+          ...(captured?.ok && captured.omitted ? { captureOmitted: captured.omitted } : {}), ...(claimsLedgerCheck ? { claimsLedgerCheck } : {}),
+          ...(repeated ? { repeatedRejection: repeated } : {}) };
         if (consultationRequest) {
           try {
             store.atomic(() => {
@@ -992,9 +1011,12 @@ export class GeneralAgentRunner {
         messages.push({ role: "tool", tool_call_id: action.id, content: output });
         const notice = captureNotice(extras); if (notice) messages.push({ role: "user", content: notice });
         const ledgerNotice = claimsCheckNotice(extras); if (ledgerNotice) messages.push({ role: "user", content: ledgerNotice });
+        const repeatNotice = repeatedRejectionNotice(extras); if (repeatNotice) messages.push({ role: "user", content: repeatNotice });
         incompleteExecuteStreak = invalidExecuteAtOutputLimit ? incompleteExecuteStreak + 1 : 0;
         if (incompleteExecuteStreak >= INCOMPLETE_EXECUTE_LIMIT) return finish("incomplete", INCOMPLETE_EXECUTE_STOP);
         if (complete) { readPublicSources(store, checkpoints, jobId, contextId); verifyExecutionObservations(observationScope); completionPending = true; return finish("completed", "critical_checks_passed"); }
+        // The third identical rejection on an unchanged draft ends the loop; what follows it is what follows a spent allowance.
+        if (repeated !== undefined && repeated.count >= REPEATED_REJECTION_POLICY.stopAt) { repeatStopped = true; break; }
         // The second consecutive capture failure ends the run as before (runtime_failure with the original code), the operation now closed.
         if (captured && !captured.ok && captureFailures >= 2) throw captured.error;
         if (captureFailure || !sandbox) {
@@ -1006,13 +1028,15 @@ export class GeneralAgentRunner {
         }
       }
       // Ordinary model/tool exhaustion can submit existing work without spending
-      // another model call on finish. All early failure/unknown returns bypass this.
+      // another model call on finish. All early failure/unknown returns bypass this. A repeated-rejection stop ends the loop here too, so
+      // the same rule decides whether the frozen draft is checked once (after a valid action that was not a finish), and it is not refused
+      // that check for stopping early.
       if (this.pauseRequested) { this.record({ type: "paused" }); return finish("paused", "checkpoint_saved"); }
       if (boundedSignal.aborted || store.policy(jobId).cancelled || remainingActiveMs() <= 0) return finish("incomplete", "cancelled_or_deadline");
       if (unsettledDispatch()) return finish("incomplete", "unresolved_dispatch_no_replay");
       if (sandbox && allowanceFinalizationEligible) {
         const operationId = randomUUID();
-        this.record({ type: "host_validation_started", operationId, trigger: "model_or_tool_allowance_exhausted" });
+        this.record({ type: "host_validation_started", operationId, trigger: repeatStopped ? REPEATED_REJECTION_STOP : "model_or_tool_allowance_exhausted" });
         const captured = await this.captureCheckpoint(sandbox);
         if (!captured.ok) {
           // #43 (A): nothing can be verified without the frozen bytes; the operation is closed with the failure recorded, so a
@@ -1020,7 +1044,7 @@ export class GeneralAgentRunner {
           this.record({ type: "host_validation_finished", operationId, passed: false, checks: [],
             missingArtifacts: contract.requiredArtifacts.filter(artifact => !snapshot.some(file => file.path === artifact.path && file.bytes > 0)).map(artifact => artifact.path),
             captureFailure: { code: captured.code } });
-          return finish("incomplete", "bounded_allowance_exhausted");
+          return finish("incomplete", repeatStopped ? REPEATED_REJECTION_STOP : "bounded_allowance_exhausted");
         }
         const { files } = captured; snapshot = captured.snapshot;
         this.record({ type: "checkpoint", snapshot, sha256: checkpoints.fingerprint(snapshot) });
@@ -1039,7 +1063,7 @@ export class GeneralAgentRunner {
         if (!verified) {
           this.record({ type: "host_validation_finished", operationId, passed: false, checks: [], missingArtifacts: missing.map(artifact => artifact.path),
             verificationFailure: { code: verificationFailure ?? "verification_failed" } });
-          return finish("incomplete", verificationFailure === "cancelled_or_deadline" ? "cancelled_or_deadline" : "bounded_allowance_exhausted");
+          return finish("incomplete", verificationFailure === "cancelled_or_deadline" ? "cancelled_or_deadline" : repeatStopped ? REPEATED_REJECTION_STOP : "bounded_allowance_exhausted");
         }
         checks = verified.checks;
         const passed = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
@@ -1049,7 +1073,7 @@ export class GeneralAgentRunner {
         if (passed) this.recordVerifiedClaims(verified.claimsOutput);
         if (passed) { readPublicSources(store, checkpoints, jobId, contextId); verifyExecutionObservations(observationScope); completionPending = true; return finish("completed", "critical_checks_passed_at_allowance"); }
       }
-      return finish("incomplete", "bounded_allowance_exhausted");
+      return finish("incomplete", repeatStopped ? REPEATED_REJECTION_STOP : "bounded_allowance_exhausted");
     } catch (error) {
       // Only the failure class is kept (a sandbox code, an abort, an error name), plus a broker's own fixed code (finding B2, #43):
       // never a message, command or path. Recording it must not mask the preserved-progress outcome, so a failing store is swallowed here.

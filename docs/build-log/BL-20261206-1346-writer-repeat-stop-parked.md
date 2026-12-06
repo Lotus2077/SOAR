@@ -1,4 +1,4 @@
-### BL-20261206-1346-writer-repeat-stop-parked -- 2026-12-06 -- B3's repeat stop is parked: its offline replay reads "Do not ship as built" and shows no benefit
+### BL-20261206-1346-writer-repeat-stop-parked -- 2026-12-06 -- B3's repeat stop is parked: its offline replay reads "Do not ship as built" and shows no benefit on code from #195 on
 
 Status: `Failed`
 
@@ -6,7 +6,7 @@ Scope or hypothesis: This entry records B3's second lever (docs/HARNESS_REVIEW_2
 
 Decisions:
 1. **Step 0 ran on the coordinator's word**, given on 2026-12-06 at 13:22 UTC. This session replayed the runner's own rule over the coordinator's byte-checked copies of E2's 28 writer runs and the matched study's 24 starts. The tools were pinned in #251's description at 13:30 UTC, before any result was read.
-2. **The coordinator parked the lever** on 2026-12-06 at about 13:45 UTC, under the pre-registered rule. #251 is closed unmerged, and no live trial runs. For E5's build, B3 means lever 1 alone. A notice-only design, a stop on verdicts only and a ruling made after the fact on batch 1 were all declined, since each would be drawn up after seeing these records.
+2. **The coordinator parked the lever** (its option 4) on 2026-12-06 at about 13:45 UTC. This came after Step 0 read `Do not ship as built` under the pre-registered rule and neither pre-registered remedy fit. #251 is closed unmerged, and no live trial runs. For E5's build, B3 means lever 1 alone. Two designs were declined, a notice only and a stop on verdicts only: each would be drawn up after seeing these records, with no shown benefit and an unknown notice effect. An after-the-fact ruling that batch 1 does not bind main was declined too.
 3. **Reopen triggers.** Each needs its own pre-registration and go:
    - (a) records on main's code, or on the pilot's route once it reaches main, in which identical rejections recur on an unchanged deliverable;
    - (b) a design whose signal separates s05's loop from s12's progress, such as failing units that do not shrink, rather than an unchanged workspace.
@@ -14,9 +14,9 @@ Decisions:
 Changes: This file only. The lever's code stays on its branch.
 
 Evidence: Step 0's pre-registered reading is `Do not ship as built`.
-- **E2's first batch** (12 runs, on code from before #195): the rule would stop 3 runs, and 2 of them later submitted. All three stops are on `check_claims` calls refused with `invalid_tool_arguments`, the refusal #195 removed (BL-20261119-1620-writer-ledger-feedback-and-length-nudge). The batch's 41 such refusals are every `check_claims` call it made.
-- **E2's second batch and fresh check** (16 runs) and **the matched study** (24 starts) read Keep, with one notice (s24) and no stop. s12 is never stopped. s05 is never warned either: the deliverable changed before each repeat of its 14 byte-identical finish rejections.
-- **No benefit is shown.** These 40 runs, with lever 1's 20 trial runs, give two notices and no stop.
+- **E2's first batch** (12 runs, on code from before #195): the rule would stop 3 runs. Two of them later submitted. The third, s2 writer-1-2, spent its 80 calls, so that stop saves at most 23. All three stops are on `check_claims` calls refused with `invalid_tool_arguments`, the refusal #195 removed (BL-20261119-1620-writer-ledger-feedback-and-length-nudge). The batch's 41 such refusals are every `check_claims` call it made.
+- **E2's second batch and fresh check** (16 runs) and **the matched study** (24 starts) read Keep, with one notice (s24) and no stop. Neither s12 nor s05 is ever warned or stopped: the deliverable changed before every repeat, in s05 across 14 byte-identical finish rejections.
+- **No benefit is shown on code from #195 on, or on the pilot's.** These 40 runs, with lever 1's 20 trial runs, give two notices and no stop. The review's s05 loop is out of reach. Its other case, batch 1's 80-call writer, is reached only on code from before #195.
 
 Failures or blockers: The lever failed its pre-registered offline check. Neither pre-registered remedy fits: batch 1's drafts really were unchanged, and a later stop that spares its submitted runs (the sixth) also drops its one stop that saved calls.
 

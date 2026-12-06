@@ -2362,6 +2362,8 @@ describe("the cloud check in the controller (cloud-check card, step 2)", () => {
       { hold: "check_unreadable", cause: "no_visible_text" }]) {
       c.heldBeforeSend = held; const task = f.create();
       f.controller.start(task.id); await f.controller.wait(task.id);
+      if (held.cause === "no_visible_text") expect(f.controller.get(task.id).reason).toBe("An input or deliverable file could not be read as text, or a deliverable file showed no text, " +
+        "so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.");
       f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 2, interventions: 0, exportedThroughApp: false });
       const bytes = f.controller.verdictReceipt(task.id).bytes;
       expect(JSON.parse(bytes.toString("utf8")), held.cause).toMatchObject({ version: 3, arm: "local-standard-check-held", runStatus: "incomplete", terminalCause: held.hold,

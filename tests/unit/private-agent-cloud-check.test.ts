@@ -1030,12 +1030,11 @@ describe("runCloudCheck: holds before any send", () => {
     expect(f.view()).toMatchObject({ state: "check_unreadable", cause: "no_visible_text", calls: 0, failing: [], failingCount: 0 });
     expect(f.view()).not.toHaveProperty("passedDeliverableSha256");
   });
-  it("holds a deliverable whose only file is the claims ledger, or that has none, as showing no visible text", async () => {
+  it("holds a deliverable whose only file is the claims ledger, or that has none, as showing no visible text, before any extraction", async () => {
     for (const deliverable of [[DELIVERABLE[1]!], []]) {
       const f = await fixture();
-      f.extractWith(async files => ({ ...extraction(), documents: extraction().documents.filter(item => files.some(file => file.path === item.path)) }));
       expect(await f.run({ deliverable })).toEqual({ outcome: "held", hold: "check_unreadable", cause: "no_visible_text" });
-      expect(f.extracted).toEqual([[{ path: NOTES, role: "source" }, { path: VENDOR, role: "source" }]]);
+      expect(f.extracted).toEqual([]);
       expect(f.events).toEqual([{ ...verdictBase(deliverable), outcome: "held", hold: "check_unreadable", cause: "no_visible_text", revise: false, calls: 0, unreadable: [] }]);
       expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
     }
@@ -1050,6 +1049,12 @@ describe("runCloudCheck: holds before any send", () => {
     expect(f.events).toEqual([{ ...verdictBase(deliverable), outcome: "held", hold: "check_unreadable", cause: "no_visible_text", revise: false, calls: 0,
       unreadable: [{ path: DECK, reason: "no_visible_text" }] }]);
     expect([f.ledger.reserve, f.requests, f.ledger.stop]).toEqual([[], [], []]);
+    // The scan comes first beside a readable file, so a hit in the note still refuses the request and stops the campaign.
+    const g = await fixture();
+    g.extractWith(async () => ({ ...extraction([{ type: "paragraph", text: `The pilot is run by ${MARKER}.` }]),
+      documents: [...extraction([{ type: "paragraph", text: `The pilot is run by ${MARKER}.` }]).documents, { path: DECK, role: "deliverable" as const, format: "pptx" as const, blocks: [] }] }));
+    expect(await g.run({ deliverable })).toEqual({ outcome: "held", hold: "check_refused", cause: "scan_hit" });
+    expect([g.ledger.reserve, g.requests, g.ledger.stop]).toEqual([[], [], [["scan_hit", ["private_marker"]]]]);
   });
   it("holds when the ledger has stopped cloud checks, before reserving", async () => {
     const f = await fixture(); f.ledgerState.status = () => ({ open: false, reason: "stopped_scan_hit" });

@@ -479,6 +479,8 @@ export async function runCloudCheck(input: CloudCheckRunInput): Promise<CloudChe
   if (prior && Array.isArray(prior.failing)) return failed(prior.failing as CloudCheckFailingUnit[], prior.counts as Record<string, number>, true);
   if (calls >= CLOUD_CHECK_MAX_CALLS) return hold("held_unsupported", "calls_exhausted");
   const included = input.deliverable.filter(file => !options.excludedPaths.includes(file.path)).map(file => file.path).sort();
+  // A deliverable with no file to read (only excluded paths, such as the claims ledger) holds before any extraction (no_visible_text, below).
+  if (!included.length) return hold("check_unreadable", "no_visible_text", { unreadable: [] });
   const publicSources = [...input.publicSourcePaths].sort();
   const requested = [...options.inputPaths.map(path => ({ path, role: "source" as const })), ...publicSources.map(path => ({ path, role: "source" as const })),
     ...included.map(path => ({ path, role: "deliverable" as const }))];
@@ -497,10 +499,12 @@ export async function runCloudCheck(input: CloudCheckRunInput): Promise<CloudChe
   catch { return hold("check_unavailable", "packet_invalid"); }
   if (prepared.bodyBytes > CLOUD_CHECK_MAX_REQUEST_BYTES) return hold("check_too_large", "request_body", { bodyBytes: prepared.bodyBytes, limitBytes: CLOUD_CHECK_MAX_REQUEST_BYTES });
   // Each deliverable file that reaches the check must show visible text, or the run holds as unreadable with nothing sent, as a PDF with no
-  // text already does (format, no_text). The files passed the host's own checks, so bytes with no text point to a gap in the extraction (an
-  // empty file, or text only inside images), and a checked deliverable is one a checker read. A deliverable with no file to read holds too.
+  // text already does (format, no_text). The files passed the host's own checks, so a file with no text is empty or holds its text where the
+  // extraction cannot read it (inside images, say), and no file a checker did not read may end as checked. With no text in any file the
+  // hold comes first, as nothing would be sent; beside a file with text it comes after the scan, so the scan and its stop still see it.
   const blank = included.filter(path => !prepared.units.some(unit => unit.file === path && /\S/u.test(unit.text)));
-  if (!included.length || blank.length) return hold("check_unreadable", "no_visible_text", { unreadable: blank.map(path => ({ path, reason: "no_visible_text" })) });
+  const unread = () => hold("check_unreadable", "no_visible_text", { unreadable: blank.map(path => ({ path, reason: "no_visible_text" })) });
+  if (blank.length === included.length) return unread();
   // Before any reservation: a hit sends nothing. A hit on anything but an e-mail address stops every later cloud check too.
   const hits = scanCloudCheckTexts(prepared.texts, options.scan);
   if (hits.length) {
@@ -508,6 +512,7 @@ export async function runCloudCheck(input: CloudCheckRunInput): Promise<CloudChe
     if (stopping.length) options.ledger.stop("scan_hit", stopping);
     return hold("check_refused", "scan_hit", { rules: hits });
   }
+  if (blank.length) return unread();
   let reasked = false;
   for (;;) {
     const ledgerStatus = options.ledger.status();

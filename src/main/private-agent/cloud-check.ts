@@ -496,8 +496,11 @@ export async function runCloudCheck(input: CloudCheckRunInput): Promise<CloudChe
   try { prepared = prepareCloudCheck({ config: options.config, brief: options.brief, extraction, publicSourcePaths: new Set(publicSources) }); }
   catch { return hold("check_unavailable", "packet_invalid"); }
   if (prepared.bodyBytes > CLOUD_CHECK_MAX_REQUEST_BYTES) return hold("check_too_large", "request_body", { bodyBytes: prepared.bodyBytes, limitBytes: CLOUD_CHECK_MAX_REQUEST_BYTES });
-  // Files with no visible text state nothing to bind: the check passes without a call.
-  if (!prepared.units.length) { record({ ...base, outcome: "passed", judged: true, revise: false, calls, cause: "no_units", counts: { units: 0, consequential: 0, failing: 0 } }); return { outcome: "passed", deliverableSha256 }; }
+  // Each deliverable file that reaches the check must show visible text, or the run holds as unreadable with nothing sent, as a PDF with no
+  // text already does (format, no_text). The files passed the host's own checks, so bytes with no text point to a gap in the extraction (an
+  // empty file, or text only inside images), and a checked deliverable is one a checker read. A deliverable with no file to read holds too.
+  const blank = included.filter(path => !prepared.units.some(unit => unit.file === path && /\S/u.test(unit.text)));
+  if (!included.length || blank.length) return hold("check_unreadable", "no_visible_text", { unreadable: blank.map(path => ({ path, reason: "no_visible_text" })) });
   // Before any reservation: a hit sends nothing. A hit on anything but an e-mail address stops every later cloud check too.
   const hits = scanCloudCheckTexts(prepared.texts, options.scan);
   if (hits.length) {

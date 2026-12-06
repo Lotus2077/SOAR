@@ -665,8 +665,9 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
         if (units.units) writeFileAtomically(join(directory, "units.json"), `${canonical({ schemaVersion: 1, deliverableSha256: arm.sha256, units: units.units })}\n`);
         // Units are written only when they are the check's own or the check never sent these files. Files the check itself held unread
         // read as unreadable here too, and that hold is a counted outcome. A run held for its infrastructure, or cancelled by the owner,
-        // may have no units: its rerun replaces it, or the batch stops on it. Any other code stops the batch: the harness and the check
-        // disagree, or a run that stands has no units.
+        // may lack units: it already counts as a hold or a cancel. A plan run's flagged rerun replaces it; otherwise a cancel stops the
+        // batch, and a held run stands without units. Any other code stops the batch, conservatively: the harness and the check disagree,
+        // the harness reads as unreadable files the check never held unread, or a run neither held nor cancelled has no units.
         const heldUnread = arm.verdict.outcome === "held" && typeof arm.verdict.hold === "string" && SIZE_OR_FORMAT_HOLDS.has(arm.verdict.hold);
         const kept = units.code === "matched" || units.code === "unsent" || (units.code === "units_unreadable" && heldUnread)
           || (units.code === "units_unavailable" && (infrastructureHold || cancelledByOwner));

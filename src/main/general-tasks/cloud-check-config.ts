@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { BrokerDestination } from "../private-agent/broker";
 import { canonical, digest } from "../private-agent/contracts";
@@ -28,6 +28,8 @@ export const CLOUD_CHECK_PROFILE_PREFIX = "SOAR_CLOUD_CHECK_";
 const prefix = CLOUD_CHECK_PROFILE_PREFIX;
 /** A model name as providers write it, to 128 characters and never URL-shaped: the receipt and its registry row keep it, so both refuse the same. */
 export const CLOUD_CHECK_MODEL_NAME = /^(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+/** A campaign's ID: lower-case letters, digits and hyphens, 3 to 64 characters. The ledger and the data folder's stop markers record it. */
+export const CLOUD_CHECK_CAMPAIGN_ID = /^[a-z0-9][a-z0-9-]{2,63}$/u;
 const required = ["ENDPOINT", "MODEL", "ACCOUNT_ID", "CREDENTIAL_VERSION", "API_KEY", "INPUT_MICROUSD_PER_MILLION", "OUTPUT_MICROUSD_PER_MILLION",
   "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID", "LEDGER_DIR"] as const;
 type ProfileField = typeof required[number] | "CACHED_INPUT_MICROUSD_PER_MILLION" | "LOOPBACK_FIXTURE" | "SERVICE_TIER";
@@ -106,14 +108,15 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
     const markers = text("PRIVATE_MARKERS", 8192).split("|").map(marker => marker.trim());
     if (!markers.length || markers.length > 50 || markers.some(marker => marker.length < 2 || marker.length > 200)) invalid("PRIVATE_MARKERS");
     const campaignId = text("CAMPAIGN_ID", 64);
-    if (!/^[a-z0-9][a-z0-9-]{2,63}$/u.test(campaignId)) invalid("CAMPAIGN_ID");
+    if (!CLOUD_CHECK_CAMPAIGN_ID.test(campaignId)) invalid("CAMPAIGN_ID");
     // The allocation is the campaign's hard ceiling; it must hold at least one worst-case call and stays within the program's USD 300.
     const allocationMicrousd = integer("ALLOCATION_MICROUSD", 1, 300_000_000);
-    // One ledger for the allocation, wherever the app keeps its data: an absolute path to an existing directory.
+    // One ledger for the allocation, wherever the app keeps its data: an absolute path to an existing directory. Its real path is bound into
+    // the identity, so two spellings of one directory are one profile, and a link retargeted later is another.
     const rawLedgerDirectory = text("LEDGER_DIR", 1024);
     if (!isAbsolute(rawLedgerDirectory)) invalid("LEDGER_DIR");
-    const ledgerDirectory = resolve(rawLedgerDirectory);
-    try { if (!statSync(ledgerDirectory).isDirectory()) invalid("LEDGER_DIR"); } catch { invalid("LEDGER_DIR"); }
+    let ledgerDirectory = "";
+    try { ledgerDirectory = realpathSync(resolve(rawLedgerDirectory)); if (!statSync(ledgerDirectory).isDirectory()) invalid("LEDGER_DIR"); } catch { invalid("LEDGER_DIR"); }
     const destination: BrokerDestination = {
       id: CLOUD_CHECK_DESTINATION_ID, kind: "cloud_model", endpoint: endpoint.href, accountId: text("ACCOUNT_ID"),
       credentialVersion: integer("CREDENTIAL_VERSION"), apiKey, syntheticOnly: true, privateDataAdmitted: false, grantFreeSynthetic: true,

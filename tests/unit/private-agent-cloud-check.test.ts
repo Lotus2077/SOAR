@@ -78,14 +78,14 @@ function answer(content: string | undefined, options: { model?: unknown; finishR
     ...field("usage", "usage", USAGE) } };
 }
 function fakeLedger() {
-  const log = { reserve: [] as Parameters<CloudCheckLedger["reserve"]>[0][], settle: [] as [string, number, string][], release: [] as [string, string][], stop: [] as string[] };
+  const log = { reserve: [] as Parameters<CloudCheckLedger["reserve"]>[0][], settle: [] as [string, number, string][], release: [] as [string, string][], stop: [] as [string, string[]][] };
   const state: { status: () => ReturnType<CloudCheckLedger["status"]>; refuse?: string } = { status: () => ({ open: true }) };
   const ledger: CloudCheckLedger = {
     status: () => state.status(),
     reserve: request => { log.reserve.push(request); return state.refuse ? { ok: false, reason: state.refuse } : { ok: true, reservationId: `reservation-${log.reserve.length}` }; },
     settle: (reservationId, actualMicrousd, basis) => { log.settle.push([reservationId, actualMicrousd, basis]); },
     release: (reservationId, disposition) => { log.release.push([reservationId, disposition]); },
-    stop: reason => { log.stop.push(reason); },
+    stop: (reason, rules) => { log.stop.push([reason, [...rules]]); },
   };
   return { ledger, log, state };
 }
@@ -963,7 +963,8 @@ describe("runCloudCheck: holds before any send", () => {
     const f = await fixture({ check }); f.extractWith(async () => value);
     expect(await f.run()).toEqual({ outcome: "held", hold: "check_refused", cause: "scan_hit" });
     expect(f.events).toEqual([{ ...verdictBase(), outcome: "held", hold: "check_refused", cause: "scan_hit", revise: false, calls: 0, rules }]);
-    expect(f.ledger.stop).toEqual(stops ? ["scan_hit"] : []);
+    // The stop names the rules that hit, an e-mail address's never.
+    expect(f.ledger.stop).toEqual(stops ? [["scan_hit", rules.filter(rule => rule !== "email")]] : []);
     expect([f.ledger.reserve, f.requests, f.store.dispatches(f.jobId)]).toEqual([[], [], []]);
   });
   it("holds check_too_large for a request body over 96 KiB before any reservation, and sends one of exactly 96 KiB", async () => {

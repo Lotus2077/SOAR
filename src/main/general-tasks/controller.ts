@@ -39,8 +39,9 @@ import { isAssistDispatch } from "../private-agent/dispatch-purposes";
 import { HEARTBEAT_INTERVAL_MS, heartbeatLateness, localStreamSettings } from "../liveness";
 import { caughtRunReason, isResumableRunReason, storedRunReason } from "./run-reasons";
 import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_HOLDS, CLOUD_CHECK_TASK_CAP_MICROUSD, GeneralCloudCheck, cloudCheckSnapshotSha256, readCloudCheckView,
-  type CloudCheckHold, type CloudCheckLedger, type CloudCheckScanRule } from "../private-agent/cloud-check";
+  type CloudCheckHold, type CloudCheckLedger, type CloudCheckScanRule, type CloudCheckStopRule } from "../private-agent/cloud-check";
 import { CLOUD_CHECK_MODEL_NAME, type CloudCheckProfile } from "./cloud-check-config";
+import { clearCloudCheckStopMarkers, readCloudCheckStopMarkers, recordCloudCheckStopMarker, type CloudCheckStopMarker } from "./cloud-check-stop-marker";
 import { z } from "zod";
 import { storageIntegrityFailed } from "./storage-integrity";
 import { HostFlagsEventSchema } from "../private-agent/host-flags";
@@ -183,6 +184,13 @@ const AGENT_TEXT_MAX_CHARS = 4000, ACTION_DETAIL_MAX_CHARS = 160;
 /** A consultation's fee cap: its profile's, and on a checked task no more than USD 8, the cap for every cloud call of the task (card section 4). */
 function consultationFeeCap(record: { cloudCheck?: unknown }, consultant: ConsultantProfile): number {
   return record.cloudCheck ? Math.min(consultant.maxFeeMicrousd, CLOUD_CHECK_TASK_CAP_MICROUSD) : consultant.maxFeeMicrousd;
+}
+/**
+ * Whether a campaign's ledger shows no stop, which lets its campaign clear the data folder's markers: it is open, or closed only by an overrun
+ * or a spent allocation, neither of which is a stop. A stop, another campaign under the ID or a ledger that cannot be read is no clearing.
+ */
+function ledgerShowsNoStop(ledger: () => CloudCheckLedger): boolean {
+  try { const status = ledger().status(); return status.open || status.reason === "campaign_overrun" || status.reason === "allocation_spent"; } catch { return false; }
 }
 function boundedText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || !value.trim()) return;
@@ -396,6 +404,8 @@ export class GeneralTaskController {
   private readonly selections = new Map<string, { files: { path: string; bytes: Buffer }[]; metadata: GeneralTaskInputFile[]; expiresAt: number }>();
   private readonly consultationPreviews = new Map<string, string>();
   private readonly active = new Map<string, Active>();
+  /** Scan-hit stops this launch could not write to the data folder's markers: each blocks every cloud call here until it is written. */
+  private readonly unwrittenStopMarkers: CloudCheckStopMarker[] = [];
   private heartbeat?: { timer: ReturnType<typeof setInterval>; expectedWallMs: number; expectedMonotonicMs: number };
   /** Called after every change to `active`: reports the transition and runs the late-heartbeat watch while tasks run. */
   private trackActivity(): void {
@@ -447,6 +457,11 @@ export class GeneralTaskController {
     // Only desktop-owned task records are projected as interrupted. Runtime claims,
     // dispatches and historical records remain untouched for no-replay recovery.
     for (const record of this.records()) if (record.status === "running") this.save({ ...record, status: "incomplete", reason: "interrupted" });
+    // A launch whose check profile names a new campaign notes the clearing of the data folder's scan-hit stops at once (stopMarkers).
+    try {
+      const profile = options.cloudCheckProfile?.(), open = options.cloudCheckLedger;
+      if (profile && profile !== "invalid" && open) this.stopMarkers(profile, () => open(profile));
+    } catch { /* The guard reads them again before every cloud call. */ }
   }
 
   private records(): TaskRecord[] {
@@ -984,16 +999,65 @@ export class GeneralTaskController {
   }
   /**
    * A scan hit on anything but an e-mail address stops every cloud call, the check's and a consultation's (card section 2, as the coordinator
-   * decided on 2026-12-06), so a consultation is neither proposed, approved nor sent while the stop holds. Only the check's profile naming a
-   * new campaign clears it. A ledger the guard cannot read refuses too: it cannot tell that no stop holds.
+   * decided on 2026-12-06), so a consultation is neither proposed, approved nor sent while the stop holds. The guard reads the stop in the
+   * check's ledger while the profile is set, and the data folder's markers with or without it (stopMarkers). Only a profile naming a new
+   * campaign clears a stop. A ledger or markers the guard cannot read refuse too: it cannot tell that no stop holds.
    */
   private refuseStoppedCloudCalls(): void {
     let profile: CloudCheckProfile | "invalid" | undefined;
     try { profile = this.options.cloudCheckProfile?.(); } catch { profile = undefined; }
-    if (!profile || profile === "invalid" || !this.options.cloudCheckLedger) return;
-    let status: ReturnType<CloudCheckLedger["status"]>;
-    try { status = this.options.cloudCheckLedger(profile).status(); } catch { status = { open: false, reason: "ledger_unavailable" }; }
-    if (!status.open && (status.reason === "stopped_scan_hit" || status.reason === "ledger_unavailable")) throw new Error("general_task_cloud_calls_stopped");
+    const checkProfile = profile && profile !== "invalid" && this.options.cloudCheckLedger ? profile : undefined;
+    let ledger: CloudCheckLedger | undefined;
+    if (checkProfile) {
+      let status: ReturnType<CloudCheckLedger["status"]>;
+      try { ledger = this.options.cloudCheckLedger!(checkProfile); status = ledger.status(); } catch { status = { open: false, reason: "ledger_unavailable" }; }
+      if (!status.open && (status.reason === "stopped_scan_hit" || status.reason === "ledger_unavailable")) throw new Error("general_task_cloud_calls_stopped");
+    }
+    const opened = ledger;
+    const markers = this.stopMarkers(checkProfile, opened ? () => opened : undefined);
+    // A marker of the profile's own campaign that is already cleared refuses that campaign's checks alone.
+    if (markers === "unreadable" || markers === "stopped") throw new Error("general_task_cloud_calls_stopped");
+  }
+  /**
+   * The data folder's scan-hit stop markers (cloud-check-stop-marker.ts, the coordinator's decision of 2026-12-06), with any this launch
+   * could not write: "unreadable" when they cannot be read, "stopped" while a marker is not cleared, "campaign" when the profile's own
+   * campaign was stopped here before, cleared or not, and otherwise nothing. When the profile names a new campaign, one with no marker
+   * here, whose ledger shows no stop, it first notes the clearing in each marker: that campaign, and when.
+   */
+  private stopMarkers(profile?: CloudCheckProfile, ledger?: () => CloudCheckLedger): "unreadable" | "stopped" | "campaign" | undefined {
+    while (this.unwrittenStopMarkers.length) {
+      try { recordCloudCheckStopMarker(this.root, this.unwrittenStopMarkers[0]!); this.unwrittenStopMarkers.shift(); } catch { break; }
+    }
+    const held = () => { const read = readCloudCheckStopMarkers(this.root); return read.status === "unreadable" ? undefined : [...(read.status === "read" ? read.markers : []), ...this.unwrittenStopMarkers]; };
+    let markers = held();
+    if (!markers) return "unreadable";
+    const own = profile !== undefined && markers.some(marker => marker.campaignId === profile.campaignId);
+    if (profile && ledger && !own && markers.some(marker => marker.cleared === undefined) && ledgerShowsNoStop(ledger)) {
+      try { clearCloudCheckStopMarkers(this.root, { campaignId: profile.campaignId, at: new Date().toISOString() }); } catch { /* The markers keep blocking. */ }
+      markers = held();
+      if (!markers) return "unreadable";
+    }
+    return markers.some(marker => marker.cleared === undefined) ? "stopped" : own ? "campaign" : undefined;
+  }
+  /** Mirrors a scan-hit stop into the data folder's markers. One that cannot be written holds for the rest of this launch (stopMarkers). */
+  private recordStopMarker(campaignId: string, rules: readonly CloudCheckStopRule[]): void {
+    const marker = { campaignId, rules: [...new Set(rules)].sort(), stoppedAt: new Date().toISOString() };
+    try { recordCloudCheckStopMarker(this.root, marker); }
+    catch { if (!this.unwrittenStopMarkers.some(held => held.campaignId === campaignId)) this.unwrittenStopMarkers.push(marker); }
+  }
+  /**
+   * The ledger a check reserves in, behind the data folder's markers: a marker not cleared, or any marker of the profile's own campaign,
+   * refuses the check as a stop does, and the check's scan-hit stop is mirrored into the markers.
+   */
+  private checkLedger(profile: CloudCheckProfile): CloudCheckLedger {
+    const ledger = this.options.cloudCheckLedger!(profile), marked = () => this.stopMarkers(profile, () => ledger) !== undefined;
+    return {
+      status: () => marked() ? { open: false, reason: "stopped_scan_hit" } : ledger.status(),
+      reserve: request => marked() ? { ok: false, reason: "stopped_scan_hit" } : ledger.reserve(request),
+      settle: (reservationId, actualMicrousd, basis) => ledger.settle(reservationId, actualMicrousd, basis),
+      release: (reservationId, disposition) => ledger.release(reservationId, disposition),
+      stop: (reason, rules) => { try { ledger.stop(reason, rules); } finally { this.recordStopMarker(profile.campaignId, rules); } },
+    };
   }
   previewConsultation(raw: GeneralTaskConsultationRef): GeneralTaskConsultationPreview {
     const input = GeneralTaskConsultationRefSchema.parse(raw), record = this.record(input.id);
@@ -1080,7 +1144,7 @@ export class GeneralTaskController {
             excludedPaths: phase.checks.some(check => check.id === CLAIMS_LEDGER_CHECK_ID) ? [CLAIMS_LEDGER_PATH] : [], config: checkProfile.model,
             timeoutMs: checkProfile.destination.timeoutMs, taskCapMicrousd,
             scan: { markers: checkProfile.privateMarkers, endpointHosts: [new URL(profile.endpoint).hostname.replace(/^\[|\]$/gu, "")] },
-            ledger: this.options.cloudCheckLedger!(checkProfile), broker, store: this.runtime }) } } : {}),
+            ledger: this.checkLedger(checkProfile), broker, store: this.runtime }) } } : {}),
         ...(this.options.testing?.runnerFactory ? { trustedHostRunnerFactory: this.options.testing.runnerFactory } : {}) });
       active.session = session; active.runStartedAt = Date.now();
       const result = await session.run(active.abort.signal), next = this.record(id);

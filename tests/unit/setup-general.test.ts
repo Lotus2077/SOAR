@@ -1,13 +1,15 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { QUALIFIED_IMAGE } from "../../src/main/private-agent/capabilities";
 import { COORDINATOR_PROFILES } from "../../src/main/private-agent/profiles";
 import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
 import { openCloudCheckLedger } from "../../src/main/general-tasks/cloud-check-ledger";
-import { parseEnvFile, printableIdentity, profileContextTokens, resolveSettings, runGeneralSetup, setupUserDataEnvFile, userDataEnvFile, type GeneralSetupProbes } from "../../scripts/setup-general";
+import { recordCloudCheckStopMarker } from "../../src/main/general-tasks/cloud-check-stop-marker";
+import { generalTasksDataRoot, parseEnvFile, printableIdentity, profileContextTokens, resolveSettings, runGeneralSetup, setupUserDataEnvFile, userDataEnvFile,
+  type GeneralSetupProbes } from "../../scripts/setup-general";
 import { ADOPTING_ENTRY, adopt, proposedServingCard, writeCard } from "../helpers/serving-card-fixture";
 
 const cleanup: (() => void)[] = [];
@@ -241,7 +243,7 @@ describe("pnpm setup:general doctor", () => {
     expect(open.cloudCheckLedger).not.toHaveProperty("stop"); expect(open.ready).toBe(true);
     expect(readdirSync(ledgerDir).sort()).toEqual(files);
     // A stop holds every later check, so the report is not ready and names the stop's cause.
-    const ledger = openCloudCheckLedger(ledgerDir, resolved); ledger.stop("scan_hit"); ledger.close();
+    const ledger = openCloudCheckLedger(ledgerDir, resolved); ledger.stop("scan_hit", ["private_marker"]); ledger.close();
     const stopped = await doctor();
     expect(stopped.cloudCheckLedger).toMatchObject({ status: "closed", reason: expect.stringContaining("(scan_hit)"), stop: { cause: "scan_hit", at: expect.stringMatching(/^\d{4}-/u) } });
     expect(stopped.ready).toBe(false);
@@ -250,6 +252,32 @@ describe("pnpm setup:general doctor", () => {
     rmSync(ledgerDir, { recursive: true, force: true }); mkdirSync(ledgerDir); writeFileSync(unreadable, "not a database");
     expect(await doctor()).toMatchObject({ ready: false, cloudCheckLedger: { status: "unreadable" } });
     for (const report of [open, stopped]) expect(JSON.stringify(report)).not.toContain(ledgerDir);
+  });
+  it("shows the data folder's scan-hit stop markers with or without the check's profile, never writing, and is not ready when they refuse its checks", async () => {
+    const { profile } = checkProfile();
+    const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
+    const doctor = (env: NodeJS.ProcessEnv) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
+    // The app's data folder sits beside its database, in the user-data folder unless SOAR_DB_PATH moves it. The doctor creates none.
+    const dataRoot = join(dirname(f.userDataFile), "general-tasks"), moved = join(f.root, "moved");
+    expect(generalTasksDataRoot({}, f.cwd, f.userDataFile)).toBe(dataRoot);
+    expect(generalTasksDataRoot({ SOAR_DB_PATH: join(moved, "soar.sqlite") }, f.cwd, f.userDataFile)).toBe(join(moved, "general-tasks"));
+    const none = await doctor({});
+    expect(none).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "absent" } });
+    expect(none.cloudCheckStopMarkers).not.toHaveProperty("checkRefused");
+    expect(existsSync(dataRoot)).toBe(false);
+    // A stop not cleared is shown without the profile, and leaves local tasks ready.
+    mkdirSync(dataRoot, { recursive: true });
+    recordCloudCheckStopMarker(dataRoot, { campaignId: "old-campaign", rules: ["private_marker"], stoppedAt: "2026-12-06T10:00:00.000Z" });
+    const files = readdirSync(dataRoot);
+    expect(await doctor({})).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "stopped", markers: [{ campaignId: "old-campaign", rules: ["private_marker"] }] } });
+    // The profile names a new campaign whose ledger shows no stop, so the app's next launch clears it: ready.
+    expect(await doctor(profile)).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
+    // The profile names the stopped campaign itself, whose checks stay refused: not ready.
+    expect(await doctor({ ...profile, SOAR_CLOUD_CHECK_CAMPAIGN_ID: "old-campaign" })).toMatchObject({ ready: false, cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    // A data folder the database's setting moves elsewhere is read there.
+    expect(await doctor({ SOAR_DB_PATH: join(moved, "soar.sqlite") })).toMatchObject({ cloudCheckStopMarkers: { status: "absent" } });
+    expect(readdirSync(dataRoot)).toEqual(files); expect(existsSync(moved)).toBe(false);
   });
   it("withholds a configured alias that would print as a path, and still lists it", async () => {
     const f = setup({ cwd: endpointSettings("/models/served") });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -14,6 +14,7 @@ import { loadServingCard, looksLikePath, servingCardExpectation, servingCardRefu
 import { decideUserDataFolder, researchBetaFolderIssue } from "../src/main/user-data-folder";
 import { inspectCloudCheckProfile, resolveCloudCheckProfile, type CloudCheckProfileInspection } from "../src/main/general-tasks/cloud-check-config";
 import { inspectCloudCheckLedger, type CloudCheckLedgerReport } from "../src/main/general-tasks/cloud-check-ledger";
+import { inspectCloudCheckStopMarkers, type CloudCheckStopMarkerReport } from "../src/main/general-tasks/cloud-check-stop-marker";
 
 /**
  * `pnpm setup:general`: a read-only doctor for the general task runtime, plus `--write` to record the
@@ -66,6 +67,12 @@ export interface GeneralSetupReport {
    * Absent or open is ready; closed or unreadable is not, since every check would then hold.
    */
   cloudCheckLedger?: CloudCheckLedgerReport;
+  /**
+   * The data folder's scan-hit stop markers, read without writing, with or without the check's profile: absent, stopped (a marker not
+   * cleared, which refuses every cloud call, a consultation's included), cleared, or unreadable (which refuses them too). With the profile,
+   * markers that would refuse its checks after the app's next launch make the report not ready.
+   */
+  cloudCheckStopMarkers: CloudCheckStopMarkerReport;
   ready: boolean;
 }
 export const IDENTITY_FIELDS = ["servedModel", "modelRootBasename", "engineVersion", "contextTokens"] as const;
@@ -163,6 +170,12 @@ export function resolveDriverSettings(env: NodeJS.ProcessEnv, cwdFile: string): 
   for (const key of GENERAL_SETUP_KEYS) if (merged[key] !== undefined) resolved[key] = merged[key];
   return resolved;
 }
+/** The general tasks' data folder as the app derives it: beside the app's database, which SOAR_DB_PATH may move from the user-data folder. */
+export function generalTasksDataRoot(env: NodeJS.ProcessEnv, cwd: string, userDataFile: string): string {
+  const userDataPath = dirname(userDataFile), databasePath = loadEnvironmentFiles({ cwd, appPath: cwd, userDataPath, environment: env }).SOAR_DB_PATH;
+  return join(dirname(resolve(cwd, databasePath ?? join(userDataPath, "soar.sqlite"))), "general-tasks");
+}
+
 export function userDataEnvFile(home = homedir(), platform = process.platform): string {
   const base = platform === "darwin" ? join(home, "Library", "Application Support", "SOAR") : platform === "win32" ? join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), "SOAR") : join(home, ".config", "SOAR");
   return join(base, ".env.local");
@@ -268,11 +281,18 @@ export async function runGeneralSetup(input: { env: NodeJS.ProcessEnv; cwd: stri
   const cloudCheck = inspectCloudCheckProfile(input.env);
   const checkProfile = cloudCheck.status === "ready" ? resolveCloudCheckProfile(input.env) : undefined;
   const cloudCheckLedger = checkProfile ? inspectCloudCheckLedger(checkProfile) : undefined;
+  // The data folder's scan-hit stop markers, shown with or without the check's profile (the coordinator's decision of 2026-12-06). With the
+  // profile, a campaign whose ledger shows no stop clears them at the app's next launch, as the app itself decides.
+  const ledgerShowsNoStop = cloudCheckLedger !== undefined && (cloudCheckLedger.status === "absent" || cloudCheckLedger.status === "open" ||
+    cloudCheckLedger.status === "closed" && cloudCheckLedger.stop === undefined && cloudCheckLedger.campaign?.matchesProfile === true);
+  const cloudCheckStopMarkers = inspectCloudCheckStopMarkers(generalTasksDataRoot(input.env, input.cwd, input.userDataFile),
+    checkProfile ? { campaignId: checkProfile.campaignId, ledgerShowsNoStop } : undefined);
   // A window below the profile's assumption, or a set card pair that is refused, unchecked or differs, is not ready; an unknown window is not.
   const ready = node.ok && docker.ok && installed && (image.configuredMatchesQualified || wrote.includes("SOAR_GENERAL_TASK_IMAGE_ID")) && model.modelsOk && model.modelListed && model.completionOk
     && model.window?.ok !== false && (!card.configured || card.status === "matches") && cloudCheck.status !== "invalid"
-    && (cloudCheckLedger === undefined || cloudCheckLedger.status === "absent" || cloudCheckLedger.status === "open");
-  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, cloudCheck, ...(cloudCheckLedger ? { cloudCheckLedger } : {}), ready };
+    && (cloudCheckLedger === undefined || cloudCheckLedger.status === "absent" || cloudCheckLedger.status === "open") && cloudCheckStopMarkers.checkRefused !== true;
+  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, cloudCheck, ...(cloudCheckLedger ? { cloudCheckLedger } : {}),
+    cloudCheckStopMarkers, ready };
 }
 
 /**

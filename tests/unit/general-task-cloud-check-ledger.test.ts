@@ -217,7 +217,7 @@ describe("cloud check ledger", () => {
 
   it("stops on a scan hit for good, across reopening", () => {
     const root = dataRoot(), ledger = open(root);
-    ledger.stop("scan_hit");
+    ledger.stop("scan_hit", ["private_marker"]);
     expect(ledger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
     expect(ledger.reserve(call())).toEqual({ ok: false, reason: "stopped_scan_hit" });
     // A later failure never replaces the recorded cause.
@@ -228,12 +228,37 @@ describe("cloud check ledger", () => {
     expect(paid(root)).toEqual([]);
   });
 
+  it("records a scan hit after another stop, or under an ID another campaign holds, and reports it first, across reopening and to the doctor", () => {
+    // After a failed write's stop, the scan hit's row is added beside it, and the scan hit is what the guard and the doctor read.
+    const root = dataRoot(), ledger = open(root);
+    ledger.settle("cloud-check-unknown-reservation", 10, "usage");
+    expect(ledger.status()).toEqual({ open: false, reason: "stopped_ledger_write_failed" });
+    ledger.stop("scan_hit", ["private_marker"]);
+    expect(ledger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    ledger.close();
+    expect(open(root).status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: root })).stop).toEqual({ cause: "scan_hit", at: NOW.toISOString() });
+    // Held in this process alone when no stop row can be written: the scan hit still replaces the earlier cause.
+    const unwritable = dataRoot(), held = open(unwritable), other = createSoarDatabase(join(unwritable, CLOUD_CHECK_LEDGER_FILE));
+    other.exec("CREATE TRIGGER refuse_stop BEFORE INSERT ON cloud_check_campaign_stops BEGIN SELECT RAISE(ABORT, 'refused'); END"); other.close();
+    held.settle("cloud-check-unknown-reservation", 10, "usage");
+    expect(held.status()).toEqual({ open: false, reason: "stopped_ledger_write_failed" });
+    held.stop("scan_hit", ["local_path"]);
+    expect(held.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    // Under an ID that names another allocation, the scan hit is reported before the mismatch.
+    const shared = dataRoot(); open(shared).close();
+    const mismatched = open(shared, profile({ ALLOCATION_MICROUSD: "30000001" }));
+    expect(mismatched.status()).toEqual({ open: false, reason: "campaign_mismatch" });
+    mismatched.stop("scan_hit", ["credential"]);
+    expect(mismatched.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+  });
+
   it("holds a stop it could not write for the rest of this launch, with its first cause", () => {
     const root = dataRoot(), ledger = open(root);
     // Another connection makes every stop row's insert fail, as a full disk would; reads still work.
     const other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
     other.exec("CREATE TRIGGER refuse_stop BEFORE INSERT ON cloud_check_campaign_stops BEGIN SELECT RAISE(ABORT, 'refused'); END"); other.close();
-    expect(() => ledger.stop("scan_hit")).not.toThrow();
+    expect(() => ledger.stop("scan_hit", ["private_marker"])).not.toThrow();
     expect(ledger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
     expect(ledger.reserve(call())).toEqual({ ok: false, reason: "stopped_scan_hit" });
     // A failed settlement's stop cannot be written either, and the first cause stands.
@@ -245,7 +270,7 @@ describe("cloud check ledger", () => {
 
   it("opens the new campaign a profile names in the same file, beside a stopped one, under the same credential", () => {
     const root = dataRoot();
-    open(root).stop("scan_hit");
+    open(root).stop("scan_hit", ["private_marker"]);
     const renamed = profile({ CAMPAIGN_ID: "cloud-check-fixture-2" });
     expect(() => open(root, renamed)).not.toThrow();
     expect(open(root, renamed).status()).toEqual({ open: true });
@@ -291,7 +316,7 @@ describe("cloud check ledger", () => {
     ledger.close();
     expect(ledger.status()).toEqual({ open: false, reason: "ledger_unavailable" });
     expect(ledger.reserve(call())).toEqual({ ok: false, reason: "ledger_unavailable" });
-    expect(() => { ledger.settle("cloud-check-x", 1, "usage"); ledger.release("cloud-check-x", "not_sent"); ledger.stop("scan_hit"); ledger.close(); }).not.toThrow();
+    expect(() => { ledger.settle("cloud-check-x", 1, "usage"); ledger.release("cloud-check-x", "not_sent"); ledger.stop("scan_hit", ["private_marker"]); ledger.close(); }).not.toThrow();
   });
 
   it("never writes the API key, the account, a marker or the endpoint's path into its file", () => {
@@ -302,7 +327,7 @@ describe("cloud check ledger", () => {
       if (result.ok && settle) ledger.settle(result.reservationId, 1000, "usage");
       else if (result.ok) ledger.release(result.reservationId, "not_sent");
     }
-    ledger.stop("scan_hit");
+    ledger.stop("scan_hit", ["private_marker"]);
     ledger.close();
     const files = readdirSync(root).filter(name => name.startsWith(CLOUD_CHECK_LEDGER_FILE));
     const bytes = Buffer.concat(files.map(name => readFileSync(join(root, name))));
@@ -370,12 +395,12 @@ describe("cloud check ledger", () => {
 
   it("keeps a stop as written: its row can be neither changed nor deleted", () => {
     const root = dataRoot(), ledger = open(root);
-    ledger.stop("scan_hit"); ledger.close();
+    ledger.stop("scan_hit", ["private_marker"]); ledger.close();
     const other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
     expect(() => other.prepare("DELETE FROM cloud_check_campaign_stops").run()).toThrow(/append-only/u);
     expect(() => other.prepare("UPDATE cloud_check_campaign_stops SET reason = 'scan_hit_cleared'").run()).toThrow(/append-only/u);
     // REPLACE deletes first, which the delete guard refuses too.
-    expect(() => other.prepare("INSERT OR REPLACE INTO cloud_check_campaign_stops (campaign_id, reason, created_at) VALUES (?, 'x', 'y')").run(CAMPAIGN)).toThrow(/append-only/u);
+    expect(() => other.prepare("INSERT OR REPLACE INTO cloud_check_campaign_stops (campaign_id, reason, created_at) VALUES (?, 'scan_hit', 'y')").run(CAMPAIGN)).toThrow(/append-only/u);
     other.close();
     expect(open(root).status()).toEqual({ open: false, reason: "stopped_scan_hit" });
   });
@@ -415,7 +440,7 @@ describe("cloud check ledger report for the doctor", () => {
 
   it("shows a stop with its cause, an overrun, a spent allocation and a campaign recorded otherwise as closed", () => {
     const stopped = dataRoot(), stoppedProfile = profile({ LEDGER_DIR: stopped }), stopping = open(stopped, stoppedProfile);
-    stopping.stop("scan_hit");
+    stopping.stop("scan_hit", ["private_marker"]);
     expect(inspectCloudCheckLedger(stoppedProfile)).toMatchObject({ status: "closed", reason: expect.stringContaining("(scan_hit)"),
       stop: { cause: "scan_hit", at: NOW.toISOString() }, integrity: "ok" });
     const over = dataRoot(), overProfile = profile({ LEDGER_DIR: over }), overLedger = open(over, overProfile), call1 = reserved(overLedger, overProfile);

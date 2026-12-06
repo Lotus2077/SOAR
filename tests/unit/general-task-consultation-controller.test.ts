@@ -1,13 +1,14 @@
 import Database from "better-sqlite3";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeneralTaskController, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
 import { resolveConsultantProfile } from "../../src/main/general-tasks/consultant-config";
 import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
-import type { CloudCheckLedger } from "../../src/main/private-agent/cloud-check";
+import { CLOUD_CHECK_STOP_MARKER_FILE } from "../../src/main/general-tasks/cloud-check-stop-marker";
+import type { CloudCheckLedger, CloudCheckReserveRequest } from "../../src/main/private-agent/cloud-check";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
 import { readConsultation } from "../../src/main/private-agent/consultation";
 import type { GeneralJobOptions } from "../../src/main/private-agent/runner";
@@ -450,6 +451,102 @@ describe("desktop consultation beside the cloud check", () => {
     const plain = fixture(), plainTask = await plain.start();
     plain.controller.previewConsultation(plain.ref(plainTask));
     expect(plain.controller.decideConsultation({ ...plain.ref(plainTask), decision: "approve" })).toMatchObject({ consultation: { state: "approved" } });
+  });
+
+  // The data folder's scan-hit stop markers (the coordinator's decision of 2026-12-06): read with or without the check's profile.
+  const T1 = "2026-12-06T10:00:00.000Z", T2 = "2026-12-06T11:00:00.000Z", ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u;
+  const marker = (campaignId: string, cleared?: { campaignId: string; at: string }) => ({ campaignId, rules: ["private_marker"], stoppedAt: T1, ...(cleared ? { cleared } : {}) });
+  const markersFile = (f: ReturnType<typeof fixture>) => join(f.options.dataRoot, CLOUD_CHECK_STOP_MARKER_FILE);
+  const writeMarkers = (f: ReturnType<typeof fixture>, markers: unknown[]) => writeFileSync(markersFile(f), JSON.stringify({ version: 1, markers }));
+  const readMarkers = (f: ReturnType<typeof fixture>) => JSON.parse(readFileSync(markersFile(f), "utf8")).markers as unknown[];
+  const approve = (f: ReturnType<typeof fixture>, task: GeneralTaskSnapshot) => { f.controller.previewConsultation(f.ref(task)); return f.controller.decideConsultation({ ...f.ref(task), decision: "approve" }); };
+
+  it("refuses every consultation while the data folder holds a scan-hit stop not cleared, without the check's profile too, and lets a cleared one pass", async () => {
+    // A marker not cleared, or markers that cannot be read, refuse the approval and still take a decline.
+    for (const state of ["stopped", "unreadable"] as const) {
+      const f = fixture(), task = await f.start(), args = f.executions[0]!, ref = f.ref(task);
+      if (state === "stopped") writeMarkers(f, [marker("old-campaign")]); else writeFileSync(markersFile(f), "{");
+      expect(() => approve(f, task), state).toThrow("general_task_cloud_calls_stopped");
+      expect(f.db.prepare("SELECT COUNT(*) AS n FROM private_agent_grants WHERE job_id=?").get(task.id), state).toEqual({ n: 0 });
+      expect(f.controller.decideConsultation({ ...ref, decision: "decline" }), state).toMatchObject({ consultation: { state: "declined" } });
+      expect(sentOrAttempted(args, task.id), state).toEqual([0, 0]);
+    }
+    // A cleared marker no longer blocks. A marker written after the approval refuses the send: the resume ends with nothing sent.
+    const f = fixture(), task = await f.start();
+    writeMarkers(f, [marker("old-campaign", { campaignId: "new-campaign", at: T2 })]);
+    expect(approve(f, task)).toMatchObject({ consultation: { state: "approved" } });
+    writeMarkers(f, [marker("old-campaign", { campaignId: "new-campaign", at: T2 }), marker("later-campaign")]);
+    f.finish(); f.controller.resume(task.id); await f.controller.wait(task.id);
+    expect(f.executions).toHaveLength(2);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", consultation: { state: "approved" } });
+    expect(sentOrAttempted(f.executions[0]!, task.id)).toEqual([0, 0]);
+  });
+
+  it("clears the data folder's stops once the profile names a new campaign whose ledger shows no stop, at launch or at the guard, and for good", async () => {
+    // At the guard: the profile's campaign (unit-campaign) is new here, and its ledger is open, or closed only by its spend.
+    for (const status of [{ open: true as const }, { open: false as const, reason: "allocation_spent" }, { open: false as const, reason: "campaign_overrun" }]) {
+      const f = fixture(), check = withCheck(f), task = await f.start(), label = JSON.stringify(status);
+      writeMarkers(f, [marker("old-campaign")]); check.status = status;
+      expect(approve(f, task), label).toMatchObject({ consultation: { state: "approved" } });
+      expect(readMarkers(f), label).toEqual([{ ...marker("old-campaign"), cleared: { campaignId: "unit-campaign", at: expect.stringMatching(ISO) } }]);
+    }
+    // At launch, before any cloud call; and a cleared marker keeps passing once the profile is unset (on a task created before it was set).
+    const f = fixture(), task = await f.start(), check = withCheck(f);
+    writeMarkers(f, [marker("old-campaign"), marker("older-campaign", { campaignId: "first-campaign", at: T2 })]);
+    await f.reopen();
+    expect(readMarkers(f)).toEqual([{ ...marker("old-campaign"), cleared: { campaignId: "unit-campaign", at: expect.stringMatching(ISO) } },
+      marker("older-campaign", { campaignId: "first-campaign", at: T2 })]);
+    expect(check.opens).toBeGreaterThan(0);
+    f.options.cloudCheckProfile = () => undefined;
+    expect(approve(f, task)).toMatchObject({ consultation: { state: "approved" } });
+  });
+
+  it("keeps the data folder's stops when the profile's ledger shows a stop, names another campaign's allocation, or names the stopped campaign itself", async () => {
+    for (const [label, campaign, status] of [["a failed write's stop", "old-campaign", { open: false, reason: "stopped_ledger_write_failed" }],
+      ["another campaign's allocation under the ID", "old-campaign", { open: false, reason: "campaign_mismatch" }],
+      ["the stopped campaign in a new ledger", "unit-campaign", { open: true }]] as const) {
+      const f = fixture(), check = withCheck(f), task = await f.start();
+      writeMarkers(f, [marker(campaign)]); check.status = status;
+      await f.reopen();
+      expect(() => approve(f, task), label).toThrow("general_task_cloud_calls_stopped");
+      expect(readMarkers(f), label).toEqual([marker(campaign)]);
+    }
+  });
+
+  it("mirrors the check's scan-hit stop into the data folder, refuses the check while a marker holds or names its campaign, and holds a stop it cannot write", async () => {
+    const f = fixture(), stops: unknown[][] = [];
+    withCheck(f);
+    const opened = f.options.cloudCheckLedger!;
+    f.options.cloudCheckLedger = profile => ({ ...opened(profile), stop: (...args: unknown[]) => { stops.push(args); } });
+    const task = await f.start(), ledger = f.executions[0]!.cloudCheck!.options.ledger;
+    const request: CloudCheckReserveRequest = { taskId: task.id, operationId: randomUUID(), maxMicrousd: 1, bodyBytes: 1, taskCapMicrousd: 8_000_000, otherMicrousd: 0, checkMicrousd: 0, priorOperationIds: [] };
+    expect([ledger.status(), ledger.reserve(request)]).toEqual([{ open: true }, { ok: false, reason: "unit_never_reserves" }]);
+    // A stop the data folder cannot take holds in this launch: it refuses the check and every consultation, and is written once it can be.
+    chmodSync(f.options.dataRoot, 0o500);
+    try {
+      ledger.stop("scan_hit", ["private_marker", "local_path"]);
+      expect(stops).toEqual([["scan_hit", ["private_marker", "local_path"]]]);
+      expect(existsSync(markersFile(f))).toBe(false);
+      expect([ledger.status(), ledger.reserve(request)]).toEqual([{ open: false, reason: "stopped_scan_hit" }, { ok: false, reason: "stopped_scan_hit" }]);
+      expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    } finally { chmodSync(f.options.dataRoot, 0o700); }
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    // The marker holds the campaign, the rules that hit and the time, and nothing of the profile or the packet.
+    const written = readFileSync(markersFile(f), "utf8");
+    expect(JSON.parse(written)).toEqual({ version: 1, markers: [{ campaignId: "unit-campaign", rules: ["local_path", "private_marker"], stoppedAt: expect.stringMatching(ISO) }] });
+    for (const secret of ["Unit Owner", "unit-check-key", "unit-account"]) expect(written).not.toContain(secret);
+    // Once a new campaign has cleared it, consultations pass, and the stopped campaign's checks stay refused.
+    writeMarkers(f, [{ ...JSON.parse(written).markers[0], cleared: { campaignId: "new-campaign", at: T2 } }]);
+    expect([ledger.status(), ledger.reserve(request)]).toEqual([{ open: false, reason: "stopped_scan_hit" }, { ok: false, reason: "stopped_scan_hit" }]);
+    expect(approve(f, task)).toMatchObject({ consultation: { state: "approved" } });
+    // Another campaign's marker holds the check until the profile's ledger shows no stop; then it is cleared and the ledger answers again.
+    const other = fixture(), otherCheck = withCheck(other), otherTask = await other.start(), otherLedger = other.executions[0]!.cloudCheck!.options.ledger;
+    writeMarkers(other, [marker("old-campaign")]); otherCheck.status = { open: false, reason: "stopped_ledger_write_failed" };
+    expect(otherLedger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    expect(readMarkers(other)).toEqual([marker("old-campaign")]);
+    otherCheck.status = { open: true };
+    expect([otherLedger.status(), otherLedger.reserve({ ...request, taskId: otherTask.id })]).toEqual([{ open: true }, { ok: false, reason: "unit_never_reserves" }]);
+    expect(readMarkers(other)).toEqual([{ ...marker("old-campaign"), cleared: { campaignId: "unit-campaign", at: expect.stringMatching(ISO) } }]);
   });
 });
 

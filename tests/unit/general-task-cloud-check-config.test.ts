@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -83,7 +83,7 @@ describe("cloud check profile", () => {
       maxResponseBytes: CLOUD_CHECK_MAX_RESPONSE_BYTES, timeoutMs: 120_000 });
     expect(CLOUD_CHECK_DESTINATION_ID).toBe("desktop_cloud_check");
     expect(profile.privateMarkers).toEqual(MARKERS);
-    expect(profile).toMatchObject({ allocationMicrousd: 30_000_000, campaignId: "cloud-check-fixture-1", ledgerDirectory: tmpdir() });
+    expect(profile).toMatchObject({ allocationMicrousd: 30_000_000, campaignId: "cloud-check-fixture-1", ledgerDirectory: realpathSync(tmpdir()) });
     expect(Object.keys(profile).sort()).toEqual(["allocationMicrousd", "campaignId", "destination", "identity", "ledgerDirectory", "model", "privateMarkers"]);
     for (const part of [profile, profile.destination, profile.model, profile.privateMarkers]) expect(Object.isFrozen(part)).toBe(true);
     // Under the test runner, a literal loopback fixture over plain HTTP, and only then, is marked as one.
@@ -189,8 +189,17 @@ describe("cloud check profile", () => {
     // Unrelated variables, the test runner alone, and spaces around the marker separators do not.
     for (const same of [env({}, { UNRELATED: "ignored", OPENAI_API_KEY: "legacy", SOAR_GENERAL_CONSULTANT_API_KEY: "consultant-fixture-key" }), env({}, TEST_RUNNER),
       env({ PRIVATE_MARKERS: MARKERS.join(" | ") }), env({ LEDGER_DIR: `${tmpdir()}/` })]) expect(resolveCloudCheckProfile(same)!.identity).toBe(baseline);
-    // The ledger's directory is named by the profile, resolved, and never shown by the doctor's view.
-    expect(resolveCloudCheckProfile(env({ LEDGER_DIR: `${OTHER_DIR}/` }))!.ledgerDirectory).toBe(OTHER_DIR);
-    expect(JSON.stringify(inspectCloudCheckProfile(env({ LEDGER_DIR: OTHER_DIR })))).not.toContain(OTHER_DIR);
+    // The ledger's directory is named by the profile, bound by its real path, and never shown by the doctor's view.
+    expect(resolveCloudCheckProfile(env({ LEDGER_DIR: `${OTHER_DIR}/` }))!.ledgerDirectory).toBe(realpathSync(OTHER_DIR));
+    for (const shown of [OTHER_DIR, realpathSync(OTHER_DIR)]) expect(JSON.stringify(inspectCloudCheckProfile(env({ LEDGER_DIR: OTHER_DIR })))).not.toContain(shown);
+    // A link is read through: it is the profile of the directory it names now, and another once it names another.
+    const link = join(mkdtempSync(join(tmpdir(), "soar-cloud-check-ledger-link-")), "ledger");
+    try {
+      symlinkSync(OTHER_DIR, link);
+      const linked = resolveCloudCheckProfile(env({ LEDGER_DIR: link }))!;
+      expect([linked.identity, linked.ledgerDirectory]).toEqual([resolveCloudCheckProfile(env({ LEDGER_DIR: OTHER_DIR }))!.identity, realpathSync(OTHER_DIR)]);
+      rmSync(link); symlinkSync(tmpdir(), link);
+      expect(resolveCloudCheckProfile(env({ LEDGER_DIR: link }))!.identity).toBe(baseline);
+    } finally { rmSync(join(link, ".."), { recursive: true, force: true }); }
   });
 });

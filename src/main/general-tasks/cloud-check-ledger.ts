@@ -68,8 +68,10 @@ function openForReading(file: string): SoarDatabase {
   if (copy[18] === 2 && copy[19] === 2) { copy[18] = 1; copy[19] = 1; }
   return new BetterSqlite3(copy, { readonly: true });
 }
+/** A campaign's stop: its scan hit's when it has one, since only that stops a consultation too, otherwise its first. */
 function stopOf(database: SoarDatabase, campaignId: string): { cause: string; at: string } | undefined {
-  const row = database.prepare(`SELECT reason, created_at FROM ${STOPS} WHERE campaign_id = ?`).get(campaignId) as { reason: string; created_at: string } | undefined;
+  const row = database.prepare(`SELECT reason, created_at FROM ${STOPS} WHERE campaign_id = ? ORDER BY reason = 'scan_hit' DESC, created_at, rowid LIMIT 1`)
+    .get(campaignId) as { reason: string; created_at: string } | undefined;
   return row ? { cause: row.reason, at: row.created_at } : undefined;
 }
 
@@ -96,11 +98,15 @@ class CampaignLedger implements CloudCheckLedgerHandle {
   private readonly campaignId: string;
   private readonly providerId: string;
   private mismatch = false;
-  /** A stop this process made, held here even when its row could not be written: another launch sees it only once the row is. */
+  /**
+   * A stop this process made, held here even when its row could not be written: another launch sees it only once the row is. A scan hit's
+   * replaces an earlier cause here, as its row is added beside the earlier one in the file.
+   */
   private stopped: CloudCheckStopCause | undefined;
   constructor(private readonly database: SoarDatabase, private readonly profile: CloudCheckProfile, private readonly now: () => Date) {
-    // The stops are append-only, as the ledger's rows are: only a new campaign clears one.
-    database.exec(`CREATE TABLE IF NOT EXISTS ${STOPS} (campaign_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL);
+    // The stops are append-only, as the ledger's rows are: only a new campaign clears one. A campaign keeps one row per cause, so a scan hit
+    // is recorded even after another stop.
+    database.exec(`CREATE TABLE IF NOT EXISTS ${STOPS} (campaign_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason));
       CREATE TRIGGER IF NOT EXISTS ${STOPS}_no_update BEFORE UPDATE ON ${STOPS} BEGIN SELECT RAISE(ABORT, '${STOPS} is append-only'); END;
       CREATE TRIGGER IF NOT EXISTS ${STOPS}_no_delete BEFORE DELETE ON ${STOPS} BEGIN SELECT RAISE(ABORT, '${STOPS} is append-only'); END;`);
     this.events = new EventStore(database);
@@ -119,8 +125,10 @@ class CampaignLedger implements CloudCheckLedgerHandle {
 
   status(): { open: true } | { open: false; reason: string } {
     try {
-      if (this.mismatch) return { open: false, reason: "campaign_mismatch" };
+      // A scan hit's stop is reported before any other cause, since only it stops a consultation too.
       const stop = stopOf(this.database, this.campaignId);
+      if (stop?.cause === "scan_hit" || this.stopped === "scan_hit") return { open: false, reason: "stopped_scan_hit" };
+      if (this.mismatch) return { open: false, reason: "campaign_mismatch" };
       if (stop) return { open: false, reason: `stopped_${stop.cause}` };
       if (this.stopped) return { open: false, reason: `stopped_${this.stopped}` };
       const position = this.ledger.runImmediate(transaction => transaction.getPosition(this.campaignId, "cloud-check-status", 0));
@@ -189,8 +197,8 @@ class CampaignLedger implements CloudCheckLedgerHandle {
   }
 
   stop(reason: CloudCheckStopCause): void {
-    // The first cause stands, in this process as in the file.
-    this.stopped ??= reason;
+    // The first cause stands, in this process as in the file, except that a scan hit's is kept beside it and reported first.
+    this.stopped = reason === "scan_hit" ? reason : this.stopped ?? reason;
     try { this.database.prepare(`INSERT OR IGNORE INTO ${STOPS} (campaign_id, reason, created_at) VALUES (?, ?, ?)`).run(this.campaignId, reason, this.now().toISOString()); }
     catch { /* The stop still holds in this process. */ }
   }

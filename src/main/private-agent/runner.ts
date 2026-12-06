@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { canonical, digest, exactText, contextFingerprint } from "./contracts";
-import { PrivateAgentStore, isBlockingDispatch } from "./store";
+import { PrivateAgentStore, isBlockingDispatch, type DispatchReceipt, type UnknownRequestDiagnostic } from "./store";
 import { PrivateAgentBroker, BrokerError, RETRY_WAIT_CANCELLED } from "./broker";
 import { LOCAL_TOKEN_ADMISSION_STOP, LocalTokenAdmissionError } from "./flash-next-admission";
 import { DockerSandbox, PRIVATE_SANDBOX_LIMITS, SandboxError, WORKSPACE_LISTING_MAX_OMITTED_PATHS, type SandboxErrorCode, type SandboxExecution, type WorkspaceOmissionReason } from "./sandbox";
@@ -61,6 +61,11 @@ export interface GeneralJobOptions {
    * on the live workspace and returns the result after that action's tool result, without spending a model call or a tool action.
    */
   claimsCheckOnFirstLedger?: boolean;
+  /**
+   * The writer's phase: a reply cut at the output limit is answered by one retry with thinking off (LENGTH_RETRY_POLICY). The session
+   * sets it for its private writer phase only, the loop the owner approved it for; any other loop keeps the length nudge alone.
+   */
+  lengthRetry?: boolean;
 }
 export interface GeneralJobResult {
   status: "completed" | "paused" | "incomplete";
@@ -135,8 +140,30 @@ const INCOMPLETE_EXECUTE_STOP = "repeated_incomplete_tool_arguments_at_output_li
 const INCOMPLETE_EXECUTE_LIMIT = 2;
 /** Replies without exactly one tool call are nudged, not terminal, up to this many consecutive times. */
 const NUDGE_LIMIT = 3;
-/** Responses cut at the output limit execute nothing and are nudged up to this many consecutive times. */
+/**
+ * Responses cut at the output limit execute nothing, and a run continues past at most this many in a row: each is answered by the
+ * length nudge, or in the writer's phase by its thinking-off retry (LENGTH_RETRY_POLICY), and the next cut in a row ends the run.
+ */
 const LENGTH_LIMIT = 2;
+/**
+ * The harness review's B3, first lever (docs/HARNESS_REVIEW_2026-11-29.md, section 4), approved by the owner on 2026-12-02 for the writer
+ * loop: in a phase with `lengthRetry`, a reply cut at the output limit is answered by one retry with thinking off instead of the length
+ * nudge. The retry repeats the cut call's conversation (the cut reply stays out of it), with the turn's guidance and budget line
+ * recomputed, as an ordinary call: it spends one call of the allowance and runs on the same clock, with the configured per-reply cap.
+ * It applies only on the owned vLLM shape, where thinking off is `enable_thinking: false`, to a model whose configured thinking is on and
+ * whose calls are zero-risk at the broker (a zero-fee local model). A cut on the retry, or a cut after which the run stops, takes the
+ * existing path, so the run still stops at the third cut reply in a row.
+ * The cut's `model_finished` records `lengthRetry`: the next model call is its retry, which records `retryOf`. A stop before that call
+ * (a cancel, the deadline) leaves the mark without a retry, and a pause before it, or one that stops it before dispatch, leaves the retry
+ * for the resumed run. Bound into the prompt protocol through `nudges`, in a phase with `lengthRetry` only.
+ * `fallback`: a cut gets one retry attempt, a dispatched retry. If it fails, the cut takes the path it takes without the retry: the run
+ * records `length_retry_failed`, then the length nudge every other cut gets, under the cut's operation, and the cut reply and that nudge
+ * enter the conversation at the cut's place. A reply the host's checks refused (a settlement failure of the reply or its usage, such as
+ * reasoning text in a thinking-off reply under flash_next_v1) falls back at once, and the run goes on. Any other failure of the attempt,
+ * a pause or stop after dispatch included, ends the run as a failed call does, and the resumed run falls back before its first call, so
+ * a failure that recurs, such as a refusal of the thinking-off request itself, never holds a run at its cut.
+ */
+export const LENGTH_RETRY_POLICY = Object.freeze({ version: 1, retries: 1, thinking: "disabled", models: "vllm_thinking_on_zero_risk", fallback: "length_nudge" } as const);
 const NUDGE_NO_ACTION = "No tool was called, so nothing happened and one model call was used. Respond with exactly one tool call from the available tools; plain text alone does not act.";
 const NUDGE_MULTI = "More than one tool call was returned and none was executed. Return exactly one tool call per response.";
 /**
@@ -156,6 +183,15 @@ export function lengthFeedback(maxOutputTokens: number, cut: LengthCut): string 
 }
 export function lengthCut(response: { content?: string | null; toolCalls: readonly unknown[] }): LengthCut {
   return response.toolCalls.length === 0 && Buffer.byteLength(response.content ?? "") < LENGTH_REASONING_TEXT_BYTES ? "reasoning" : "output";
+}
+/**
+ * Why the host refused a call's reply: the settlement diagnostic of the call's last row in this context (rows are in commit order, from the
+ * call's first), when that row resolved `failed` because the reply or its usage failed validation. A failure before any reply, or of the
+ * fee settlement after a valid reply, gives none.
+ */
+function refusedReply(rows: readonly DispatchReceipt[], contextId: string): Extract<UnknownRequestDiagnostic, { phase: "settlement" }> | undefined {
+  const last = rows.filter(row => row.contextId === contextId).at(-1);
+  return last?.status === "failed" && last.failure?.phase === "settlement" && last.failure.code === "response_or_usage_invalid" ? last.failure : undefined;
 }
 /** One model command's in-container deadline; the container survives a timeout as an observation. */
 const COMMAND_TIMEOUT_MS = 180_000;
@@ -307,7 +343,7 @@ function promptLayoutFor(begin: Record<string, unknown> | undefined): PromptLayo
   return (PROMPT_LAYOUT_VERSIONS as readonly unknown[]).includes(version) ? PROMPT_LAYOUTS[version as PromptLayoutVersion] : undefined;
 }
 
-export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence"> & { model: Pick<PrivateAgentModel, "config"> };
+export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry"> & { model: Pick<PrivateAgentModel, "config"> };
 /**
  * The static prompt, tool definitions, protocol inputs and the identities the runner records in `started`, per layout
  * version. Binding the actual prompt and protocol, not just the owner's task, keeps a historical run from silently
@@ -331,7 +367,8 @@ export function promptProtocol(options: PromptProtocolOptions, layoutVersion: Pr
     outputLimitFeedback: outputLimitFeedback(options.model.config.maxOutputTokens), incompleteExecuteLimit: INCOMPLETE_EXECUTE_LIMIT,
     incompleteExecuteStop: INCOMPLETE_EXECUTE_STOP,
     nudges: { noAction: NUDGE_NO_ACTION, multi: NUDGE_MULTI, limit: NUDGE_LIMIT, length: lengthFeedback(options.model.config.maxOutputTokens, "reasoning"),
-      lengthOutput: lengthFeedback(options.model.config.maxOutputTokens, "output"), lengthLimit: LENGTH_LIMIT },
+      lengthOutput: lengthFeedback(options.model.config.maxOutputTokens, "output"), lengthLimit: LENGTH_LIMIT,
+      ...(options.lengthRetry === true ? { lengthRetry: LENGTH_RETRY_POLICY } : {}) },
     commandTimeoutMs: COMMAND_TIMEOUT_MS,
     ...(layout.version === 1 ? {} : { promptLayout: { version: layout.version, systemMessage: "static_prompt", turnMessage: "trailing_user_progress_and_budget" } }) };
   const promptProtocolSha256 = digest(canonical(protocol));
@@ -403,6 +440,18 @@ export class GeneralAgentRunner {
 
   private history(): Record<string, unknown>[] {
     return this.options.store.events(this.options.jobId).filter(event => event.contextId === this.options.contextId);
+  }
+
+  /**
+   * Whether a cut reply gets the thinking-off retry (LENGTH_RETRY_POLICY): the writer's phase, the owned vLLM shape, whose thinking-off
+   * body sends `enable_thinking: false` (the Anthropic shape refuses thinking off, the OpenAI chat shape only drops the effort, and both
+   * OpenAI shapes serve priced cloud models), thinking on, and calls that are zero-risk at the broker, so the retry never adds a fee.
+   */
+  private thinkingOffRetryApplies(): boolean {
+    const { config } = this.options.model;
+    if (this.options.lengthRetry !== true || LENGTH_RETRY_POLICY.retries < 1 || config.thinking === LENGTH_RETRY_POLICY.thinking ||
+        (config.api !== undefined && config.api !== "vllm")) return false;
+    try { return this.options.model.zeroRisk(); } catch { return false; }
   }
 
   async run(signal = new AbortController().signal): Promise<GeneralJobResult> {
@@ -497,10 +546,24 @@ export class GeneralAgentRunner {
         allowanceFinalizationEligible = event.allowanceFinalizationEligible === true;
       }
       const seenToolCalls = new Set(history.filter(event => event.type === "tool_started").map(event => String(event.toolCallId)));
+      // The cuts marked for the thinking-off retry, and the length nudge of each whose retry fell back (LENGTH_RETRY_POLICY's `fallback`),
+      // by the cut's operation: the nudge every other cut has. A cut the retry answered has none.
+      const retriedCuts = new Set(history.filter(event => event.type === "model_finished" && event.lengthRetry !== undefined).map(event => String(event.operationId)));
+      const fallbackNudges = new Map(history.filter(event => event.type === "nudge" && event.kind === "length" && retriedCuts.has(String(event.operationId)))
+        .map(event => [String(event.operationId), String(event.message)]));
       for (const event of history) {
         if (event.type === "tool_started") { noActionStreak = 0; lengthStreak = 0; }
+        // A cut answered by the thinking-off retry records no nudge; it counts in the length streak as the live loop counted it. A cut
+        // whose retry fell back counts once, at its nudge.
+        else if (event.type === "model_finished" && event.lengthRetry !== undefined && !fallbackNudges.has(String(event.operationId))) { lengthStreak++; noActionStreak = 0; }
         else if (event.type === "nudge") { if (event.kind === "length") { lengthStreak++; noActionStreak = 0; } else { noActionStreak++; lengthStreak = 0; } }
       }
+      // The latest settled reply may be a cut whose retry is still owed. A pause leaves the retry pending, and the next call sends it. One
+      // attempt per cut: a retry that failed after dispatch is not sent again, and the cut falls back once the conversation is rebuilt.
+      const lastReply = [...history].reverse().find(event => event.type === "model_finished");
+      const owedCut = lastReply?.lengthRetry !== undefined && !fallbackNudges.has(String(lastReply.operationId)) ? String(lastReply.operationId) : undefined;
+      const failedRetry = owedCut === undefined ? undefined : history.find(event => event.type === "model_started" && event.retryOf === owedCut && modelRequestFailed(history, event));
+      let pendingRetry = failedRetry === undefined ? owedCut : undefined;
       elapsed = history.filter(event => event.type === "run_ended").reduce((sum, event) => sum + Number(event.elapsedMs), 0);
       if (!Number.isSafeInteger(elapsed) || remainingActiveMs() <= 0 || signal.aborted || store.policy(jobId).cancelled) return finish("incomplete", "cancelled_or_deadline");
       const priorHostValidation = [...history].reverse().find(event => event.type === "host_validation_finished");
@@ -533,8 +596,30 @@ export class GeneralAgentRunner {
       }
       const messages: GeneralMessage[] = [{ role: "system", content: prompt }, { role: "user", content: contract.goal }];
       if (this.options.initialEvidence) messages.push({ role: "user", content: this.options.initialEvidence.rendered });
+      // LENGTH_RETRY_POLICY's `fallback`: a cut whose retry attempt failed takes the path it takes without the retry. The run records the
+      // failed retry, unless a run that stopped before the nudge already did, then the length nudge every other cut gets, under the cut's
+      // operation; the cut reply and that nudge enter the conversation at the cut's place, where every other cut's enter it.
+      const fallBack = (cutOperation: string, retryOperation: string, at: number, subcode: string | undefined, recorded: boolean) => {
+        // The recorded cut holds its text, or a placeholder under 1 KiB where it had none, and its dropped calls: the nudge is the one the
+        // cut would have had.
+        const cut = this.history().find(event => event.type === "model_finished" && event.operationId === cutOperation)!;
+        const reply = cut.message as unknown as GeneralMessage;
+        const message = lengthFeedback(model.config.maxOutputTokens, lengthCut({ content: reply.content, toolCalls: cut.unexecutedToolCalls as unknown[] }));
+        if (!recorded) this.record({ type: "length_retry_failed", operationId: retryOperation, retryOf: cutOperation, ...(subcode !== undefined ? { subcode } : {}) });
+        this.record({ type: "nudge", operationId: cutOperation, kind: "length", message });
+        messages.splice(at, 0, reply, { role: "user", content: message });
+      };
+      // Where the cut whose retry is owed stands in the conversation: the retry repeats the call without it, and a fallback puts it there.
+      let retryCutAt = messages.length;
       for (const event of history) {
-        if (event.type === "model_finished") messages.push(event.message as unknown as GeneralMessage);
+        // A cut marked for the thinking-off retry stays out of the conversation its retry repeats, unless its retry fell back: then it
+        // enters with its nudge, as every other cut does.
+        if (event.type === "model_finished") {
+          const operation = String(event.operationId), fallbackNudge = fallbackNudges.get(operation);
+          if (event.lengthRetry === undefined) messages.push(event.message as unknown as GeneralMessage);
+          else if (fallbackNudge !== undefined) messages.push(event.message as unknown as GeneralMessage, { role: "user", content: fallbackNudge });
+          else if (operation === owedCut) retryCutAt = messages.length;
+        }
         else if (event.type === "tool_finished") {
           messages.push({ role: "tool", tool_call_id: String(event.toolCallId), content: event.consultationProposalId && consultationOutput !== undefined ? consultationOutput : String(event.output) });
           // The host notice about a failed or partial capture follows its tool result on replay exactly as it did live (#43, A).
@@ -542,8 +627,11 @@ export class GeneralAgentRunner {
           const ledgerNotice = claimsCheckNotice(event); if (ledgerNotice) messages.push({ role: "user", content: ledgerNotice });
         }
         else if (event.type === "steering") messages.push({ role: "user", content: String(event.message) });
-        else if (event.type === "nudge") messages.push({ role: "user", content: String(event.message) });
+        // A fallback's nudge entered with its cut, above.
+        else if (event.type === "nudge") { if (event.kind !== "length" || !fallbackNudges.has(String(event.operationId))) messages.push({ role: "user", content: String(event.message) }); }
       }
+      if (failedRetry !== undefined) fallBack(owedCut!, String(failedRetry.operationId), retryCutAt, undefined,
+        history.some(event => event.type === "length_retry_failed" && event.retryOf === owedCut));
       sandbox = await DockerSandbox.create({ imageId, jobId, contextId, endpoint, files: checkpoints.load(snapshot),
         lifetimeSeconds: sandboxLifetime(remainingActiveMs()) });
       const remaining = remainingActiveMs();
@@ -590,15 +678,21 @@ export class GeneralAgentRunner {
           }
         }
         const operationId = randomUUID();
+        // The thinking-off retry (LENGTH_RETRY_POLICY) is this call when it answers the previous reply's cut: it records which cut it
+        // repeats and its thinking, and counts as an ordinary call.
+        const retryOf = pendingRetry; pendingRetry = undefined;
         this.record({ type: "model_started", operationId, budget, promptProtocolSha256, observationProjection: projected.manifest,
-          executionProgress: progress.manifest }); calls++;
+          executionProgress: progress.manifest, ...(retryOf !== undefined ? { thinking: LENGTH_RETRY_POLICY.thinking, retryOf } : {}) }); calls++;
         // Only this current budget is sent, where the recorded layout places it. Durable conversation replay contains
         // tool evidence, never stale budget or guidance messages from earlier turns/resumes.
         let response: Awaited<ReturnType<PrivateAgentModel["complete"]>>;
         // Layout 2 ends on the turn's guidance and budget; the Anthropic shape sends that tail as a system message, every
-        // other shape ignores the option (#31).
+        // other shape ignores the option (#31). The retry narrows thinking only; the per-reply cap stays the configured one.
+        const trailing = layout.version === 2 ? { trailingTurnMessage: true } : undefined;
+        // The retry's own rows follow these in the ledger; only a retry reads them, to tell a refused reply from a failure before any reply.
+        const committed = retryOf !== undefined ? store.dispatches(jobId).length : 0;
         try { response = await model.complete(requestMessages, definitions, boundedSignal,
-          layout.version === 2 ? { trailingTurnMessage: true } : undefined); }
+          retryOf !== undefined ? { ...trailing, thinking: LENGTH_RETRY_POLICY.thinking } : trailing); }
         catch (error) {
           if (error instanceof LocalTokenAdmissionError && error.bodySha256) {
             this.record({ type: "model_request_not_dispatched", operationId, promptProtocolSha256,
@@ -624,6 +718,10 @@ export class GeneralAgentRunner {
           // zero-fee call (a timeout, a cut connection, an invalid reply; backlog item 1) leaves the task resumable.
           if (error instanceof BrokerError && (error.code === "request_failed" || error.code === RETRY_WAIT_CANCELLED)) {
             this.record({ type: "model_request_failed", operationId, promptProtocolSha256, reason: MODEL_UNAVAILABLE_STOP, dispatched: true });
+            // A thinking-off retry whose reply the host refused falls back at once (LENGTH_RETRY_POLICY's `fallback`), and the loop goes on,
+            // where a pause, a cancel or the deadline still stops it. Any other failed attempt ends the run below; its resumed run falls back.
+            const refused = retryOf !== undefined && error.code === "request_failed" ? refusedReply(store.dispatches(jobId).slice(committed), contextId) : undefined;
+            if (retryOf !== undefined && refused !== undefined) { fallBack(retryOf, operationId, retryCutAt, refused.subcode, false); continue; }
             if (this.pauseRequested) { this.record({ type: "paused" }); return finish("paused", "checkpoint_saved"); }
             const stopped = error.code === RETRY_WAIT_CANCELLED || boundedSignal.aborted || store.policy(jobId).cancelled || remainingActiveMs() <= 0;
             return finish("incomplete", stopped ? "cancelled_or_deadline" : MODEL_UNAVAILABLE_STOP);
@@ -649,6 +747,12 @@ export class GeneralAgentRunner {
           throw error;
         }
         const nudgeKind: "length" | "no_action" | undefined = response.finishReason === "length" ? "length" : response.toolCalls.length !== 1 ? "no_action" : undefined;
+        // A cut is answered by the thinking-off retry instead of the nudge when the cut call was not itself the retry, the model qualifies
+        // and the run goes on: not the third cut in a row, the call, tool and shared request allowances holding another call, and no
+        // cancel or deadline. The event says so, and the reply stays out of the conversation the retry repeats.
+        const retryNext = nudgeKind === "length" && retryOf === undefined && lengthStreak < LENGTH_LIMIT && this.thinkingOffRetryApplies() &&
+          calls < contract.maxModelCalls && tools < contract.maxToolCalls && store.policy(jobId).maxRequests > store.dispatches(jobId).length &&
+          !boundedSignal.aborted && !store.policy(jobId).cancelled && remainingActiveMs() > 0;
         // A nudged reply executes nothing, so its tool calls stay out of the replayed
         // conversation (an assistant tool_call without a tool reply is rejected by strict
         // OpenAI-compatible servers). The unexecuted calls are retained in the event for audit.
@@ -656,8 +760,9 @@ export class GeneralAgentRunner {
           ...(!nudgeKind && response.toolCalls.length ? { tool_calls: response.toolCalls } : {}) };
         this.record({ type: "model_finished", operationId, message: assistant,
           finishReason: response.finishReason, usage: response.usage ?? null,
-          ...(nudgeKind ? { nudged: nudgeKind, unexecutedToolCalls: response.toolCalls } : {}) });
-        messages.push(assistant);
+          ...(nudgeKind ? { nudged: nudgeKind, unexecutedToolCalls: response.toolCalls } : {}),
+          ...(retryNext ? { lengthRetry: "thinking_off" } : {}) });
+        if (!retryNext) messages.push(assistant);
         // A delayed timer must not admit a late action. Keep the settled response,
         // but never replay its unstarted action or fabricate a tool receipt.
         if (boundedSignal.aborted || store.policy(jobId).cancelled || remainingActiveMs() <= 0) {
@@ -665,9 +770,10 @@ export class GeneralAgentRunner {
           return finish("incomplete", "cancelled_or_deadline");
         }
         if (nudgeKind === "length") {
-          // A truncated response executes nothing; it becomes durable feedback.
+          // A truncated response executes nothing; it becomes durable feedback, or the next call is its thinking-off retry.
           lengthStreak++; noActionStreak = 0;
           if (lengthStreak > LENGTH_LIMIT) return finish("incomplete", "model_output_incomplete");
+          if (retryNext) { pendingRetry = operationId; retryCutAt = messages.length; continue; }
           const message = lengthFeedback(model.config.maxOutputTokens, lengthCut(response));
           this.record({ type: "nudge", operationId, kind: "length", message });
           messages.push({ role: "user", content: message });

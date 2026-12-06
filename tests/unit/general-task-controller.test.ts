@@ -307,6 +307,52 @@ describe("desktop general-task host controller", () => {
     expect(summary).toBe("The frozen artifact could not be verified; the validation is closed and nothing is uncertain.");
   });
 
+  it("summarises a cut the writer answers with its thinking-off retry, and the retry itself, apart from the length nudge", async () => {
+    const f = fixture();
+    f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {
+      f.executions.push(args);
+      const { store, jobId, contextId, checkpoints } = args;
+      const cut = randomUUID(), retry = randomUUID(), cutReply = { finishReason: "length", usage: null, nudged: "length", unexecutedToolCalls: [] };
+      store.append(jobId, { type: "model_started", operationId: cut, contextId, promptProtocolSha256: digest("fixture-protocol") });
+      store.append(jobId, { type: "model_finished", operationId: cut, contextId, message: { role: "assistant", content: "[reply not executed]" }, ...cutReply, lengthRetry: "thinking_off" });
+      store.append(jobId, { type: "model_started", operationId: retry, contextId, promptProtocolSha256: digest("fixture-protocol"), thinking: "disabled", retryOf: cut });
+      store.append(jobId, { type: "model_finished", operationId: retry, contextId, message: { role: "assistant", content: "[reply not executed]" }, ...cutReply });
+      store.append(jobId, { type: "nudge", operationId: retry, contextId, kind: "length", message: "fixture feedback" });
+      const snapshot = checkpoints.save(args.files);
+      store.append(jobId, { type: "checkpoint", contextId, snapshot, sha256: checkpoints.fingerprint(snapshot) });
+      store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+      return { status: "incomplete", reason: "bounded_allowance_exhausted", snapshot, checks: [], modelCalls: 2 };
+    } });
+    const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
+    const summaries = f.controller.get(task.id).events.filter(event => ["model_started", "model_finished", "nudge"].includes(event.type)).map(event => event.summary);
+    expect(summaries).toEqual(["Requesting the next local-model action.", "The reply was cut at the output limit; the host plans to retry that request once with thinking off.",
+      "Retrying the cut request once with thinking off.", "Local-model response received.", "The reply was cut at the output limit; the host asked for smaller writes."]);
+  });
+
+  it("summarises a failed thinking-off retry, and the length nudge the cut gets instead", async () => {
+    const f = fixture();
+    f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {
+      f.executions.push(args);
+      const { store, jobId, contextId, checkpoints } = args;
+      const cut = randomUUID(), retry = randomUUID(), promptProtocolSha256 = digest("fixture-protocol");
+      store.append(jobId, { type: "model_started", operationId: cut, contextId, promptProtocolSha256 });
+      store.append(jobId, { type: "model_finished", operationId: cut, contextId, message: { role: "assistant", content: "[reply not executed]" }, finishReason: "length",
+        usage: null, nudged: "length", unexecutedToolCalls: [], lengthRetry: "thinking_off" });
+      store.append(jobId, { type: "model_started", operationId: retry, contextId, promptProtocolSha256, thinking: "disabled", retryOf: cut });
+      store.append(jobId, { type: "model_request_failed", operationId: retry, contextId, promptProtocolSha256, reason: "model_unavailable", dispatched: true });
+      store.append(jobId, { type: "length_retry_failed", operationId: retry, contextId, retryOf: cut, subcode: "flash_next_reply_invalid" });
+      store.append(jobId, { type: "nudge", operationId: cut, contextId, kind: "length", message: "fixture feedback" });
+      const snapshot = checkpoints.save(args.files);
+      store.append(jobId, { type: "checkpoint", contextId, snapshot, sha256: checkpoints.fingerprint(snapshot) });
+      store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+      return { status: "incomplete", reason: "bounded_allowance_exhausted", snapshot, checks: [], modelCalls: 2 };
+    } });
+    const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
+    const summaries = f.controller.get(task.id).events.filter(event => ["model_request_failed", "length_retry_failed", "nudge"].includes(event.type)).map(event => event.summary);
+    expect(summaries).toEqual(["Task state updated.", "The thinking-off retry failed, so the cut gets the length nudge instead.",
+      "The reply was cut at the output limit; the host asked for smaller writes."]);
+  });
+
   it.each(["valid", "malformed", "missing", "orphan", "unknown"])("preserves the %s token-admission stop without replay after reopening", async variant => {
     const f = fixture();
     f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {

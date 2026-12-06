@@ -94,6 +94,15 @@ describe("general isolated phase session", () => {
     expect(f.requests.filter(row => row.method === "GET")).toEqual([{ path: "/index.html", method: "GET", body: "" }, { path: "/index.html", method: "GET", body: "" }]);
   });
 
+  it("gives the writer's private phase alone the thinking-off retry after a cut, so the public retrieval phase keeps the length nudge", async () => {
+    const f = await fixture(), config = options(f, "length-retry", "PRIVATE-RETRY"), original = config.trustedHostRunnerFactory!;
+    const phases: { contextId: string; lengthRetry: boolean | undefined }[] = [];
+    config.trustedHostRunnerFactory = input => { phases.push({ contextId: input.contextId, lengthRetry: input.lengthRetry }); return original(input); };
+    expect((await new GeneralAgentSession(config).run()).status).toBe("submitted");
+    const start = f.store.events("length-retry").find(event => event.type === "session_started")!;
+    expect(phases).toEqual([{ contextId: start.publicContextId, lengthRetry: undefined }, { contextId: start.privateContextId, lengthRetry: true }]);
+  });
+
   it("judges the verified claims once, after the private completion is durable, and records verdicts as evidence", async () => {
     const f = await fixture(), judge: unknown[][] = [];
     const spy = vi.spyOn(PrivateAgentModel.prototype, "complete").mockImplementation(async function (this: PrivateAgentModel, messages, tools, _signal, overrides) {

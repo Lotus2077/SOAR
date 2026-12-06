@@ -14,7 +14,7 @@ import { CLOUD_CHECK_MAX_FILES, type CloudCheckExtraction } from "../../src/main
 import {
   CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_HOLDS, CLOUD_CHECK_INFRASTRUCTURE_HOLDS, CLOUD_CHECK_INSTRUCTIONS, CLOUD_CHECK_INSTRUCTIONS_SHA256, CLOUD_CHECK_KINDS,
   CLOUD_CHECK_MAX_CALLS, CLOUD_CHECK_MAX_OUTPUT_TOKENS, CLOUD_CHECK_MAX_REQUEST_BYTES, CLOUD_CHECK_MAX_RESPONSE_BYTES, CLOUD_CHECK_MAX_REVISIONS,
-  CLOUD_CHECK_PURPOSE, CLOUD_CHECK_REVISION_INSTRUCTION, CLOUD_CHECK_TASK_CAP_MICROUSD, GeneralCloudCheck, checkCloudCheckReply, cloudCheckDeliverableSha256,
+  CLOUD_CHECK_FEEDBACK_MAX_BYTES, CLOUD_CHECK_PURPOSE, CLOUD_CHECK_REVISION_INSTRUCTION, CLOUD_CHECK_TASK_CAP_MICROUSD, GeneralCloudCheck, checkCloudCheckReply, cloudCheckDeliverableSha256,
   cloudCheckFee, cloudCheckPriceProfileSha256, cloudCheckReservation, cloudCheckReserveInputRate, cloudCheckSnapshotSha256, cloudCheckVerdicts, foldText,
   prepareCloudCheck, readCloudCheckView, runCloudCheck, scanCloudCheckTexts,
   type CloudCheckLedger, type CloudCheckModelConfig, type CloudCheckRunInput, type CloudCheckScanRule, type GeneralCloudCheckOptions,
@@ -101,6 +101,7 @@ interface FixtureOptions {
   check?: Partial<Omit<GeneralCloudCheckOptions, "ledger" | "broker" | "store">>;
 }
 /** A real broker and store on a temporary SQLite file, a loopback provider that answers from a queue, and a ledger that records its calls. */
+type Requested = { path: string; role: "source" | "deliverable" }[];
 async function fixture(options: FixtureOptions = {}) {
   const requests: { method: string; url: string; headers: http.IncomingHttpHeaders; body: string }[] = [], answers: Answer[] = [];
   const server = http.createServer((request, response) => {
@@ -131,13 +132,13 @@ async function fixture(options: FixtureOptions = {}) {
   const check = new GeneralCloudCheck({ identity: PROFILE, brief: BRIEF, inputPaths: [NOTES], excludedPaths: [CLAIMS], config: CONFIG, timeoutMs: 5000,
     taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, scan: { markers: [MARKER], endpointHosts: [CHECKER_HOST] }, ...options.check, ledger, broker, store });
   const events: Record<string, unknown>[] = [], extracted: { path: string; role: string }[][] = [];
-  let extract: () => Promise<CloudCheckExtraction | undefined> = async () => extraction();
+  let extract: (files: Requested) => Promise<CloudCheckExtraction | undefined> = async () => extraction();
   const run = (input: Partial<CloudCheckRunInput> = {}) => runCloudCheck({ check, trigger: "finish", deliverable: DELIVERABLE, publicSourcePaths: [VENDOR],
-    extract: async files => { extracted.push(files); return extract(); }, history: [...events], record: event => { events.push(event); },
+    extract: async files => { extracted.push(files); return extract(files); }, history: [...events], record: event => { events.push(event); },
     jobId, contextId, snapshotSha256: SNAPSHOT, signal: new AbortController().signal, remainingActiveMs: () => 60_000, ...input });
   return { store, broker, check, jobId, contextId, requests, answers, events, extracted, run, ledger: log, ledgerState: state,
     prepare: (value: Extracted = extraction()) => prepareFor(value, check.options.config, check.options.brief),
-    extractWith: (next: () => Promise<CloudCheckExtraction | undefined>) => { extract = next; },
+    extractWith: (next: (files: Requested) => Promise<CloudCheckExtraction | undefined>) => { extract = next; },
     ofType: (type: string) => events.filter(event => event.type === type),
     view: () => readCloudCheckView(events, store.dispatches(jobId)) };
 }
@@ -586,14 +587,15 @@ describe("GeneralCloudCheck", () => {
   it.each<[string, Partial<GeneralCloudCheckOptions>]>([
     ["an upper-case profile identity", { identity: "C".repeat(64) }], ["a short profile identity", { identity: "c".repeat(63) }],
     ["a long profile identity", { identity: "c".repeat(65) }], ["a profile identity that is not hex", { identity: "g".repeat(64) }],
-    ["a cap of 0", { taskCapMicrousd: 0 }], ["a negative cap", { taskCapMicrousd: -1 }], ["a cap above USD 8", { taskCapMicrousd: 8_000_001 }],
+    ["a negative cap", { taskCapMicrousd: -1 }], ["a cap above USD 8", { taskCapMicrousd: 8_000_001 }],
     ["a fractional cap", { taskCapMicrousd: 1.5 }], ["a timeout of 0", { timeoutMs: 0 }], ["a fractional timeout", { timeoutMs: 0.5 }],
     ["a timeout that is not a number", { timeoutMs: Number.NaN }], ["another destination", { config: { ...CONFIG, destinationId: "consultant" } }],
     ["an invalid model configuration", { config: { ...CONFIG, model: " " } }],
   ])("refuses %s", (_name, overrides) => expect(() => new GeneralCloudCheck(options(overrides))).toThrow("cloud_check_configuration_invalid"));
   it("refuses a brief UTF-8 would change, and accepts the bounds' edges", () => {
     expect(() => new GeneralCloudCheck(options({ brief: "Brief \uDC00" }))).toThrow("private_agent_invalid_text");
-    for (const overrides of [{ taskCapMicrousd: 1 }, { taskCapMicrousd: 8_000_000 }, { timeoutMs: 1 }]) expect(() => new GeneralCloudCheck(options(overrides))).not.toThrow();
+    // A cap of zero is a consultant's lower cap holding: the check is built, and refuses every call at the task cap.
+    for (const overrides of [{ taskCapMicrousd: 0 }, { taskCapMicrousd: 1 }, { taskCapMicrousd: 8_000_000 }, { timeoutMs: 1 }]) expect(() => new GeneralCloudCheck(options(overrides))).not.toThrow();
   });
 });
 
@@ -612,7 +614,8 @@ describe("runCloudCheck: verdicts, revisions and reuse", () => {
       reservedFeeMicrousd: p.reserveMicrousd, feeMicrousd: USAGE_FEE, bodyBytes: p.bodyBytes });
     const operationId = f.ledger.reserve[0]!.operationId;
     expect(operationId).toMatch(UUID);
-    expect(f.ledger.reserve).toEqual([{ taskId: f.jobId, operationId, maxMicrousd: p.reserveMicrousd, capMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, bodyBytes: p.bodyBytes }]);
+    expect(f.ledger.reserve).toEqual([{ taskId: f.jobId, operationId, maxMicrousd: p.reserveMicrousd, bodyBytes: p.bodyBytes, taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD,
+      otherMicrousd: 0, checkMicrousd: 0, priorOperationIds: [] }]);
     expect(f.ledger.settle).toEqual([["reservation-1", USAGE_FEE, "usage"]]);
     expect([f.ledger.release, f.ledger.stop]).toEqual([[], []]);
     expect(f.events).toEqual([
@@ -647,7 +650,12 @@ describe("runCloudCheck: verdicts, revisions and reuse", () => {
     expect(f.events).toEqual([{ ...verdictBase(outputs(5)), outcome: "held", hold: "check_too_large", cause: "file_count", revise: false, calls: 1, files: 65,
       limitFiles: CLOUD_CHECK_MAX_FILES }]);
     expect([f.extracted, f.ledger.reserve, f.requests]).toEqual([[], [], []]);
-    f.answers.push(answer(PASS));
+    // The extractor answers for every file asked for: each source one line or paragraph, each part one paragraph with nothing to bind.
+    f.extractWith(async files => ({ version: 1, unreadable: [], documents: files.map(({ path, role }) => role === "deliverable"
+      ? { path, role, format: "markdown" as const, blocks: [{ type: "paragraph" as const, text: "Part text." }] }
+      : path.endsWith(".html") ? { path, role, format: "html" as const, blocks: [{ type: "paragraph" as const, text: "Page text." }] }
+      : { path, role, format: "text" as const, blocks: [{ type: "line" as const, text: "Note text." }] }) }));
+    f.answers.push(answer(JSON.stringify({ units: Array.from({ length: 4 }, (_, i) => ({ id: `U${i + 1}`, kind: "none" })) })));
     expect(await f.run({ deliverable: outputs(4), publicSourcePaths, history })).toMatchObject({ outcome: "passed" });
     expect(f.extracted.map(files => files.length)).toEqual([64]);
     expect(f.ofType("cloud_check_started")).toMatchObject([{ call: 2 }]);
@@ -745,9 +753,9 @@ describe("runCloudCheck: re-asks and replies", () => {
     expect(started.map(event => [event.call, event.reask])).toEqual([[1, false], [2, true]]);
     expect(finished.map(event => [event.operationId, event.reply])).toEqual([[started[0]!.operationId, "reply_not_json"], [started[1]!.operationId, "valid"]]);
     expect(started[0]!.operationId).not.toBe(started[1]!.operationId);
-    // The first call's settled fee counts against the task cap of the second.
-    expect(f.ledger.reserve.map(request => [request.operationId, request.capMicrousd])).toEqual([[started[0]!.operationId, CLOUD_CHECK_TASK_CAP_MICROUSD],
-      [started[1]!.operationId, CLOUD_CHECK_TASK_CAP_MICROUSD - USAGE_FEE]]);
+    // The first call's settled fee counts against the task cap of the second, which names the first among the task's earlier calls.
+    expect(f.ledger.reserve.map(request => [request.operationId, request.checkMicrousd, request.otherMicrousd, request.priorOperationIds])).toEqual([
+      [started[0]!.operationId, 0, 0, []], [started[1]!.operationId, USAGE_FEE, 0, [started[0]!.operationId]]]);
     expect(f.ledger.settle).toEqual([["reservation-1", USAGE_FEE, "usage"], ["reservation-2", USAGE_FEE, "usage"]]);
     expect(f.events.at(-1)).toEqual({ ...verdictBase(), outcome: "passed", judged: true, revise: false, calls: 2, counts: PASS_COUNTS });
   });
@@ -786,11 +794,17 @@ describe("runCloudCheck: re-asks and replies", () => {
     if (basis === "no_usage") expect(finished).not.toHaveProperty("usage");
     expect(f.ledger.settle[0]).toEqual(["reservation-1", basis === "usage" ? USAGE_FEE : RESERVE, basis]);
   });
-  it("reads content beside an empty tool-call list, and a reply without a model or with a model that is not a string", async () => {
-    for (const first of [answer(PASS, { message: { role: "assistant", content: PASS, tool_calls: [] } }), answer(PASS, { model: undefined }), answer(PASS, { model: 42 })]) {
-      const f = await fixture(); f.answers.push(first);
-      expect(await f.run()).toMatchObject({ outcome: "passed" });
+  it("reads content beside an empty tool-call list", async () => {
+    const f = await fixture(); f.answers.push(answer(PASS, { message: { role: "assistant", content: PASS, tool_calls: [] } }));
+    expect(await f.run()).toMatchObject({ outcome: "passed" });
+    expect(f.requests).toHaveLength(1);
+  });
+  it("holds a reply with content to judge that names no model, or names it with a non-string, without a re-ask", async () => {
+    for (const first of [answer(PASS, { model: undefined }), answer(PASS, { model: 42 })]) {
+      const f = await fixture(); f.answers.push(first, answer(PASS));
+      expect(await f.run()).toEqual({ outcome: "held", hold: "check_unavailable", cause: "model_mismatch" });
       expect(f.requests).toHaveLength(1);
+      expect(f.ofType("cloud_check_finished")).toMatchObject([{ result: "settled", reply: "model_mismatch", feeMicrousd: USAGE_FEE }]);
     }
   });
   it("holds on a served model other than the configured one, without a re-ask, after settling the call", async () => {
@@ -877,7 +891,7 @@ describe("runCloudCheck: transport", () => {
     // A failed row bills nothing: the next check's cap is the whole cap again.
     f.answers.push(answer(PASS));
     expect(await f.run({ deliverable: revision(1) })).toMatchObject({ outcome: "passed" });
-    expect(f.ledger.reserve[1]!.capMicrousd).toBe(CLOUD_CHECK_TASK_CAP_MICROUSD);
+    expect(f.ledger.reserve[1]).toMatchObject({ taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, checkMicrousd: 0, otherMicrousd: 0, priorOperationIds: [operationId] });
   });
   it("holds check_unavailable when the connection is refused, releasing the reservation as not sent", async () => {
     const f = await fixture({ refusedPort: true });
@@ -897,7 +911,7 @@ describe("runCloudCheck: transport", () => {
     expect(f.view()).toStrictEqual({ state: "check_unavailable", calls: 1, settledMicrousd: 0, reservedMicrousd: RESERVE,
       deliverableSha256: cloudCheckDeliverableSha256(DELIVERABLE), cause: "transport_unknown", failing: [], failingCount: 0 });
     expect(await f.run({ deliverable: revision(1) })).toEqual({ outcome: "held", hold: "check_unavailable", cause: "broker_unresolved_dispatch" });
-    expect(f.ledger.reserve[1]!.capMicrousd).toBe(CLOUD_CHECK_TASK_CAP_MICROUSD - RESERVE);
+    expect(f.ledger.reserve[1]).toMatchObject({ checkMicrousd: RESERVE, otherMicrousd: 0 });
     expect(f.ledger.release).toEqual([["reservation-2", "not_sent"]]);
     expect(f.requests).toHaveLength(1);
   });
@@ -968,10 +982,10 @@ describe("runCloudCheck: holds before any send", () => {
     expect(Buffer.byteLength(f.requests[0]!.body)).toBe(98_304);
   });
   it("holds check_unreadable for any file the extractor could not read, naming only the files and reasons", async () => {
-    const f = await fixture();
+    const f = await fixture({ check: { inputPaths: [NOTES, "input/scan.pdf"] } }), deliverable = [...DELIVERABLE, { path: "output/chart.png", bytes: Buffer.from("png") }];
     f.extractWith(async () => ({ ...extraction(), unreadable: [{ path: "output/chart.png", role: "deliverable", reason: "format" }, { path: "input/scan.pdf", role: "source", reason: "no_text" }] }));
-    expect(await f.run()).toEqual({ outcome: "held", hold: "check_unreadable", cause: "format" });
-    expect(f.events).toEqual([{ ...verdictBase(), outcome: "held", hold: "check_unreadable", cause: "format", revise: false, calls: 0,
+    expect(await f.run({ deliverable })).toEqual({ outcome: "held", hold: "check_unreadable", cause: "format" });
+    expect(f.events).toEqual([{ ...verdictBase(deliverable), outcome: "held", hold: "check_unreadable", cause: "format", revise: false, calls: 0,
       unreadable: [{ path: "output/chart.png", reason: "format" }, { path: "input/scan.pdf", reason: "no_text" }] }]);
     expect(f.ledger.reserve).toEqual([]);
   });
@@ -980,6 +994,20 @@ describe("runCloudCheck: holds before any send", () => {
     ["no extraction", async () => undefined, "check_unavailable", "extraction_unavailable"],
     ["an extractor that throws", async () => { throw new Error("container failed"); }, "check_unavailable", "extraction_unavailable"],
     ["a source-only block in a deliverable", async () => extraction([{ type: "line", text: "A source line." }]), "check_unavailable", "packet_invalid"],
+    // The extraction must answer for exactly the files asked for, each once and in its role.
+    ["an extraction that drops the deliverable", async () => ({ ...extraction(), documents: extraction().documents.filter(item => item.path !== NOTE) }),
+      "check_unavailable", "extraction_mismatch"],
+    ["an extraction that drops a source", async () => ({ ...extraction(), documents: extraction().documents.filter(item => item.path !== VENDOR) }),
+      "check_unavailable", "extraction_mismatch"],
+    ["an extraction that reads a retained source as a deliverable", async () => ({ ...extraction(),
+      documents: extraction().documents.map(item => item.path === VENDOR ? { ...item, role: "deliverable" as const } : item) }), "check_unavailable", "extraction_mismatch"],
+    ["an extraction that adds a file not asked for", async () => ({ ...extraction(), documents: [...extraction().documents,
+      { path: "output/other.md", role: "deliverable" as const, format: "markdown" as const, blocks: [{ type: "paragraph" as const, text: "Other." }] }] }),
+      "check_unavailable", "extraction_mismatch"],
+    ["an unreadable file that was not asked for", async () => ({ ...extraction(), unreadable: [{ path: "output/chart.png", role: "deliverable" as const, reason: "format" as const }] }),
+      "check_unavailable", "extraction_mismatch"],
+    ["an extraction that answers for a file twice", async () => ({ ...extraction(), documents: [...extraction().documents, extraction().documents[0]!] }),
+      "check_unavailable", "extraction_mismatch"],
   ])("holds on %s before any reservation", async (_name, next, hold, cause) => {
     const f = await fixture(); f.extractWith(next);
     expect(await f.run()).toEqual({ outcome: "held", hold, cause });
@@ -1027,21 +1055,26 @@ describe("runCloudCheck: the task cap and the ledger", () => {
   it("reserves exactly the body's worst case when it fits the cap, and holds when it does not", async () => {
     const fits = await fixture({ check: { taskCapMicrousd: RESERVE } }); fits.answers.push(answer(PASS));
     expect(await fits.run()).toMatchObject({ outcome: "passed" });
-    expect(fits.ledger.reserve).toMatchObject([{ maxMicrousd: RESERVE, capMicrousd: RESERVE }]);
+    expect(fits.ledger.reserve).toMatchObject([{ maxMicrousd: RESERVE, taskCapMicrousd: RESERVE, otherMicrousd: 0, checkMicrousd: 0 }]);
     const over = await fixture({ check: { taskCapMicrousd: RESERVE - 1 } });
     expect(await over.run()).toEqual({ outcome: "held", hold: "check_unavailable", cause: "task_cap" });
     expect(over.events).toEqual([{ ...verdictBase(), outcome: "held", hold: "check_unavailable", cause: "task_cap", revise: false, calls: 0 }]);
     expect([over.ledger.reserve, over.requests]).toEqual([[], []]);
+    // A consultant's cap of zero holds for the check too: nothing is reserved or sent.
+    const none = await fixture({ check: { taskCapMicrousd: 0 } });
+    expect(await none.run()).toEqual({ outcome: "held", hold: "check_unavailable", cause: "task_cap" });
+    expect([none.ledger.reserve, none.requests]).toEqual([[], []]);
   });
   it("counts the task's other cloud spend against the cap: settled fees and open reservations, never a failed row", async () => {
     const f = await fixture(); f.answers.push(answer(PASS));
     const settled = otherRow(f, 5000); f.store.settle(settled.id, 1234, digest("another reply"));
     const failed = otherRow(f, 7_000_000); f.store.resolveFailure(failed.id, "failed", { phase: "transport", code: "connection_failed", elapsedMs: 1, timeoutMs: 1000 });
     expect(await f.run()).toMatchObject({ outcome: "passed" });
-    expect(f.ledger.reserve[0]!.capMicrousd).toBe(CLOUD_CHECK_TASK_CAP_MICROUSD - 1234);
+    // The other calls' figure and the check's own go to the ledger apart, so it can weigh the check's against its own rows.
+    expect(f.ledger.reserve[0]).toMatchObject({ otherMicrousd: 1234, checkMicrousd: 0 });
     const open = await fixture(); otherRow(open, CLOUD_CHECK_TASK_CAP_MICROUSD - RESERVE);
     expect(await open.run()).toEqual({ outcome: "held", hold: "check_unavailable", cause: "broker_unresolved_dispatch" });
-    expect(open.ledger.reserve).toMatchObject([{ capMicrousd: RESERVE }]);
+    expect(open.ledger.reserve).toMatchObject([{ otherMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD - RESERVE, checkMicrousd: 0 }]);
     const full = await fixture(); otherRow(full, CLOUD_CHECK_TASK_CAP_MICROUSD - RESERVE + 1);
     expect(await full.run()).toEqual({ outcome: "held", hold: "check_unavailable", cause: "task_cap" });
     expect(full.ledger.reserve).toEqual([]);
@@ -1072,7 +1105,8 @@ describe("runCloudCheck: the failing units the writer sees", () => {
       { id: "U3", kind: "action", status: "unsupported", reason: "" },
       { id: "U4", kind: "authority", status: "bound", reason: "Approved per the notes.", quotes: [{ passage: "S9.9", text: "M" }] },
     ] })));
-    const verdict = await f.run();
+    const deliverable = ["output/summary.pptx", "output/table.csv", "output/memo.pdf"].map(path => ({ path, bytes: Buffer.from(path) }));
+    const verdict = await f.run({ deliverable, publicSourcePaths: [] });
     expect(verdict).toStrictEqual({ outcome: "failed", feedback: { passed: false, revisionsLeft: 1, instruction: CLOUD_CHECK_REVISION_INSTRUCTION, failingUnits: [
       { unit: "U1", file: "output/summary.pptx", type: "slide_text", text: "Budget USD 45 per seat", kind: "number", status: "unbound", slide: 2,
         reason: "A quote given for this unit does not occur verbatim in its passage.", quotes: [{ source: "brief", text: "attached notes" }] },
@@ -1096,15 +1130,53 @@ describe("runCloudCheck: the failing units the writer sees", () => {
     expect(f.view()).toMatchObject({ state: "failed", failingCount: 102 });
     expect(f.view().failing).toHaveLength(100);
   });
-  it("names a quote's source by its whole source ID, so S1 never claims a passage of S10", async () => {
+  it("caps the shown failing units at 32 KiB of canonical JSON, in order, and counts the rest", async () => {
     const f = await fixture();
+    // Each unit's text, reason and rewrite are clipped to 2,000, 1,000 and 2,000 characters; three-byte characters make each of the first four
+    // items about 15 KB. The fifth is small and would fit after the second: the list stops at the first unit that does not, so it stays in order.
+    const large = (i: number) => i < 4;
+    f.extractWith(async () => extraction(Array.from({ length: 5 }, (_, i) => ({ type: "list_item" as const, text: large(i) ? `${i + 1}${"語".repeat(2100)}` : "Claim 5." }))));
+    f.answers.push(answer(JSON.stringify({ units: Array.from({ length: 5 }, (_, i) => ({ id: `U${i + 1}`, kind: "number", status: "unsupported",
+      ...(large(i) ? { reason: "理".repeat(1100), rewrite: "書".repeat(2100) } : {}) })) })));
+    const verdict = await f.run();
+    if (verdict.outcome !== "failed") throw new Error(verdict.outcome);
+    const shown = verdict.feedback.failingUnits as { unit: string }[];
+    expect([shown.map(item => item.unit), verdict.feedback.notShown]).toEqual([["U1", "U2"], 3]);
+    const shownBytes = Buffer.byteLength(canonical(shown));
+    expect(shownBytes).toBeLessThanOrEqual(CLOUD_CHECK_FEEDBACK_MAX_BYTES);
+    // A third item as large as each of these would pass the cap: the cap, not the 100-unit limit, chose the two.
+    expect(shownBytes * 3 / 2).toBeGreaterThan(CLOUD_CHECK_FEEDBACK_MAX_BYTES);
+    expect(f.events.at(-1)).toMatchObject({ counts: { failing: 5 } }); expect(f.events.at(-1)!.failing).toEqual(shown);
+  });
+  it("counts the brackets and every comma toward the 32 KiB cap, which a list of exactly 32,768 bytes meets", async () => {
+    // Sixteen failing units sized to 2,047 bytes each make a list of 2 + 16 × 2,047 + 15 = 32,769 bytes, one over the cap; one byte off the
+    // last unit makes it exactly 32,768.
+    const item = (id: string, text: string) => ({ unit: id, file: NOTE, type: "list_item", text, kind: "number", status: "unsupported" });
+    const textOf = (id: string, bytes: number) => "x".repeat(bytes - Buffer.byteLength(canonical(item(id, ""))));
+    const run = async (lastBytes: number) => {
+      const f = await fixture(), ids = Array.from({ length: 16 }, (_, i) => `U${i + 1}`);
+      const texts = ids.map((id, i) => textOf(id, i === 15 ? lastBytes : 2047));
+      f.extractWith(async () => extraction(texts.map(text => ({ type: "list_item" as const, text }))));
+      f.answers.push(answer(JSON.stringify({ units: ids.map(id => ({ id, kind: "number", status: "unsupported" })) })));
+      const verdict = await f.run();
+      if (verdict.outcome !== "failed") throw new Error(verdict.outcome);
+      return verdict.feedback;
+    };
+    const over = await run(2047), shownOver = over.failingUnits as unknown[];
+    expect([shownOver.length, over.notShown]).toEqual([15, 1]);
+    const exact = await run(2046), shownExact = exact.failingUnits as unknown[];
+    expect(shownExact).toHaveLength(16); expect(exact).not.toHaveProperty("notShown");
+    expect(Buffer.byteLength(canonical(shownExact))).toBe(CLOUD_CHECK_FEEDBACK_MAX_BYTES);
+  });
+  it("names a quote's source by its whole source ID, so S1 never claims a passage of S10", async () => {
     const sources = Array.from({ length: 10 }, (_, i) => ({ path: `input/source-${i + 1}.txt`, role: "source" as const, format: "text" as const,
       blocks: [{ type: "line" as const, text: `Source ${i + 1} sets the price at USD ${40 + i}.` }] }));
+    const f = await fixture({ check: { inputPaths: sources.map(source => source.path) } });
     f.extractWith(async () => ({ version: 1, unreadable: [], documents: [...sources,
       { path: NOTE, role: "deliverable", format: "markdown", blocks: [{ type: "heading", text: "Price: USD 49" }] }] }));
     f.answers.push(answer(JSON.stringify({ units: [{ id: "U1", kind: "number", status: "unsupported", reason: "Two prices.",
       quotes: [{ passage: "S10.1", text: "USD 49" }, { passage: "S1.1", text: "USD 40" }] }] })));
-    expect(await f.run()).toMatchObject({ outcome: "failed", feedback: { failingUnits: [{ unit: "U1",
+    expect(await f.run({ publicSourcePaths: [] })).toMatchObject({ outcome: "failed", feedback: { failingUnits: [{ unit: "U1",
       quotes: [{ source: "input/source-10.txt", text: "USD 49" }, { source: "input/source-1.txt", text: "USD 40" }] }] } });
   });
 });

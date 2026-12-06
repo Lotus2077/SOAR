@@ -928,11 +928,14 @@ export class GeneralAgentRunner {
               complete = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
               // The cloud check acts only on a deliverable that passed every container check (card section 2). A failure goes back to the
               // writer while a revision remains; a hold ends the run once this action's result is recorded.
+              // It fails closed: only its pass completes the run, so anything that escapes it leaves the run incomplete.
               let cloudCheck: Record<string, unknown> | undefined;
               if (complete && this.options.cloudCheck) {
+                complete = false;
                 const verdict = await this.cloudCheckAt(files, snapshot, "finish", boundedSignal, endpoint, remainingActiveMs);
-                if (verdict.outcome === "failed") { complete = false; cloudCheck = verdict.feedback; }
-                else if (verdict.outcome === "held") { complete = false; cloudHold = verdict.hold; cloudCheck = { passed: false, held: verdict.hold }; }
+                if (verdict.outcome === "passed") complete = true;
+                else if (verdict.outcome === "failed") cloudCheck = verdict.feedback;
+                else { cloudHold = verdict.hold; cloudCheck = { passed: false, held: verdict.hold }; }
               }
               // A failed ledger check says what failed (claim ids, codes, citations, sections), so a repair can follow.
               output = canonical({ complete, missingArtifacts: missing.map(artifact => artifact.path), checks,
@@ -1066,8 +1069,10 @@ export class GeneralAgentRunner {
         // At the allowance's end the check cannot ask for a revision, so anything but a pass holds the run (card section 2).
         let cloudHold: CloudCheckHold | undefined;
         if (passed && this.options.cloudCheck) {
+          passed = false;
           const verdict = await this.cloudCheckAt(files, snapshot, "allowance", boundedSignal, endpoint, remainingActiveMs);
-          if (verdict.outcome !== "passed") { passed = false; cloudHold = verdict.outcome === "held" ? verdict.hold : "held_unsupported"; }
+          if (verdict.outcome === "passed") passed = true;
+          else cloudHold = verdict.outcome === "held" ? verdict.hold : "held_unsupported";
         }
         // A failed ledger check records what failed (claim ids, codes, citations, sections), as finish returns it to the model.
         this.record({ type: "host_validation_finished", operationId, passed, checks, ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}),
@@ -1191,14 +1196,15 @@ export class GeneralAgentRunner {
   }
 
   /**
-   * The cloud check of a frozen snapshot that passed its container checks. Never throws but for an integrity failure: anything unexpected
-   * closes an open send's operation and holds the run as `check_unavailable`.
+   * The cloud check of a frozen snapshot that passed its container checks. Anything unexpected closes an open send's operation and holds
+   * the run as `check_unavailable`. An integrity failure, or a failure to record that hold, escapes, and both callers then leave the run incomplete.
    */
   private async cloudCheckAt(files: { path: string; bytes: Buffer }[], snapshot: WorkspaceSnapshot, trigger: "finish" | "allowance", signal: AbortSignal,
     endpoint: string, remainingActiveMs: () => number): Promise<CloudCheckVerdict> {
-    const check = this.options.cloudCheck!, retained = this.retainedSources(), deliverable = files.filter(file => file.path.startsWith("output/"));
+    const check = this.options.cloudCheck!, deliverable = files.filter(file => file.path.startsWith("output/"));
     const snapshotSha256 = this.options.checkpoints.fingerprint(snapshot);
     try {
+      const retained = this.retainedSources();
       return await runCloudCheck({ check, trigger, deliverable, publicSourcePaths: retained.map(source => source.path),
         extract: requested => this.extractForCloudCheck(requested, deliverable, retained, signal, endpoint),
         history: this.history(), record: event => this.record(event), jobId: this.options.jobId, contextId: this.options.contextId,

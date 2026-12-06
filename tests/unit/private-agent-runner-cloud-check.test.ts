@@ -261,4 +261,40 @@ describe("the cloud check in the runner", () => {
     expect(await new GeneralAgentRunner(f.options).run()).toMatchObject({ status: "incomplete", reason: "unresolved_operation_no_replay" });
     expect(f.state.requests).toHaveLength(0);
   });
+
+  /** The runner's private steps, so a test can make the check's own read of the retained sources, or its record of a hold, fail. */
+  const runnerSteps = GeneralAgentRunner.prototype as unknown as { retainedSources: () => unknown[]; record: (event: Record<string, unknown>) => void };
+  /** Every read of the retained sources after the container checks' first one fails, as a broken retained source would. */
+  function failRetainedReadsAfterFirst() {
+    const original = runnerSteps.retainedSources; let reads = 0;
+    vi.spyOn(runnerSteps, "retainedSources").mockImplementation(function (this: unknown) { if (++reads > 1) throw new Error("public_source_identity_invalid"); return original.call(this); });
+  }
+
+  it("holds a deliverable that would pass when the check's own setup throws, at a finish and at the allowance's end", async () => {
+    const atFinish = await fixture([write("The budget is 30 dollars."), finish]);
+    failRetainedReadsAfterFirst();
+    expect(await new GeneralAgentRunner(atFinish.options).run()).toMatchObject({ status: "incomplete", reason: "check_unavailable" });
+    expect(atFinish.state.requests).toHaveLength(0);
+    expect(atFinish.events().find(event => event.type === "cloud_check_verdict")).toMatchObject({ trigger: "finish", outcome: "held", cause: "check_error", calls: 0 });
+    vi.restoreAllMocks();
+    const atAllowance = await fixture([write("The budget is 30 dollars.")], { maxModelCalls: 1 });
+    failRetainedReadsAfterFirst();
+    expect(await new GeneralAgentRunner(atAllowance.options).run()).toMatchObject({ status: "incomplete", reason: "check_unavailable" });
+    expect(atAllowance.state.requests).toHaveLength(0);
+    expect(atAllowance.events().find(event => event.type === "host_validation_finished")).toMatchObject({ passed: false, cloudCheck: { held: "check_unavailable" } });
+  });
+
+  it("never completes a run when recording the check's hold itself fails", async () => {
+    const f = await fixture([write("The budget is 30 dollars."), finish], { maxModelCalls: 2 });
+    failRetainedReadsAfterFirst();
+    const original = runnerSteps.record;
+    vi.spyOn(runnerSteps, "record").mockImplementation(function (this: unknown, event: Record<string, unknown>) {
+      if (event.type === "cloud_check_verdict") throw new Error("store unavailable"); return original.call(this, event);
+    });
+    const result = await new GeneralAgentRunner(f.options).run();
+    expect(result.status).toBe("incomplete"); expect(result.reason).not.toMatch(/^critical_checks_passed/u);
+    expect(f.state.requests).toHaveLength(0);
+    expect(f.events().filter(event => event.type === "cloud_check_verdict")).toEqual([]);
+    expect(f.finishOutputs()).toEqual([]);
+  });
 });

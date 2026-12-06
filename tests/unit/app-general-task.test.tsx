@@ -541,13 +541,15 @@ describe("general task workspace", () => {
     });
   it("shows a held cloud check's failing units as untrusted text, keeps export closed until the override, and opens the held run's verdict", async () => {
     const user = userEvent.setup(), bundle = { manifestSha256: "c".repeat(64), fileCount: 1, totalBytes: artifact.bytes };
-    const check = { state: "held_unsupported" as const, calls: 2, settledMicrousd: 6000, reservedMicrousd: 0, failingCount: 3, exportMode: "ask" as const, verdictOpen: true,
+    const check = { model: "fixture-checker", state: "held_unsupported" as const, calls: 2, settledMicrousd: 6000, reservedMicrousd: 0, failingCount: 3, exportMode: "ask" as const, verdictOpen: true,
       failing: [{ unit: "U2", file: "output/report.md", text: "Revenue rose 40 percent.", kind: "number", status: "unsupported" as const, reason: "<b>No source gives 40.</b>", rewrite: "Revenue rose." }] };
     const held = submitted({ status: "incomplete", reason: "held", bundle, cloudCheck: check });
     const { api } = fixture([held]);
     api.overrideGeneralTaskCloudCheck.mockResolvedValue({ ...held, revision: 5, cloudCheck: { ...check, exportMode: "override", override: { recordedAt: "2026-12-06T10:00:00.000Z", failingUnits: 3 } } });
     render(<GeneralTaskWorkspace api={api} />);
     const section = await screen.findByRole("region", { name: "Cloud check" });
+    // The task says what its check sends, and to which model.
+    expect(screen.getByText(/once a deliverable passes the host's checks/u)).toHaveTextContent("goes to fixture-checker, a cloud model");
     expect(section).toHaveTextContent("Held: unsupported statements remain"); expect(section).toHaveTextContent("2 of 3"); expect(section).toHaveTextContent("USD 0.0060");
     expect(section).toHaveTextContent("3 failing units, the first 1 shown"); expect(section).toHaveTextContent("untrusted");
     expect(within(section).getByText("Revenue rose 40 percent.")).toBeVisible();
@@ -566,13 +568,13 @@ describe("general task workspace", () => {
     expect(api.exportGeneralTaskArtifact).toHaveBeenCalledExactlyOnceWith({ id, path: artifact.path, sha256: artifact.sha256 });
   });
   it("offers a passed check's files for export, and reports a refused override without the host's details", async () => {
-    const user = userEvent.setup(), passed = submitted({ cloudCheck: { state: "passed", calls: 1, settledMicrousd: 3000, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "checked", verdictOpen: false } });
+    const user = userEvent.setup(), passed = submitted({ cloudCheck: { model: "fixture-checker", state: "passed", calls: 1, settledMicrousd: 3000, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "checked", verdictOpen: false } });
     const first = fixture([passed]); const view = render(<GeneralTaskWorkspace api={first.api} />);
     const section = await screen.findByRole("region", { name: "Cloud check" });
     expect(section).toHaveTextContent("Export offers exactly the files that passed."); expect(within(section).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export output/report.md" })).toBeEnabled();
     view.unmount();
-    const unchecked = submitted({ status: "incomplete", cloudCheck: { state: "not_checked", calls: 0, settledMicrousd: 0, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "ask", verdictOpen: false,
+    const unchecked = submitted({ status: "incomplete", cloudCheck: { model: "fixture-checker", state: "not_checked", calls: 0, settledMicrousd: 0, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "ask", verdictOpen: false,
       note: "No deliverable has reached the check: the run has not yet passed the host's checks." } });
     const { api } = fixture([unchecked]); api.overrideGeneralTaskCloudCheck.mockRejectedValue(new Error("general_task_cloud_check_override_denied private diagnostic"));
     render(<GeneralTaskWorkspace api={api} />);
@@ -582,6 +584,33 @@ describe("general task workspace", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("The override could not be recorded");
     expect(screen.queryByText(/private diagnostic/u)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Export output/report.md" })).toBeDisabled();
+  });
+  it("says before a task is created what the cloud check sends and to which model, in the notice and the declaration, and never for a review", async () => {
+    const checked: GeneralTaskAvailability = { ...ready, cloudCheck: { available: true, reason: "New tasks other than a document review are checked by a cloud model before they complete.", model: "fixture-checker" } };
+    const first = fixture([], checked); const view = render(<GeneralTaskWorkspace api={first.api} />);
+    await screen.findByText("Ready for a general task");
+    const notice = screen.getByText(/The cloud check is on for this task/u);
+    expect(notice).toHaveTextContent("goes to fixture-checker, a cloud model, through the check's prepaid account");
+    expect(screen.getByRole("checkbox", { name: /only public or synthetic material/u })).toHaveAccessibleName(expect.stringContaining("go to fixture-checker, a cloud model, for the check"));
+    view.unmount();
+    // A profile that is set but unusable says why new tasks are refused, and the declaration names no cloud model.
+    const refused = fixture([], { ...ready, cloudCheck: { available: false, reason: "The cloud check's profile is incomplete or invalid." } });
+    const second = render(<GeneralTaskWorkspace api={refused.api} />);
+    expect(await screen.findByText("The cloud check's profile is incomplete or invalid.")).toBeVisible();
+    expect(screen.queryByText(/The cloud check is on/u)).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /only public or synthetic material/u })).not.toHaveAccessibleName(expect.stringContaining("cloud model"));
+    second.unmount();
+    // Without the profile nothing about the check is shown.
+    const third = render(<GeneralTaskWorkspace api={fixture().api} />);
+    await screen.findByText("Ready for a general task");
+    expect(screen.queryByText(/cloud check/iu)).not.toBeInTheDocument();
+    third.unmount();
+    // A document review never takes the check, so ticking one removes the notice.
+    const user = userEvent.setup(), reviewing = fixture([], { ...reviewReady, cloudCheck: checked.cloudCheck });
+    render(<GeneralTaskWorkspace api={reviewing.api} />);
+    expect(await screen.findByText(/The cloud check is on for this task/u)).toBeVisible();
+    await user.click(await screen.findByRole("checkbox", { name: reviewOption }));
+    expect(screen.queryByText(/The cloud check is on for this task/u)).not.toBeInTheDocument();
   });
   it("hides the verdict section when the bridge lacks the verdict method, keeping the rest of the workspace", async () => {
     const { recordGeneralTaskVerdict: _record, exportGeneralTaskVerdictReceipt: _export, ...partial } = fixture([submitted()]).api;

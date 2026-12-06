@@ -89,6 +89,8 @@ const CLOUD_CHECK_STATES: Record<GeneralTaskCloudCheck["state"], string> = {
   check_unavailable: "Held: the check could not be completed", check_refused: "Held: the scan refused the request, so nothing was sent",
   check_too_large: "Held: the request was too large, so nothing was sent", check_unreadable: "Held: a file could not be read as text, so nothing was sent",
 };
+/** What a checked task sends to the cloud check's model (card section 2), said before the task is created and on the task itself. */
+const cloudCheckSends = (model: string) => `The cloud check is on for this task: once a deliverable passes the host's checks, the text of it, of your goal, of the input files and of any retained public sources goes to ${model}, a cloud model, through the check's prepaid account. The host scans that text first and sends nothing if it finds a credential, a private marker, a local path, an endpoint address or an e-mail address.`;
 const usd = (microusd: number) => `USD ${(microusd / 1_000_000).toFixed(microusd > 0 && microusd < 10_000 ? 4 : 2)}`;
 /** Where a failing unit sits: its file, and its table cell, slide or page when it has one. */
 function unitPlace(unit: GeneralTaskCloudCheck["failing"][number]): string {
@@ -453,6 +455,9 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
           {/* Backlog item 13b: a document review, ticked in the form or the task shown, declares nothing public or synthetic and retrieves nothing. */}
           <p>{(selectedId ? task?.review : review) ? "A document review sends your goal and its files to the configured owned model server, which may be on another machine, by your waiver: it declares nothing public or synthetic. Sandbox tools stay offline; a review permits no public retrieval."
             : "Your public or synthetic goal and any files go to the configured owned model server, which may be on another machine. Sandbox tools stay offline; public retrieval is limited to explicitly permitted GET requests."}</p>
+          {/* The cloud check: a task created while it is on sends extracted text to a cloud model; a document review never takes it. */}
+          {selectedId ? task?.cloudCheck && <p role="note">{cloudCheckSends(task.cloudCheck.model)}</p>
+            : !review && availability?.cloudCheck && <p role="note">{availability.cloudCheck.available && availability.cloudCheck.model ? cloudCheckSends(availability.cloudCheck.model) : availability.cloudCheck.reason}</p>}
           {availability?.executionMode === "scripted" && <p role="note"><strong>Scripted test — app mechanics only.</strong> Predetermined actions do not demonstrate model quality.</p>}
           {api && <button className="general-button general-button-quiet" disabled={checkingAvailability || !!action} onClick={() => void refreshAvailability()}>Check availability again</button>}
         </div>
@@ -496,7 +501,7 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
             </select><small>The profile sets the model's thinking mode, output limit and the task's allowances. It is fixed once the task is created.</small></label> : null}
           <label className="general-field"><span id="general-output-label">Output filename</span><input value={review ? GENERAL_TASK_REVIEW_OUTPUT_NAME : outputName} maxLength={120} disabled={!!action || review} aria-labelledby="general-output-label" aria-invalid={!review && !validOutputName} aria-describedby="general-output-hint" onChange={event => { setOutputName(event.target.value); setAttested(false); }} /><small id="general-output-hint">{review ? `A review's summary is always ${GENERAL_TASK_REVIEW_OUTPUT_NAME}, beside its five other deliverables.` : validOutputName ? "A single filename, such as report.md or presentation.pptx." : "Use one filename starting with a letter or number, with no folders or '..'."}</small></label>
           {/* Backlog item 13b: a document review runs by the owner's waiver and declares nothing public or synthetic. */}
-          {!review && <label className="general-ack"><input type="checkbox" checked={attested} disabled={!!action} onChange={event => setAttested(event.target.checked)} /><span>I confirm that my task goal, any selected files and source URLs contain only public or synthetic material. Real private data is not qualified for this pilot.</span></label>}
+          {!review && <label className="general-ack"><input type="checkbox" checked={attested} disabled={!!action} onChange={event => setAttested(event.target.checked)} /><span>I confirm that my task goal, any selected files and source URLs contain only public or synthetic material. Real private data is not qualified for this pilot.{availability?.cloudCheck?.available && availability.cloudCheck.model ? ` I understand that their text and the deliverable's go to ${availability.cloudCheck.model}, a cloud model, for the check.` : ""}</span></label>}
           <button className="general-button general-button-primary" type="submit" disabled={!api || !availability?.available || checkingAvailability || !!action || !validInput}><Play aria-hidden="true" />{action === "create" ? "Saving and starting…" : "Create and start task"}</button>
           {availability && <p className="general-hint">{review && availability.profile !== "heavy"
             ? "Heavy profile limits apply."

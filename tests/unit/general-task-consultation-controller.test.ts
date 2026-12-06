@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeneralTaskController, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
 import { resolveConsultantProfile } from "../../src/main/general-tasks/consultant-config";
+import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import type { CloudCheckLedger } from "../../src/main/private-agent/cloud-check";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
 import { readConsultation } from "../../src/main/private-agent/consultation";
 import type { GeneralJobOptions } from "../../src/main/private-agent/runner";
@@ -378,3 +380,76 @@ describe("desktop consultation authority and continuity", () => {
     expect(f.controller.get(pending.id)).toMatchObject({ status: "submitted" }); expect(f.executions[0]!.store.dispatches(pending.id)).toEqual([]);
   });
 });
+
+// The cloud check (docs/experiments/cloud-check-card-2026-12-05.md, step 2) beside a consultation: its profile on the loopback fixture,
+// where nothing listens, and a ledger whose status the test sets. The consultation reads only the stop a scan hit makes.
+const CHECK_ENV = { NODE_ENV: "test", SOAR_CLOUD_CHECK_ENDPOINT: "http://127.0.0.1:9/v1/chat/completions", SOAR_CLOUD_CHECK_LOOPBACK_FIXTURE: "true",
+  SOAR_CLOUD_CHECK_MODEL: "unit-checker", SOAR_CLOUD_CHECK_ACCOUNT_ID: "unit-account", SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: "unit-check-key",
+  SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "1000000", SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "4000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "5000",
+  SOAR_CLOUD_CHECK_PRIVATE_MARKERS: "Unit Owner", SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "unit-campaign",
+  SOAR_CLOUD_CHECK_LEDGER_DIR: tmpdir() };
+function withCheck(f: ReturnType<typeof fixture>) {
+  const profile = resolveCloudCheckProfile(CHECK_ENV);
+  if (!profile) throw new Error("unit cloud check profile invalid");
+  const state: { status: ReturnType<CloudCheckLedger["status"]>; opens: number; throws: boolean } = { status: { open: true }, opens: 0, throws: false };
+  f.options.cloudCheckProfile = () => profile;
+  f.options.cloudCheckLedger = () => {
+    state.opens++;
+    if (state.throws) throw new Error("unit_ledger_cannot_open");
+    return { status: () => state.status, reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {} };
+  };
+  return state;
+}
+const sentOrAttempted = (args: GeneralJobOptions, id: string) => [args.store.dispatches(id).length, args.store.events(id).filter(event => event.type === "consultation_attempted").length];
+
+describe("desktop consultation beside the cloud check", () => {
+  it("caps every cloud call of a checked task at USD 8, a consultation's included, or at the consultant's lower cap", async () => {
+    const capOf = (args: GeneralJobOptions) => (args.consultation as unknown as { options: { maxFeeMicrousd: number } }).options.maxFeeMicrousd;
+    // The consultant's USD 0.10 is lower, so it holds for the whole task, the check included.
+    const low = fixture(); withCheck(low);
+    const lowTask = await low.start(), lowArgs = low.executions[0]!;
+    expect(lowArgs.store.policy(lowTask.id)).toMatchObject({ mode: "cloud_help", maxFeeMicrousd: 100000 });
+    expect([lowArgs.cloudCheck!.options.taskCapMicrousd, capOf(lowArgs)]).toEqual([100000, 100000]);
+    // A consultant's USD 20 is capped at the task's USD 8.
+    const high = fixture(); high.env.SOAR_GENERAL_CONSULTANT_MAX_FEE_MICROUSD = "20000000"; withCheck(high);
+    const highTask = await high.start(), highArgs = high.executions[0]!;
+    expect(highArgs.store.policy(highTask.id)).toMatchObject({ maxFeeMicrousd: 8_000_000 });
+    expect([highArgs.cloudCheck!.options.taskCapMicrousd, capOf(highArgs)]).toEqual([8_000_000, 8_000_000]);
+    // Without the check, a consultation keeps its own cap.
+    const plain = fixture(); plain.env.SOAR_GENERAL_CONSULTANT_MAX_FEE_MICROUSD = "20000000";
+    const plainTask = await plain.start(), plainArgs = plain.executions[0]!;
+    expect(plainArgs.store.policy(plainTask.id)).toMatchObject({ maxFeeMicrousd: 20_000_000 });
+    expect([plainArgs.cloudCheck, capOf(plainArgs)]).toEqual([undefined, 20_000_000]);
+  });
+
+  it("refuses to approve a consultation while a scan hit stops cloud calls, or while the stop cannot be read, and still takes a decline", async () => {
+    // The stop cannot be read when the ledger reads as unavailable, and when it cannot even be opened.
+    for (const reason of ["stopped_scan_hit", "ledger_unavailable", "ledger_cannot_open"]) {
+      const f = fixture(), check = withCheck(f), task = await f.start(), args = f.executions[0]!, ref = f.ref(task);
+      f.controller.previewConsultation(ref);
+      if (reason === "ledger_cannot_open") check.throws = true; else check.status = { open: false, reason };
+      expect(() => f.controller.decideConsultation({ ...ref, decision: "approve" }), reason).toThrow("general_task_cloud_calls_stopped");
+      expect(f.db.prepare("SELECT COUNT(*) AS n FROM private_agent_grants WHERE job_id=?").get(task.id), reason).toEqual({ n: 0 });
+      expect(f.controller.decideConsultation({ ...ref, decision: "decline" }), reason).toMatchObject({ consultation: { state: "declined" } });
+      expect(sentOrAttempted(args, task.id), reason).toEqual([0, 0]);
+    }
+  });
+
+  it("refuses the send of a consultation approved before the stop, and lets the check's own closed states pass", async () => {
+    const f = fixture(), check = withCheck(f), task = await f.start(), args = f.executions[0]!, ref = f.ref(task);
+    f.controller.previewConsultation(ref);
+    // An overrun, a spent allocation, a mismatch or a failed write closes the check's campaign alone.
+    check.status = { open: false, reason: "campaign_overrun" };
+    expect(f.controller.decideConsultation({ ...ref, decision: "approve" })).toMatchObject({ consultation: { state: "approved" } });
+    check.status = { open: false, reason: "stopped_scan_hit" };
+    f.finish(); f.controller.resume(task.id); await f.controller.wait(task.id);
+    expect(f.executions).toHaveLength(2);
+    expect(f.controller.get(task.id)).toMatchObject({ status: "incomplete", consultation: { state: "approved" } });
+    expect(sentOrAttempted(args, task.id)).toEqual([0, 0]);
+    // With the profile unset, the guard reads no ledger.
+    const plain = fixture(), plainTask = await plain.start();
+    plain.controller.previewConsultation(plain.ref(plainTask));
+    expect(plain.controller.decideConsultation({ ...plain.ref(plainTask), decision: "approve" })).toMatchObject({ consultation: { state: "approved" } });
+  });
+});
+

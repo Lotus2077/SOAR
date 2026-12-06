@@ -220,7 +220,9 @@ describe("general isolated phase session", () => {
     expect(() => new GeneralAgentSession({ ...privateOnly, syntheticInputApproval: undefined, cloudCheck: check })).toThrow("session_cloud_check_invalid");
     expect(() => new GeneralAgentSession({ ...base, cloudCheck: check })).toThrow("session_cloud_check_invalid");
     expect(() => new GeneralAgentSession({ ...privateOnly, cloudArm: { destinationId: "model", maxFeeMicrousd: 8_000_000 }, cloudCheck: check })).toThrow("session_cloud_check_invalid");
-    expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, taskCapMicrousd: 0 } })).toThrow("session_cloud_check_invalid");
+    for (const taskCapMicrousd of [-1, 0.5, Number.NaN]) expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, taskCapMicrousd } })).toThrow("session_cloud_check_invalid");
+    // A consultant's cap of zero is the task's lower cap, which holds: the session takes it, and the check then refuses every call.
+    expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, taskCapMicrousd: 0 } })).not.toThrow();
     expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, identity: "not-a-digest" } })).toThrow("session_cloud_check_invalid");
     expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, destinationId: "not an id" } })).toThrow("session_cloud_check_invalid");
     const runner: GeneralSessionOptions["trustedHostRunnerFactory"] = input => ({ pause() {}, cancel() {}, async run() {

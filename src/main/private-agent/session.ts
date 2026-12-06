@@ -219,7 +219,7 @@ export class GeneralAgentSession {
     if (raw.cloudArm && (!privateAgentId.safeParse(raw.cloudArm.destinationId).success || !Number.isSafeInteger(raw.cloudArm.maxFeeMicrousd) ||
         raw.cloudArm.maxFeeMicrousd < 1 || (!raw.syntheticInputApproval && !raw.publicInputApproval))) throw new Error("session_cloud_arm_invalid");
     if (raw.cloudCheck && (raw.cloudArm || raw.publicPhase || !/^[a-f0-9]{64}$/u.test(raw.cloudCheck.identity) || !privateAgentId.safeParse(raw.cloudCheck.destinationId).success ||
-        !Number.isSafeInteger(raw.cloudCheck.taskCapMicrousd) || raw.cloudCheck.taskCapMicrousd < 1 || typeof raw.cloudCheck.factory !== "function" ||
+        !Number.isSafeInteger(raw.cloudCheck.taskCapMicrousd) || raw.cloudCheck.taskCapMicrousd < 0 || typeof raw.cloudCheck.factory !== "function" ||
         (!raw.syntheticInputApproval && !raw.publicInputApproval))) throw new Error("session_cloud_check_invalid");
     if (raw.syntheticInputApproval && (raw.syntheticInputApproval.privatePhaseSha256 !== sessionPhaseIdentity(privatePhase) ||
         !/^[a-f0-9]{64}$/u.test(raw.syntheticInputApproval.authoritySha256))) throw new Error("session_synthetic_approval_invalid");

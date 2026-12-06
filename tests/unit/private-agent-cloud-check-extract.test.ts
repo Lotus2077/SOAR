@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CLOUD_CHECK_BLOCK_MAX_CHARS, CLOUD_CHECK_COMMAND_MAX_BYTES, CLOUD_CHECK_EXTRACT_PY, CLOUD_CHECK_FILES_ENV, CLOUD_CHECK_MAX_BLOCKS, CLOUD_CHECK_MAX_FILES,
-  CLOUD_CHECK_POSITION_MAX, CLOUD_CHECK_STDOUT_MAX_BYTES, CloudCheckExtractionSchema, cloudCheckExtractCommand, cloudCheckExtractionAlias, cloudCheckFormatOf,
+  CLOUD_CHECK_POSITION_MAX, CLOUD_CHECK_STDOUT_MAX_BYTES, CloudCheckExtractionSchema, cloudCheckExtractCommand, cloudCheckExtractionAlias, cloudCheckExtractionCovers, cloudCheckFormatOf,
   cloudCheckPathValid, cloudCheckSniffedExtension, isCloudCheckOversize, parseCloudCheckExtraction, type CloudCheckExtracted, type CloudCheckFile } from "../../src/main/private-agent/cloud-check-extract";
 import { hasIsolatedPypdf } from "../helpers/claims-fixtures";
 
@@ -442,5 +442,24 @@ describe("cloud check extraction parser", () => {
     const blocks = (count: number) => mutated(answer => { docs(answer)[0]!.blocks = Array.from({ length: count }, () => ({ type: "paragraph", text: "x" })); });
     expect(CloudCheckExtractionSchema.safeParse(blocks(CLOUD_CHECK_MAX_BLOCKS)).success).toBe(true);
     expect(CloudCheckExtractionSchema.safeParse(blocks(CLOUD_CHECK_MAX_BLOCKS + 1)).success).toBe(false);
+  });
+});
+
+describe("cloudCheckExtractionCovers", () => {
+  const doc = (path: string, role: "source" | "deliverable") => ({ path, role, format: cloudCheckFormatOf(path)!, blocks: [] });
+  const asked: CloudCheckFile[] = [{ path: "input/notes.txt", role: "source" }, { path: "output/report.md", role: "deliverable" }, { path: "output/chart.png", role: "deliverable" }];
+  const exact: CloudCheckExtracted = { version: 1, documents: [doc("output/report.md", "deliverable"), doc("input/notes.txt", "source")],
+    unreadable: [{ path: "output/chart.png", role: "deliverable", reason: "format" }] };
+  it("accepts an answer for exactly the files asked for, each once and in its role, in any order", () => {
+    expect(cloudCheckExtractionCovers(asked, exact)).toBe(true);
+  });
+  it.each<[string, readonly CloudCheckFile[], CloudCheckExtracted]>([
+    ["a dropped file", asked, { ...exact, unreadable: [] }],
+    ["an added file", asked, { ...exact, documents: [...exact.documents, doc("output/extra.md", "deliverable")] }],
+    ["a file in another role", asked, { ...exact, documents: [doc("output/report.md", "source"), doc("input/notes.txt", "source")] }],
+    ["one file twice in place of another", asked, { ...exact, documents: [doc("output/report.md", "deliverable"), doc("output/report.md", "deliverable")] }],
+    ["a request that names a file twice", [...asked.slice(0, 2), asked[0]!], { ...exact, unreadable: [] }],
+  ])("refuses %s", (_name, requested, extraction) => {
+    expect(cloudCheckExtractionCovers(requested, extraction)).toBe(false);
   });
 });

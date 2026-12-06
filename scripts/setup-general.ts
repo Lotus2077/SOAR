@@ -12,7 +12,8 @@ import { loadConfig, loadEnvironmentFiles, vllmEndpointPolicyIssue, type SoarCon
 import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, isCoordinatorProfileName } from "../src/main/private-agent/profiles";
 import { loadServingCard, looksLikePath, servingCardExpectation, servingCardRefusal, type LoadedServingCard } from "../src/main/private-agent/serving-card";
 import { decideUserDataFolder, researchBetaFolderIssue } from "../src/main/user-data-folder";
-import { inspectCloudCheckProfile, type CloudCheckProfileInspection } from "../src/main/general-tasks/cloud-check-config";
+import { inspectCloudCheckProfile, resolveCloudCheckProfile, type CloudCheckProfileInspection } from "../src/main/general-tasks/cloud-check-config";
+import { inspectCloudCheckLedger, type CloudCheckLedgerReport } from "../src/main/general-tasks/cloud-check-ledger";
 
 /**
  * `pnpm setup:general`: a read-only doctor for the general task runtime, plus `--write` to record the
@@ -59,6 +60,12 @@ export interface GeneralSetupReport {
    * sending nothing. Off (missing) is ready; a profile set but incomplete or invalid is not, since the app then refuses to create tasks.
    */
   cloudCheck: CloudCheckProfileInspection;
+  /**
+   * The check's own ledger, read without writing, when its profile is ready: the campaign's identity, ceiling, spend and what remains,
+   * unsettled reservations at their full amount, and any stop with its cause, so the operator can reconcile it with the program ledger.
+   * Absent or open is ready; closed or unreadable is not, since every check would then hold.
+   */
+  cloudCheckLedger?: CloudCheckLedgerReport;
   ready: boolean;
 }
 export const IDENTITY_FIELDS = ["servedModel", "modelRootBasename", "engineVersion", "contextTokens"] as const;
@@ -259,10 +266,13 @@ export async function runGeneralSetup(input: { env: NodeJS.ProcessEnv; cwd: stri
     }
   }
   const cloudCheck = inspectCloudCheckProfile(input.env);
+  const checkProfile = cloudCheck.status === "ready" ? resolveCloudCheckProfile(input.env) : undefined;
+  const cloudCheckLedger = checkProfile ? inspectCloudCheckLedger(checkProfile) : undefined;
   // A window below the profile's assumption, or a set card pair that is refused, unchecked or differs, is not ready; an unknown window is not.
   const ready = node.ok && docker.ok && installed && (image.configuredMatchesQualified || wrote.includes("SOAR_GENERAL_TASK_IMAGE_ID")) && model.modelsOk && model.modelListed && model.completionOk
-    && model.window?.ok !== false && (!card.configured || card.status === "matches") && cloudCheck.status !== "invalid";
-  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, cloudCheck, ready };
+    && model.window?.ok !== false && (!card.configured || card.status === "matches") && cloudCheck.status !== "invalid"
+    && (cloudCheckLedger === undefined || cloudCheckLedger.status === "absent" || cloudCheckLedger.status === "open");
+  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, cloudCheck, ...(cloudCheckLedger ? { cloudCheckLedger } : {}), ready };
 }
 
 /**

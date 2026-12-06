@@ -1,16 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { BUDGET_CACHE_ASSUMPTION, projectWorstCaseCostMicrousd } from "../../src/main/budget-ledger";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BUDGET_CACHE_ASSUMPTION, BudgetLedgerTransaction, projectWorstCaseCostMicrousd } from "../../src/main/budget-ledger";
 import { createSoarDatabase } from "../../src/main/database";
 import { resolveCloudCheckProfile, type CloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
-import { CLOUD_CHECK_LEDGER_FILE, openCloudCheckLedger, type CloudCheckLedgerHandle } from "../../src/main/general-tasks/cloud-check-ledger";
-import { CLOUD_CHECK_MAX_OUTPUT_TOKENS, cloudCheckReservation, cloudCheckReserveInputRate } from "../../src/main/private-agent/cloud-check";
+import { CLOUD_CHECK_LEDGER_FILE, inspectCloudCheckLedger, openCloudCheckLedger, type CloudCheckLedgerHandle } from "../../src/main/general-tasks/cloud-check-ledger";
+import { CLOUD_CHECK_MAX_OUTPUT_TOKENS, cloudCheckReservation, cloudCheckReserveInputRate, type CloudCheckReserveRequest } from "../../src/main/private-agent/cloud-check";
 
 const cleanup: (() => void)[] = [];
-afterEach(() => { for (const done of cleanup.splice(0).reverse()) done(); });
+afterEach(() => { for (const done of cleanup.splice(0).reverse()) done(); vi.restoreAllMocks(); });
 // Fixture values only: no real endpoint, account, key or person.
 const KEY = "fixture-ledger-key-7c1d", ACCOUNT = "acct-fixture-ledger-5520", PATH_TOKEN = "ledger-fixture-gateway", MARKER = "Quillon Ashgrove";
 const NOW = new Date("2026-12-06T10:00:00.000Z"), clock = () => NOW;
@@ -38,10 +38,30 @@ function worstCase(bodyBytes: number, checked = profile()): number {
     inputMicrousdPerMillionTokens: cloudCheckReserveInputRate(checked.model), outputMicrousdPerMillionTokens: checked.model.outputMicrousdPerMillion,
     providerFeeCeilingMicrousd: 0, cacheAssumption: BUDGET_CACHE_ASSUMPTION });
 }
-/** One check call's request, as the check builds it: a fresh operation, its body's worst case and the task cap's remainder. */
-function call(checked = profile(), changes: Partial<{ taskId: string; operationId: string; maxMicrousd: number; capMicrousd: number; bodyBytes: number }> = {}) {
+/** One check call's request, as the check builds it: a fresh operation of a fresh task, its body's worst case, and the USD 8 task cap. */
+function call(checked = profile(), changes: Partial<CloudCheckReserveRequest> = {}): CloudCheckReserveRequest {
   const bodyBytes = changes.bodyBytes ?? BODY;
-  return { taskId: randomUUID(), operationId: randomUUID(), maxMicrousd: worstCase(bodyBytes, checked), capMicrousd: 8_000_000, bodyBytes, ...changes };
+  return { taskId: randomUUID(), operationId: randomUUID(), maxMicrousd: worstCase(bodyBytes, checked), bodyBytes, taskCapMicrousd: 8_000_000, otherMicrousd: 0,
+    checkMicrousd: 0, priorOperationIds: [], ...changes };
+}
+/** Every guard the integrity check requires, by name: main's ledger's own and the stops'. */
+const GUARD_NAMES = ["budget_ledger_no_update", "budget_ledger_no_delete", "budget_ledger_terminal_reservation_idx", "budget_ledger_reservation_attempt_idx",
+  "budget_ledger_campaign_credential_idx", "budget_ledger_reservation_parent_guard", "budget_ledger_terminal_parent_guard", "budget_ledger_settlement_amount_guard",
+  "budget_ledger_overrun_amount_guard", "budget_ledger_reserved_unknown_amount_guard", "cloud_check_campaign_stops_no_update", "cloud_check_campaign_stops_no_delete"];
+/**
+ * A hand edit main's ledger would refuse: a copy of terminal row `template` under another ID, campaign or reservation, written with the parent
+ * guard lifted and then put back as it was, so every guard is in place again.
+ */
+function forgeTerminal(root: string, template: string, changes: { id: string; campaign_id: string; reservation_id: string }): void {
+  const database = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+  try {
+    const guard = (database.prepare("SELECT sql FROM sqlite_master WHERE name = 'budget_ledger_terminal_parent_guard'").get() as { sql: string }).sql;
+    const columns = (database.prepare("PRAGMA table_info(budget_ledger_entries)").all() as { name: string }[]).map(column => column.name);
+    database.exec("DROP TRIGGER budget_ledger_terminal_parent_guard");
+    database.prepare(`INSERT INTO budget_ledger_entries (${columns.join(", ")}) SELECT ${columns.map(name => name in changes ? `@${name}` : name).join(", ")}
+      FROM budget_ledger_entries WHERE id = @template`).run({ ...changes, template });
+    database.exec(guard);
+  } finally { database.close(); }
 }
 interface LedgerRow { id: string; row_type: string; campaign_id: string; reservation_id: string | null; session_id: string | null; attempt_id: string | null;
   provider_id: string | null; credential_metadata_id: string | null; amount_microusd: number; opening_exposure_microusd: number | null;
@@ -68,7 +88,7 @@ function reserved(ledger: CloudCheckLedgerHandle, checked = profile(), changes: 
 }
 
 describe("cloud check ledger", () => {
-  it("opens main's budget ledger on its own file under the data root, never soar.sqlite, with the profile's campaign open", () => {
+  it("opens main's budget ledger on its own file in the directory it is given, never soar.sqlite, with the profile's campaign open", () => {
     const root = join(dataRoot(), "general-tasks"), ledger = open(root);
     expect(CLOUD_CHECK_LEDGER_FILE).toBe("cloud-check-ledger.sqlite");
     expect(existsSync(join(root, CLOUD_CHECK_LEDGER_FILE))).toBe(true);
@@ -97,15 +117,17 @@ describe("cloud check ledger", () => {
     expect(open(dataRoot(), odd).reserve(oddRequest)).toMatchObject({ ok: true });
     // A cap exactly at the worst case, and an allocation exactly at it, admit the call.
     const exact = profile({ ALLOCATION_MICROUSD: String(worstCase(BODY)), CAMPAIGN_ID: "cloud-check-exact" });
-    expect(open(dataRoot(), exact).reserve(call(exact, { capMicrousd: worstCase(BODY) }))).toMatchObject({ ok: true });
+    expect(open(dataRoot(), exact).reserve(call(exact, { taskCapMicrousd: worstCase(BODY) }))).toMatchObject({ ok: true });
   });
 
   it("reserves each later call of one task, a re-ask or the check of a revision, in its own session", () => {
-    const root = dataRoot(), checked = profile(), ledger = open(root, checked), taskId = randomUUID();
+    const root = dataRoot(), checked = profile(), ledger = open(root, checked), taskId = randomUUID(), prior: string[] = [];
     for (let index = 0; index < 3; index++) {
-      const request = call(checked, { taskId });
+      // As the check does, each request names the task's earlier calls, which the ledger finds under the task's own sessions.
+      const request = call(checked, { taskId, priorOperationIds: [...prior] });
       expect(ledger.reserve(request), `call ${index + 1}`).toEqual({ ok: true, reservationId: `cloud-check-${request.operationId}` });
       ledger.settle(`cloud-check-${request.operationId}`, 1000, "usage");
+      prior.push(request.operationId);
     }
     expect(ledger.status()).toEqual({ open: true });
     expect(paid(root).filter(row => row.row_type === "reservation")).toHaveLength(3);
@@ -116,8 +138,15 @@ describe("cloud check ledger", () => {
     for (const maxMicrousd of [request.maxMicrousd - 1, request.maxMicrousd + 1, 0, cloudCheckReservation(BODY + 1, checked.model)]) {
       expect(ledger.reserve({ ...request, maxMicrousd }), String(maxMicrousd)).toEqual({ ok: false, reason: "amount_mismatch" });
     }
-    for (const capMicrousd of [request.maxMicrousd - 1, 0, -1, request.maxMicrousd - 0.5, Number.NaN]) {
-      expect(ledger.reserve({ ...request, capMicrousd }), String(capMicrousd)).toEqual({ ok: false, reason: "episode_cap" });
+    for (const taskCapMicrousd of [request.maxMicrousd - 1, 0, -1, request.maxMicrousd - 0.5, Number.NaN]) {
+      expect(ledger.reserve({ ...request, taskCapMicrousd }), String(taskCapMicrousd)).toEqual({ ok: false, reason: "task_cap" });
+    }
+    // The task's other cloud calls and the store's figure for the check's own take from the cap; a figure that is no count refuses.
+    expect(ledger.reserve({ ...request, otherMicrousd: 8_000_000 - request.maxMicrousd + 1 })).toEqual({ ok: false, reason: "task_cap" });
+    expect(ledger.reserve({ ...request, checkMicrousd: 8_000_000 - request.maxMicrousd + 1 })).toEqual({ ok: false, reason: "task_cap" });
+    for (const figure of [-1, 0.5, Number.NaN]) {
+      expect(ledger.reserve({ ...request, otherMicrousd: figure }), `other ${figure}`).toEqual({ ok: false, reason: "task_cap" });
+      expect(ledger.reserve({ ...request, checkMicrousd: figure }), `check ${figure}`).toEqual({ ok: false, reason: "task_cap" });
     }
     expect(paid(root)).toEqual([]);
     expect(ledger.status()).toEqual({ open: true });
@@ -199,6 +228,21 @@ describe("cloud check ledger", () => {
     expect(paid(root)).toEqual([]);
   });
 
+  it("holds a stop it could not write for the rest of this launch, with its first cause", () => {
+    const root = dataRoot(), ledger = open(root);
+    // Another connection makes every stop row's insert fail, as a full disk would; reads still work.
+    const other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+    other.exec("CREATE TRIGGER refuse_stop BEFORE INSERT ON cloud_check_campaign_stops BEGIN SELECT RAISE(ABORT, 'refused'); END"); other.close();
+    expect(() => ledger.stop("scan_hit")).not.toThrow();
+    expect(ledger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    expect(ledger.reserve(call())).toEqual({ ok: false, reason: "stopped_scan_hit" });
+    // A failed settlement's stop cannot be written either, and the first cause stands.
+    ledger.settle("cloud-check-unknown-reservation", 10, "usage");
+    expect(ledger.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    // Nothing was written, so another launch reads the campaign open: the stop holds only in the process that made it.
+    expect(open(root).status()).toEqual({ open: true });
+  });
+
   it("opens the new campaign a profile names in the same file, beside a stopped one, under the same credential", () => {
     const root = dataRoot();
     open(root).stop("scan_hit");
@@ -265,5 +309,159 @@ describe("cloud check ledger", () => {
     // The campaign's own ID is stored as text, so a value written in the file would be found.
     expect(bytes.includes(Buffer.from(CAMPAIGN))).toBe(true);
     for (const secret of [KEY, ACCOUNT, PATH_TOKEN, MARKER]) expect(bytes.includes(Buffer.from(secret)), secret).toBe(false);
+  });
+
+  it("caps each call at the task cap less the task's other calls and the larger of the store's and its own figure for the check's", () => {
+    const root = dataRoot(), checked = profile(), ledger = open(root, checked), taskId = randomUUID(), amount = worstCase(BODY);
+    // A first call the store never saw, as after a crash before its dispatch: unsettled, it counts at its full amount.
+    const first = call(checked, { taskId });
+    expect(ledger.reserve(first)).toMatchObject({ ok: true });
+    const next = (changes: Partial<CloudCheckReserveRequest>) => ledger.reserve(call(checked, { taskId, priorOperationIds: [first.operationId], ...changes }));
+    expect(next({ taskCapMicrousd: 2 * amount - 1 })).toEqual({ ok: false, reason: "task_cap" });
+    const admitted = call(checked, { taskId, priorOperationIds: [first.operationId], taskCapMicrousd: 2 * amount });
+    expect(ledger.reserve(admitted)).toMatchObject({ ok: true });
+    // Settled, each counts at what it cost; the store's larger figure for the check's calls counts instead, and the task's other calls add to it.
+    ledger.settle(`cloud-check-${first.operationId}`, 1000, "usage"); ledger.settle(`cloud-check-${admitted.operationId}`, 2000, "usage");
+    const prior = [first.operationId, admitted.operationId];
+    expect(next({ priorOperationIds: prior, taskCapMicrousd: amount + 2999 })).toEqual({ ok: false, reason: "task_cap" });
+    expect(next({ priorOperationIds: prior, taskCapMicrousd: amount + 3000, checkMicrousd: 3001 })).toEqual({ ok: false, reason: "task_cap" });
+    expect(next({ priorOperationIds: prior, taskCapMicrousd: amount + 3000 + 500, otherMicrousd: 501 })).toEqual({ ok: false, reason: "task_cap" });
+    expect(next({ priorOperationIds: prior, taskCapMicrousd: amount + 3000 + 500, otherMicrousd: 500, checkMicrousd: 3000 })).toMatchObject({ ok: true });
+    // Another task's calls are not this task's: a fresh task has the whole cap.
+    expect(ledger.reserve(call(checked, { taskCapMicrousd: amount }))).toMatchObject({ ok: true });
+    expect(ledger.status()).toEqual({ open: true });
+  });
+
+  it("refuses and stops the campaign, for good, when an earlier call of the task has no reservation under the task's own session", () => {
+    for (const lost of ["missing", "other_task"] as const) {
+      const root = dataRoot(), checked = profile(), ledger = open(root, checked), elsewhere = call(checked);
+      expect(ledger.reserve(elsewhere)).toMatchObject({ ok: true });
+      // A replaced or rewritten file has lost a call the task's events record; a call of another task is not this task's.
+      const prior = lost === "missing" ? randomUUID() : elsewhere.operationId;
+      expect(ledger.reserve(call(checked, { priorOperationIds: [prior] })), lost).toEqual({ ok: false, reason: "ledger_mismatch" });
+      expect(ledger.status(), lost).toEqual({ open: false, reason: "stopped_ledger_mismatch" });
+      ledger.close();
+      expect(open(root, checked).status(), lost).toEqual({ open: false, reason: "stopped_ledger_mismatch" });
+      expect(paid(root).filter(row => row.row_type === "reservation"), lost).toHaveLength(1);
+    }
+  });
+
+  it("refuses and stops the campaign when a guard that keeps the rows as written is gone", () => {
+    for (const guard of GUARD_NAMES) {
+      const root = dataRoot(), ledger = open(root), other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+      other.exec(guard.endsWith("_idx") ? `DROP INDEX ${guard}` : `DROP TRIGGER ${guard}`); other.close();
+      expect(ledger.reserve(call()), guard).toEqual({ ok: false, reason: "ledger_mismatch" });
+      expect(ledger.status(), guard).toEqual({ open: false, reason: "stopped_ledger_mismatch" });
+      expect(paid(root), guard).toEqual([]);
+    }
+  });
+
+  it("refuses and stops the campaign when main's position and the sum of the campaign's rows disagree", () => {
+    const root = dataRoot(), ledger = open(root), settled = reserved(ledger);
+    ledger.settle(settled.id, 1000, "usage");
+    const position = BudgetLedgerTransaction.prototype.getPosition;
+    vi.spyOn(BudgetLedgerTransaction.prototype, "getPosition").mockImplementation(function (this: BudgetLedgerTransaction, ...args: Parameters<typeof position>) {
+      const result = position.apply(this, args);
+      return args[1] === "cloud-check-integrity" ? { ...result, campaignExposureMicrousd: result.campaignExposureMicrousd + 1 } : result;
+    });
+    expect(ledger.reserve(call())).toEqual({ ok: false, reason: "ledger_mismatch" });
+    expect(ledger.status()).toEqual({ open: false, reason: "stopped_ledger_mismatch" });
+  });
+
+  it("keeps a stop as written: its row can be neither changed nor deleted", () => {
+    const root = dataRoot(), ledger = open(root);
+    ledger.stop("scan_hit"); ledger.close();
+    const other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+    expect(() => other.prepare("DELETE FROM cloud_check_campaign_stops").run()).toThrow(/append-only/u);
+    expect(() => other.prepare("UPDATE cloud_check_campaign_stops SET reason = 'scan_hit_cleared'").run()).toThrow(/append-only/u);
+    // REPLACE deletes first, which the delete guard refuses too.
+    expect(() => other.prepare("INSERT OR REPLACE INTO cloud_check_campaign_stops (campaign_id, reason, created_at) VALUES (?, 'x', 'y')").run(CAMPAIGN)).toThrow(/append-only/u);
+    other.close();
+    expect(open(root).status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+  });
+});
+
+describe("cloud check ledger report for the doctor", () => {
+  const listing = (root: string) => readdirSync(root).sort();
+  it("reports an absent file, and a file without this campaign, without creating either", () => {
+    const empty = dataRoot();
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: empty }))).toMatchObject({ status: "absent" });
+    expect(listing(empty)).toEqual([]);
+    const root = dataRoot();
+    open(root, profile({ LEDGER_DIR: root })).close();
+    const before = listing(root);
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: root, CAMPAIGN_ID: "cloud-check-unused" }))).toMatchObject({ status: "absent" });
+    expect(listing(root)).toEqual(before);
+  });
+
+  it("shows the campaign's identity, ceiling, spend, unsettled reservations at their full amount and the remainder, read-only", () => {
+    const root = dataRoot(), checked = profile({ LEDGER_DIR: root }), ledger = open(root, checked);
+    const settled = reserved(ledger, checked), unsettled = reserved(ledger, checked), released = reserved(ledger, checked);
+    ledger.settle(settled.id, 1234, "usage"); ledger.release(released.id, "not_sent");
+    // Read while the app holds the file open, and again after it closed it: the same figures, and the file is left as it was.
+    const report = inspectCloudCheckLedger(checked);
+    ledger.close();
+    const bytes = readFileSync(join(root, CLOUD_CHECK_LEDGER_FILE)), files = listing(root);
+    expect(inspectCloudCheckLedger(checked)).toEqual(report);
+    expect(readFileSync(join(root, CLOUD_CHECK_LEDGER_FILE)).equals(bytes)).toBe(true); expect(listing(root)).toEqual(files);
+    const campaign = rows(root).find(row => row.row_type === "campaign")!;
+    expect(report).toEqual({ status: "open", reason: expect.stringContaining("Unsettled reservations count at their full amount"),
+      campaign: { id: CAMPAIGN, providerId: campaign.provider_id, credentialMetadataId: campaign.credential_metadata_id, matchesProfile: true },
+      ceilingMicrousd: 30_000_000, settledMicrousd: 1234, unsettled: { count: 1, microusd: unsettled.amount }, remainingMicrousd: 30_000_000 - 1234 - unsettled.amount,
+      calls: { reserved: 3, settled: 1, released: 1, overrun: 0 }, overrun: false, integrity: "ok" });
+    // It names nothing private: no key, account, marker or endpoint path.
+    for (const secret of [KEY, ACCOUNT, PATH_TOKEN, MARKER]) expect(JSON.stringify(report), secret).not.toContain(secret);
+  });
+
+  it("shows a stop with its cause, an overrun, a spent allocation and a campaign recorded otherwise as closed", () => {
+    const stopped = dataRoot(), stoppedProfile = profile({ LEDGER_DIR: stopped }), stopping = open(stopped, stoppedProfile);
+    stopping.stop("scan_hit");
+    expect(inspectCloudCheckLedger(stoppedProfile)).toMatchObject({ status: "closed", reason: expect.stringContaining("(scan_hit)"),
+      stop: { cause: "scan_hit", at: NOW.toISOString() }, integrity: "ok" });
+    const over = dataRoot(), overProfile = profile({ LEDGER_DIR: over }), overLedger = open(over, overProfile), call1 = reserved(overLedger, overProfile);
+    overLedger.settle(call1.id, call1.amount + 1, "usage");
+    expect(inspectCloudCheckLedger(overProfile)).toMatchObject({ status: "closed", overrun: true, settledMicrousd: call1.amount + 1, calls: { overrun: 1 } });
+    const spent = dataRoot(), spentProfile = profile({ LEDGER_DIR: spent, ALLOCATION_MICROUSD: String(worstCase(BODY)) }), spentLedger = open(spent, spentProfile);
+    spentLedger.settle(reserved(spentLedger, spentProfile).id, 0, "no_usage");
+    expect(inspectCloudCheckLedger(spentProfile)).toMatchObject({ status: "closed", reason: expect.stringContaining("allocation is spent"), remainingMicrousd: 0 });
+    const other = dataRoot();
+    open(other, profile({ LEDGER_DIR: other })).close();
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: other, ALLOCATION_MICROUSD: "30000001" }))).toMatchObject({ status: "closed",
+      campaign: { matchesProfile: false } });
+  });
+
+  it("reports failed integrity when a guard is gone, and an unreadable file as unreadable", () => {
+    for (const guard of GUARD_NAMES) {
+      const root = dataRoot(), checked = profile({ LEDGER_DIR: root });
+      open(root, checked).close();
+      const other = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+      other.exec(guard.endsWith("_idx") ? `DROP INDEX ${guard}` : `DROP TRIGGER ${guard}`); other.close();
+      expect(inspectCloudCheckLedger(checked), guard).toMatchObject({ status: "closed", integrity: "failed" });
+    }
+    const broken = dataRoot();
+    writeFileSync(join(broken, CLOUD_CHECK_LEDGER_FILE), "not a database");
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: broken }))).toMatchObject({ status: "unreadable" });
+  });
+
+  it("reports failed integrity, with every guard in place, when a reservation is settled under another campaign", () => {
+    const root = dataRoot(), checked = profile({ LEDGER_DIR: root }), other = profile({ LEDGER_DIR: root, CAMPAIGN_ID: "cloud-check-other" });
+    const ledger = open(root, checked), mine = reserved(ledger, checked);
+    const otherLedger = open(root, other), template = reserved(otherLedger, other);
+    otherLedger.settle(template.id, 1000, "usage"); ledger.close(); otherLedger.close();
+    expect(inspectCloudCheckLedger(checked)).toMatchObject({ status: "open", integrity: "ok" });
+    // The other campaign's terminal row resolves this campaign's reservation: this campaign's rows no longer add up.
+    forgeTerminal(root, `${template.id}-terminal`, { id: "forged-terminal", campaign_id: "cloud-check-other", reservation_id: mine.id });
+    expect(inspectCloudCheckLedger(checked)).toMatchObject({ status: "closed", integrity: "failed", reason: expect.stringContaining("Reconcile the file") });
+  });
+
+  it("reports failed integrity when a terminal row names another campaign's reservation, even where the counts add up", () => {
+    const root = dataRoot(), checked = profile({ LEDGER_DIR: root }), other = profile({ LEDGER_DIR: root, CAMPAIGN_ID: "cloud-check-other" });
+    const ledger = open(root, checked), mine = reserved(ledger, checked);
+    const otherLedger = open(root, other), theirs = reserved(otherLedger, other), template = reserved(otherLedger, other);
+    otherLedger.settle(template.id, 1000, "usage"); ledger.close(); otherLedger.close();
+    // One row in this campaign settles the other's reservation, and one in the other settles this one's: the counts balance, the rows do not.
+    forgeTerminal(root, `${template.id}-terminal`, { id: "forged-mine", campaign_id: CAMPAIGN, reservation_id: theirs.id });
+    forgeTerminal(root, `${template.id}-terminal`, { id: "forged-theirs", campaign_id: "cloud-check-other", reservation_id: mine.id });
+    expect(inspectCloudCheckLedger(checked)).toMatchObject({ status: "closed", integrity: "failed", calls: { reserved: 1, settled: 1 }, unsettled: { count: 0 } });
   });
 });

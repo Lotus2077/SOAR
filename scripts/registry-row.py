@@ -92,11 +92,13 @@ RECEIPT_KEYS = frozenset(("version", "taskId", "taskJobSha256", "date", "profile
 # that route, which its row keeps. Every other receipt stays version 1.
 RECEIPT_REVIEW_KEYS = RECEIPT_KEYS | {"transport"}
 # The cloud check (docs/experiments/cloud-check-card-2026-12-05.md, section 3): a checked task's receipt is version 3, the same keys and `cloudCheck`,
-# its check's model, calls, outcome, any override and USD, which its row keeps. Its arm ends in -checked, so it never reads as a local-only row.
+# its check's model, calls, outcome, failing units, any override and USD, which its row keeps, so it never reads as a local-only row. Its arm ends
+# in -checked only for a submitted run whose check passed; a run the check held ends in -check-held and never reads as checked or passing.
 RECEIPT_CHECKED_KEYS = RECEIPT_KEYS | {"cloudCheck"}
-RECEIPT_CLOUD_CHECK_KEYS = frozenset(("model", "calls", "outcome", "override", "usd"))
+RECEIPT_CLOUD_CHECK_KEYS = frozenset(("model", "calls", "outcome", "failingUnits", "override", "usd"))
 RECEIPT_CLOUD_CHECK_OVERRIDE_KEYS = frozenset(("count", "failingUnits", "state"))
-CLOUD_CHECK_OUTCOMES = ("not_checked", "passed", "failed", "held_unsupported", "check_unavailable", "check_refused", "check_too_large", "check_unreadable")
+CLOUD_CHECK_HOLDS = ("held_unsupported", "check_unavailable", "check_refused", "check_too_large", "check_unreadable")
+CLOUD_CHECK_OUTCOMES = ("not_checked", "passed", "failed") + CLOUD_CHECK_HOLDS
 RECEIPT_VERDICT_KEYS = frozenset(("decision", "ownerMinutes", "interventions", "exportedThroughApp", "recordedAt"))
 RECEIPT_ENTAILMENT_KEYS = frozenset(("counts", "entailmentCalls", "truncated", "supportRate"))
 RECEIPT_COUNT_KEYS = frozenset(("supported", "partial", "unsupported", "contradicted", "not_judged"))
@@ -870,24 +872,31 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     for key in ("profile", "thinking", "runStatus", "terminalCause"):
         if not isinstance(receipt[key], str) or not IDENTIFIER.fullmatch(receipt[key]):
             fail_receipt(f"{key} is not an identifier")
-    if not isinstance(receipt["arm"], str) or not re.fullmatch(r"local-(standard|heavy)(-consulted)?(-checked)?|local-heavy-research(-checked)?|local-heavy-review1", receipt["arm"]):
-        fail_receipt("arm is not local-<profile>, local-<profile>-consulted, local-heavy-research or local-heavy-review1, or one of the first three with -checked")
-    # A checked task (the cloud check), and only it, is a version-3 receipt with a -checked arm.
-    if receipt["arm"].endswith("-checked") != (version == 3):
-        fail_receipt("a -checked receipt, and only one, is version 3")
+    if not isinstance(receipt["arm"], str) or not re.fullmatch(r"local-(standard|heavy)(-consulted)?(-checked|-check-held)?|local-heavy-research(-checked|-check-held)?|local-heavy-review1", receipt["arm"]):
+        fail_receipt("arm is not local-<profile>, local-<profile>-consulted, local-heavy-research or local-heavy-review1, or one of the first three with -checked or -check-held")
+    # A checked task (the cloud check), and only it, is a version-3 receipt with a -checked or -check-held arm.
+    if receipt["arm"].endswith(("-checked", "-check-held")) != (version == 3):
+        fail_receipt("a -checked or -check-held receipt, and only one, is version 3")
     # A desktop document review (backlog item 13b), and only it, is a version-2 receipt on the heavy profile under the owner's transport waiver.
     if (receipt["arm"] == "local-heavy-review1") != (version == 2):
         fail_receipt("a local-heavy-review1 receipt, and only one, is version 2")
     if version == 2 and (receipt["transport"] != "owner_waived" or receipt["profile"] != "heavy"):
         fail_receipt("a local-heavy-review1 receipt records the owner's transport waiver on the heavy profile")
     # A desktop local research task (backlog item 13a) runs the heavy profile only, and never consults, whether or not it was cloud-checked.
-    if receipt["arm"] in ("local-heavy-research", "local-heavy-research-checked") and receipt["profile"] != "heavy":
+    if receipt["arm"] in ("local-heavy-research", "local-heavy-research-checked", "local-heavy-research-check-held") and receipt["profile"] != "heavy":
         fail_receipt("a local-heavy-research receipt is not on the heavy profile")
     for key in RECEIPT_COUNTS:
         if not is_count(receipt[key]):
             fail_receipt(f"{key} is not a count")
     if version == 3:
         check_receipt_cloud_check(receipt["cloudCheck"])
+        check = receipt["cloudCheck"]
+        # Only a submitted run whose check passed reads as checked; a run the check held keeps its held outcome and is never read as passing.
+        if receipt["arm"].endswith("-checked") and (receipt["runStatus"] != "submitted" or check["outcome"] != "passed" or check["failingUnits"] != 0):
+            fail_receipt("a -checked receipt is a submitted run whose check passed, with no failing units")
+        if receipt["arm"].endswith("-check-held") and (receipt["runStatus"] != "incomplete" or receipt["terminalCause"] not in CLOUD_CHECK_HOLDS
+                                                       or check["outcome"] not in CLOUD_CHECK_HOLDS or check["failingUnits"] == 0):
+            fail_receipt("a -check-held receipt is an incomplete run the check held, with its held outcome and its failing units or null")
     for key in ("wallSeconds", "usd"):
         if not is_amount(receipt[key]):
             fail_receipt(f"{key} is not a non-negative number")
@@ -921,15 +930,18 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
 
 
 def check_receipt_cloud_check(check) -> None:
-    """The check's part of a version-3 receipt: a model name, counts, an outcome code, any override's counts and state, and USD; nothing else."""
+    """The check's part of a version-3 receipt: a model name, counts, an outcome code, the failing units (a count, or null when no verdict judged
+    the files), any override's counts and state, and USD; nothing else."""
     if not isinstance(check, dict) or set(check) != RECEIPT_CLOUD_CHECK_KEYS:
-        fail_receipt("cloudCheck carries other keys than model, calls, outcome, override and usd")
+        fail_receipt("cloudCheck carries other keys than model, calls, outcome, failingUnits, override and usd")
     if not isinstance(check["model"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", check["model"]) or "//" in check["model"]:
         fail_receipt("cloudCheck model is not a model name")
     if not is_count(check["calls"]) or check["calls"] > 3:
         fail_receipt("cloudCheck calls is not a count of at most 3")
     if check["outcome"] not in CLOUD_CHECK_OUTCOMES:
         fail_receipt("cloudCheck outcome is not a check state")
+    if check["failingUnits"] is not None and not is_count(check["failingUnits"]):
+        fail_receipt("cloudCheck failingUnits is not a count or null")
     if not is_amount(check["usd"]):
         fail_receipt("cloudCheck usd is not a non-negative number")
     override = check["override"]

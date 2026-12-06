@@ -146,7 +146,7 @@ describe("cloud check profile", () => {
       ["ALLOCATION_MICROUSD", ["0", "300000001", "1.5", "-1", "30e6"]],
       ["TIMEOUT_MS", ["0", "999", "300001", "60s"]],
       // The ledger's directory: absolute and existing, so every launch with the profile reaches the same ledger file.
-      ["LEDGER_DIR", ["relative/ledger", "~/ledger", join(OTHER_DIR, "missing"), A_FILE, `${OTHER_DIR}\n`]],
+      ["LEDGER_DIR", ["relative/ledger", ".", "src", "~/ledger", join(OTHER_DIR, "missing"), A_FILE, `${OTHER_DIR}\n`]],
     ];
     for (const [field, values] of cases) for (const value of values) expectInvalid(env({ [field]: value }), field, `${field}=${value.slice(0, 40)}`);
     // Both prices at zero: the input price is named first.

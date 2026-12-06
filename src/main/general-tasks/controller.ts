@@ -39,8 +39,9 @@ import { isAssistDispatch } from "../private-agent/dispatch-purposes";
 import { HEARTBEAT_INTERVAL_MS, heartbeatLateness, localStreamSettings } from "../liveness";
 import { caughtRunReason, isResumableRunReason, storedRunReason } from "./run-reasons";
 import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_HOLDS, CLOUD_CHECK_TASK_CAP_MICROUSD, GeneralCloudCheck, cloudCheckSnapshotSha256, readCloudCheckView,
-  type CloudCheckHold, type CloudCheckLedger } from "../private-agent/cloud-check";
+  type CloudCheckHold, type CloudCheckLedger, type CloudCheckScanRule } from "../private-agent/cloud-check";
 import { CLOUD_CHECK_MODEL_NAME, type CloudCheckProfile } from "./cloud-check-config";
+import { z } from "zod";
 import { storageIntegrityFailed } from "./storage-integrity";
 import { HostFlagsEventSchema } from "../private-agent/host-flags";
 import { DESKTOP_RESEARCH_ROUTE, DESKTOP_RESEARCH_WRITE_BOUND, desktopResearchAvailability, desktopResearchSession, isDesktopResearchRecord, readDesktopResearchCard,
@@ -114,6 +115,13 @@ const fixedReasons: Record<string, string> = {
   check_too_large: "The check's request would exceed its 96 KiB limit, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
   check_unreadable: "An input or deliverable file is in a format the check cannot read as text, so nothing was sent and the run was held. Export offers the files only as they are, which the receipt records. This task cannot resume.",
 };
+/** A checked task's own fields, refused whole on any other shape: null, an extra key, an unknown state or a negative time. */
+const TaskCloudCheckSchema = z.object({ identity: z.string().regex(/^[a-f0-9]{64}$/u), model: z.string().regex(CLOUD_CHECK_MODEL_NAME) }).strict();
+const TaskCloudCheckOverridesSchema = z.array(z.object({ recordedAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  deliverableSha256: z.string().regex(/^[a-f0-9]{64}$/u), failingUnits: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+  state: z.enum(["not_checked", "passed", "failed", ...CLOUD_CHECK_HOLDS]) }).strict()).max(16);
+/** Why new tasks are refused while the check's profile is set but unusable. */
+const CLOUD_CHECK_PROFILE_REFUSES = "The cloud check's profile is incomplete or invalid, so new tasks other than a document review are refused until it is fixed or unset in the launch shell.";
 /** Fixed host text for the check's section when it lists no failing unit: why the deliverable was not checked, or why it is not offered as checked. */
 const cloudCheckNotes: Record<string, string> = {
   not_checked: "No deliverable has reached the check: the run has not yet passed the host's checks.",
@@ -126,6 +134,10 @@ const cloudCheckNotes: Record<string, string> = {
   packet_invalid: "The check's request could not be built from the extracted text, so nothing was sent.",
   request_body: "The check's request would exceed its 96 KiB limit, so nothing was sent.",
   scan_hit: "The check's scan found a credential, a private marker, a local path, an endpoint address or an e-mail address in the request, so nothing was sent.",
+  broker_packet_scan_incomplete_or_blocked: "The broker's own scan refused the check's request, so nothing was sent.",
+  extraction_mismatch: "The extraction did not answer for exactly the files the check asked for, so nothing was sent.",
+  ledger_refused: "The check's ledger refused the call, so nothing was sent.",
+  broker_refused: "The broker refused the check's request before sending it, so nothing was sent.",
   cloud_checks_stopped: "Cloud checks are stopped until the owner reconciles the ledger or names a new campaign, so nothing was sent.",
   deadline_before_check: "Too little time was left for a check call, so nothing was sent.",
   task_cap: "A check call would have crossed the task's USD 8 cap, so nothing was sent.",
@@ -135,6 +147,18 @@ const cloudCheckNotes: Record<string, string> = {
   reply_invalid: "The checker's reply was not valid, even after one re-ask.",
   check_error: "The check stopped on an unexpected error, so the deliverable has no verdict.",
 };
+/** The scan's rules by name only, never the text that hit: "a private marker and an e-mail address". */
+const CLOUD_CHECK_RULE_LABELS: Record<CloudCheckScanRule, string> = { credential: "a credential", private_marker: "a private marker", local_path: "a local path",
+  endpoint_address: "an endpoint address", email: "an e-mail address" };
+/** Fixed host text for a held or unchecked deliverable's cause: a scan hit names its rules; a ledger's or broker's own refusal reads as such. */
+function cloudCheckCauseNote(cause: string, rules: readonly CloudCheckScanRule[] | undefined): string | undefined {
+  if (cause === "scan_hit" && rules?.length) {
+    const named = rules.map(rule => CLOUD_CHECK_RULE_LABELS[rule]);
+    return `The check's scan found ${named.length === 1 ? named[0] : `${named.slice(0, -1).join(", ")} and ${named.at(-1)}`} in the request, so nothing was sent.`;
+  }
+  if (Object.hasOwn(cloudCheckNotes, cause)) return cloudCheckNotes[cause];
+  return cause.startsWith("ledger_") ? cloudCheckNotes.ledger_refused : cause.startsWith("broker_") ? cloudCheckNotes.broker_refused : undefined;
+}
 const summaries: Record<string, string> = {
   session_started: "Task session started.", started: "Isolated execution started.", model_started: "Requesting the next local-model action.",
   model_finished: "Local-model response received.", tool_started: "Executing an admitted action.", tool_finished: "Action result recorded.",
@@ -156,6 +180,10 @@ const summaries: Record<string, string> = {
 };
 /** Bounded, exact-text projections of model-authored text for the owner surface; never instructions, never trusted. */
 const AGENT_TEXT_MAX_CHARS = 4000, ACTION_DETAIL_MAX_CHARS = 160;
+/** A consultation's fee cap: its profile's, and on a checked task no more than USD 8, the cap for every cloud call of the task (card section 4). */
+function consultationFeeCap(record: { cloudCheck?: unknown }, consultant: ConsultantProfile): number {
+  return record.cloudCheck ? Math.min(consultant.maxFeeMicrousd, CLOUD_CHECK_TASK_CAP_MICROUSD) : consultant.maxFeeMicrousd;
+}
 function boundedText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || !value.trim()) return;
   try { const text = exactText(value).trim(); return text.length > max ? `${text.slice(0, max - 1)}…` : text; } catch { return; }
@@ -441,11 +469,9 @@ export class GeneralTaskController {
     if (record.publicSources !== undefined) GeneralTaskPublicSourcesSchema.parse(record.publicSources);
     if (record.verdict !== undefined && !GeneralTaskVerdictSchema.safeParse(record.verdict).success) throw new Error("general_task_record_invalid");
     // The cloud check: never on a version 1 task or a document review, and its overrides only on a checked task.
-    if (record.cloudCheck !== undefined && (record.version === 1 || record.version === 5 || !/^[a-f0-9]{64}$/u.test(String(record.cloudCheck.identity)) ||
-        typeof record.cloudCheck.model !== "string" || !CLOUD_CHECK_MODEL_NAME.test(record.cloudCheck.model)) ||
-        record.cloudCheckOverrides !== undefined && (record.cloudCheck === undefined || !Array.isArray(record.cloudCheckOverrides) || record.cloudCheckOverrides.length > 16 ||
-          record.cloudCheckOverrides.some(item => !Number.isSafeInteger(item?.recordedAt) || !/^[a-f0-9]{64}$/u.test(String(item?.deliverableSha256)) ||
-            !Number.isSafeInteger(item?.failingUnits) || item.failingUnits < 0 || typeof item.state !== "string"))) throw new Error("general_task_record_invalid");
+    if (record.cloudCheck !== undefined && (record.version === 1 || record.version === 5 || !TaskCloudCheckSchema.safeParse(record.cloudCheck).success) ||
+        record.cloudCheckOverrides !== undefined && (record.cloudCheck === undefined || !TaskCloudCheckOverridesSchema.safeParse(record.cloudCheckOverrides).success))
+      throw new Error("general_task_record_invalid");
     return record;
   }
   /** `touch: false` keeps `updatedAt`: the version 3 elapsed-time projection reads it as the finish time, which the owner's later verdict must not move. */
@@ -560,12 +586,19 @@ export class GeneralTaskController {
     try { review = desktopReviewAvailability(this.options.config()); } catch { review = undefined; }
     // Backlog item 13b: while a review is offered, not every task takes public or synthetic inputs, and the readiness line says which do.
     const publicOrSyntheticOnly = review?.available !== true;
+    // The cloud check: absent while its profile is unset; a profile that is set but unusable refuses every new task but a review.
+    let cloudCheck: GeneralTaskAvailability["cloudCheck"];
+    try {
+      const checkProfile = this.options.cloudCheckProfile?.();
+      cloudCheck = checkProfile === undefined ? undefined : checkProfile === "invalid" || !this.options.cloudCheckLedger ? { available: false, reason: CLOUD_CHECK_PROFILE_REFUSES } :
+        { available: true, model: checkProfile.model.model, reason: "New tasks other than a document review are checked by a cloud model before they complete." };
+    } catch { cloudCheck = { available: false, reason: CLOUD_CHECK_PROFILE_REFUSES }; }
     try {
       const profile = this.profile(); await this.readiness(profile.imageId);
       const scripted = Boolean(this.options.testing?.runnerFactory);
       return { available: !this.closing, reason: this.closing ? "The app is closing." : scripted ? "Scripted host fixture; mechanics only." : publicOrSyntheticOnly ? "Local execution is ready for declared public or synthetic inputs." :
-        "Local execution is ready. A plain task takes declared public or synthetic inputs; a document review (beta) takes your own document, by your waiver.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: scripted ? "scripted" : "local", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}) };
-    } catch { return { available: false, reason: "Configure the owned local model and a pinned, already installed Linux Docker image. No image is downloaded automatically.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: "unavailable", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}) }; }
+        "Local execution is ready. A plain task takes declared public or synthetic inputs; a document review (beta) takes your own document, by your waiver.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: scripted ? "scripted" : "local", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}), ...(cloudCheck ? { cloudCheck } : {}) };
+    } catch { return { available: false, reason: "Configure the owned local model and a pinned, already installed Linux Docker image. No image is downloaded automatically.", limits: this.budget(), profiles: ["standard", "heavy"], labs: this.options.config().labsEnabled === true, profile: this.profileName(), publicOrSyntheticOnly, executionMode: "unavailable", consultation, ...(research ? { research } : {}), ...(review ? { review } : {}), ...(cloudCheck ? { cloudCheck } : {}) }; }
   }
 
   /** Paths come only from the native picker. Read once, then discard host paths. */
@@ -907,15 +940,16 @@ export class GeneralTaskController {
     // The failing units listed are those of the latest verdict on these very files; a verdict on other files lists none.
     const judged = view.deliverableSha256 === current, failing = judged && !passed ? view.failing : [];
     const note = passed || failing.length ? undefined : view.state === "not_checked" ? cloudCheckNotes.not_checked : !judged ? cloudCheckNotes.changed :
-      view.cause !== undefined && Object.hasOwn(cloudCheckNotes, view.cause) ? cloudCheckNotes[view.cause] : undefined;
+      view.cause !== undefined ? cloudCheckCauseNote(view.cause, view.rules) : undefined;
     const held = record.status === "incomplete" && (CLOUD_CHECK_HOLDS as readonly string[]).includes(record.reason);
-    return { state: passed ? "passed" : view.state, calls: view.calls, settledMicrousd: view.settledMicrousd, reservedMicrousd: view.reservedMicrousd,
+    return { model: record.cloudCheck!.model, state: passed ? "passed" : view.state, calls: view.calls, settledMicrousd: view.settledMicrousd, reservedMicrousd: view.reservedMicrousd,
       ...(note ? { note } : {}),
       failing: failing.map(unit => ({ unit: unit.unit, file: unit.file, text: unit.text, kind: unit.kind, status: unit.status,
         ...(unit.row !== undefined ? { row: unit.row } : {}), ...(unit.column !== undefined ? { column: unit.column } : {}),
         ...(unit.slide !== undefined ? { slide: unit.slide } : {}), ...(unit.page !== undefined ? { page: unit.page } : {}),
         ...(unit.reason !== undefined ? { reason: unit.reason } : {}), ...(unit.rewrite !== undefined ? { rewrite: unit.rewrite } : {}) })),
-      failingCount: failing.length ? view.failingCount : 0, exportMode: busy ? "wait" : passed ? "checked" : override ? "override" : "ask",
+      // The count is the verdict's own, even when no unit fit the 32 KiB that is shown.
+      failingCount: judged && !passed ? view.failingCount : 0, exportMode: busy ? "wait" : passed ? "checked" : override ? "override" : "ask",
       ...(override ? { override: { recordedAt: new Date(override.recordedAt).toISOString(), failingUnits: override.failingUnits } } : {}),
       verdictOpen: !busy && held };
   }
@@ -943,8 +977,23 @@ export class GeneralTaskController {
     if (record.startedAt === null) throw new Error("general_task_not_started");
     return new GeneralConsultation({ store: this.runtime, broker, checkpoints: this.checkpoints(record.id), jobId: record.id, contextId,
       config: profile.model, destination: { id, endpoint, accountId, credentialVersion }, profileSha256: profile.identity,
-      maxFeeMicrousd: profile.maxFeeMicrousd, deadlineAt: record.startedAt + this.budget(record).elapsedMs,
-      validateCurrent: () => this.validateCurrent(record) });
+      maxFeeMicrousd: consultationFeeCap(record, profile), deadlineAt: record.startedAt + this.budget(record).elapsedMs,
+      // Every step toward a send reads the check's stop too: a proposal (the writer is told consultation is unavailable), an approval, the
+      // resume that sends, and the commit itself. A decline or revoke never reads it.
+      validateCurrent: () => { this.validateCurrent(record); this.refuseStoppedCloudCalls(); } });
+  }
+  /**
+   * A scan hit on anything but an e-mail address stops every cloud call, the check's and a consultation's (card section 2, as the coordinator
+   * decided on 2026-12-06), so a consultation is neither proposed, approved nor sent while the stop holds. Only the check's profile naming a
+   * new campaign clears it. A ledger the guard cannot read refuses too: it cannot tell that no stop holds.
+   */
+  private refuseStoppedCloudCalls(): void {
+    let profile: CloudCheckProfile | "invalid" | undefined;
+    try { profile = this.options.cloudCheckProfile?.(); } catch { profile = undefined; }
+    if (!profile || profile === "invalid" || !this.options.cloudCheckLedger) return;
+    let status: ReturnType<CloudCheckLedger["status"]>;
+    try { status = this.options.cloudCheckLedger(profile).status(); } catch { status = { open: false, reason: "ledger_unavailable" }; }
+    if (!status.open && (status.reason === "stopped_scan_hit" || status.reason === "ledger_unavailable")) throw new Error("general_task_cloud_calls_stopped");
   }
   previewConsultation(raw: GeneralTaskConsultationRef): GeneralTaskConsultationPreview {
     const input = GeneralTaskConsultationRefSchema.parse(raw), record = this.record(input.id);
@@ -1008,6 +1057,8 @@ export class GeneralTaskController {
       const consultant = record.version === 3 ? this.consultant(record) : undefined;
       const broker = this.broker(record, profile);
       const checkProfile = record.cloudCheck ? this.cloudCheckProfileFor(record) : undefined;
+      // With the check, the task's fee cap is USD 8 for every cloud call, a consultation's included, or the consultant's own cap if lower.
+      const taskCapMicrousd = consultant ? consultationFeeCap(record, consultant) : CLOUD_CHECK_TASK_CAP_MICROUSD;
       // Backlog item 13a: a research task's session runs the reading stage first, on the card the task was created on, with the
       // three roles on the task's own local model; the identity check above has just read the same card.
       const model = (contextId: string) => new PrivateAgentModel(broker, profile.model, id, contextId);
@@ -1020,14 +1071,14 @@ export class GeneralTaskController {
           record.review ? {} : { syntheticInputApproval: { privatePhaseSha256: record.phaseIdentity, authoritySha256: record.attestationIdentity } }),
         trustedHostModelFactory: contextId => new PrivateAgentModel(broker, profile.model, id, contextId),
         ...(consultant ? { consultation: { identity: digest(canonical({ version: 1, profile: consultant.identity, deadlineAt: record.startedAt! + this.budget(record).elapsedMs })),
-          destinationId: consultant.destination.id, maxFeeMicrousd: consultant.maxFeeMicrousd,
+          destinationId: consultant.destination.id, maxFeeMicrousd: consultationFeeCap(record, consultant),
           factory: (contextId: string) => { const manager = this.consultationManager(record, contextId, broker); active.consultation = manager; return manager; } } } : {}),
         // The writer's cloud check: the user's own brief, the task's inputs (and its retained public sources, which the runner adds), the
         // deliverable less the host-verified claims ledger, and a scan that also refuses the local model's endpoint host.
-        ...(checkProfile ? { cloudCheck: { identity: checkProfile.identity, destinationId: CLOUD_CHECK_DESTINATION_ID, taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD,
+        ...(checkProfile ? { cloudCheck: { identity: checkProfile.identity, destinationId: CLOUD_CHECK_DESTINATION_ID, taskCapMicrousd,
           factory: () => new GeneralCloudCheck({ identity: checkProfile.identity, brief: record.goal, inputPaths: record.inputs.map(file => file.path),
             excludedPaths: phase.checks.some(check => check.id === CLAIMS_LEDGER_CHECK_ID) ? [CLAIMS_LEDGER_PATH] : [], config: checkProfile.model,
-            timeoutMs: checkProfile.destination.timeoutMs, taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD,
+            timeoutMs: checkProfile.destination.timeoutMs, taskCapMicrousd,
             scan: { markers: checkProfile.privateMarkers, endpointHosts: [new URL(profile.endpoint).hostname.replace(/^\[|\]$/gu, "")] },
             ledger: this.options.cloudCheckLedger!(checkProfile), broker, store: this.runtime }) } } : {}),
         ...(this.options.testing?.runnerFactory ? { trustedHostRunnerFactory: this.options.testing.runnerFactory } : {}) });
@@ -1228,8 +1279,14 @@ export class GeneralTaskController {
     const entailment = record.entailment ? { counts: { ...record.entailment.counts }, entailmentCalls: record.entailment.entailmentCalls, truncated: record.entailment.truncated,
       supportRate: judged ? Math.round(record.entailment.counts.supported / judged * 1000) / 1000 : null } : null;
     const consulted = readConsultation(this.runtime, id)?.status === "settled";
-    // A checked task's receipt is version 3 and its arm says so: its check's calls, outcome, any override and USD (card section 3).
+    // A checked task's receipt is version 3 and its arm says so: its check's calls, outcome, failing units, any override and USD (card section
+    // 3). The arm ends in -checked only for a submitted run whose check passed; a run the check held ends in -check-held, so it never reads as
+    // checked or passing (the coordinator's decision of 2026-12-06). Its failing units are the run's latest verdict's own count, which edits
+    // after the run do not change, or null when that verdict judged nothing (an infrastructure hold, or no call left).
     const check = record.cloudCheck ? snapshot.cloudCheck : undefined, overrides = record.cloudCheckOverrides ?? [], lastOverride = overrides.at(-1);
+    const checkPassed = record.status === "submitted" && check?.state === "passed";
+    const contextId = this.contextId(id);
+    const verdictFailing = check ? readCloudCheckView(contextId ? events.filter(event => event.contextId === contextId) : [], dispatches).failingCount : 0;
     const baseArm = record.version === 4 ? "local-heavy-research" : record.version === 5 ? DESKTOP_REVIEW_ARM : `local-${name}${consulted ? "-consulted" : ""}`;
     const receipt: VerdictReceipt = { version: record.review ? 2 : record.cloudCheck ? 3 : 1, taskId: id, taskJobSha256: record.attestationIdentity,
       date: new Date(record.startedAt ?? record.createdAt).toISOString().slice(0, 10), profile: name, thinking: coordinator.thinking, maxOutputTokens: coordinator.maxOutputTokens,
@@ -1241,11 +1298,12 @@ export class GeneralTaskController {
       unknownDispatches: dispatches.filter(row => row.status === "unknown" || row.status === "committed").length,
       retriedDispatches: dispatches.filter(row => row.status === "superseded").length, failedDispatches: dispatches.filter(row => row.status === "failed").length,
       // A research task (version 4) and a document review (version 5) are always heavy and never consulted; each one's rows are kept apart by its own arm.
-      entailment, arm: record.cloudCheck ? `${baseArm}-checked` : baseArm,
+      entailment, arm: record.cloudCheck ? `${baseArm}${checkPassed ? "-checked" : "-check-held"}` : baseArm,
       verdict: { decision: record.verdict.decision, ownerMinutes: record.verdict.ownerMinutes, interventions: record.verdict.interventions,
         exportedThroughApp: record.verdict.exportedThroughApp, recordedAt: new Date(record.verdict.recordedAt).toISOString() },
       cloudModel: null, cloudApi: null, ...(record.review ? { transport: record.review.transport } : {}),
       ...(record.cloudCheck && check ? { cloudCheck: { model: record.cloudCheck.model, calls: check.calls, outcome: check.state,
+        failingUnits: checkPassed ? 0 : verdictFailing > 0 ? verdictFailing : null,
         override: lastOverride ? { count: overrides.length, failingUnits: lastOverride.failingUnits, state: lastOverride.state } : null,
         usd: check.settledMicrousd / 1_000_000 } } : {}) };
     const bytes = Buffer.from(`${canonical(receipt)}\n`);

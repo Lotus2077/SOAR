@@ -135,6 +135,12 @@ export type CloudCheckOversize = z.infer<typeof CloudCheckOversizeSchema>;
 export const CloudCheckExtractionSchema = z.union([CloudCheckExtractedSchema, CloudCheckOversizeSchema]);
 export type CloudCheckExtraction = CloudCheckExtracted | CloudCheckOversize;
 export function isCloudCheckOversize(extraction: CloudCheckExtraction): extraction is CloudCheckOversize { return "oversize" in extraction; }
+/** Whether an extraction answers for exactly the files asked for, each once and in the role it was asked in. */
+export function cloudCheckExtractionCovers(requested: readonly { path: string; role: CloudCheckRole }[], extraction: CloudCheckExtracted): boolean {
+  const roles = new Map(requested.map(file => [file.path, file.role])), entries = [...extraction.documents, ...extraction.unreadable];
+  return entries.length === requested.length && new Set(entries.map(entry => entry.path)).size === entries.length
+    && entries.every(entry => roles.get(entry.path) === entry.role);
+}
 
 /** The script's stdout, refused whole unless it is one answer of the declared shape within the sandbox's stdout cap. */
 export function parseCloudCheckExtraction(stdout: string): CloudCheckExtraction {

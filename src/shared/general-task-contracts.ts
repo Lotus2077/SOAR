@@ -137,6 +137,11 @@ export interface GeneralTaskAvailability {
   research?: { available: boolean; reason: string; code?: string; card?: { date: string; sha256: string } };
   /** Backlog item 13b: present only while the document review beta's flag is on. */
   review?: { available: boolean; reason: string };
+  /**
+   * The cloud check (docs/experiments/cloud-check-card-2026-12-05.md): absent while its profile is unset. Otherwise whether new tasks other
+   * than a document review are checked, by which cloud model, or why the profile refuses them.
+   */
+  cloudCheck?: { available: boolean; reason: string; model?: string };
 }
 export type GeneralTaskEntailmentVerdict = "supported" | "partial" | "unsupported" | "contradicted" | "not_judged";
 export interface GeneralTaskEntailment {
@@ -202,6 +207,8 @@ export interface GeneralTaskSnapshot {
  * they are, which the receipt records as an override; `override`, the files as they are, after that choice; `wait` while the task runs.
  */
 export interface GeneralTaskCloudCheck {
+  /** The cloud model that checks this task, as the task recorded it at creation. */
+  model: string;
   state: "not_checked" | "passed" | "failed" | "held_unsupported" | "check_unavailable" | "check_refused" | "check_too_large" | "check_unreadable";
   calls: number;
   settledMicrousd: number;

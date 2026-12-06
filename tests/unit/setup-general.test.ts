@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { QUALIFIED_IMAGE } from "../../src/main/private-agent/capabilities";
 import { COORDINATOR_PROFILES } from "../../src/main/private-agent/profiles";
+import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import { openCloudCheckLedger } from "../../src/main/general-tasks/cloud-check-ledger";
 import { parseEnvFile, printableIdentity, profileContextTokens, resolveSettings, runGeneralSetup, setupUserDataEnvFile, userDataEnvFile, type GeneralSetupProbes } from "../../scripts/setup-general";
 import { ADOPTING_ENTRY, adopt, proposedServingCard, writeCard } from "../helpers/serving-card-fixture";
 
@@ -185,12 +187,16 @@ describe("pnpm setup:general doctor", () => {
       expect(refused.model.window, extra).toMatchObject({ ok: false, reason: expect.stringContaining(reason) }); expect(refused.ready, extra).toBe(false);
     }
   });
-  it("carries the cloud check's profile as the app reads it at launch: off is ready, partly set or invalid is not, and nothing is sent to it", async () => {
-    const checkKey = "fixture-doctor-check-key", account = "acct-fixture-doctor-check", gateway = "doctor-fixture-gateway", marker = "Quillon Ashgrove";
-    const profile: Record<string, string> = { SOAR_CLOUD_CHECK_ENDPOINT: `https://check.example.test/${gateway}/v1/chat/completions`, SOAR_CLOUD_CHECK_MODEL: "fixture-check-model",
+  const checkKey = "fixture-doctor-check-key", account = "acct-fixture-doctor-check", gateway = "doctor-fixture-gateway", marker = "Quillon Ashgrove";
+  function checkProfile(): { profile: Record<string, string>; ledgerDir: string } {
+    const ledgerDir = mkdtempSync(join(tmpdir(), "soar-setup-ledger-")); cleanup.push(() => rmSync(ledgerDir, { recursive: true, force: true }));
+    return { ledgerDir, profile: { SOAR_CLOUD_CHECK_ENDPOINT: `https://check.example.test/${gateway}/v1/chat/completions`, SOAR_CLOUD_CHECK_MODEL: "fixture-check-model",
       SOAR_CLOUD_CHECK_ACCOUNT_ID: account, SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: checkKey, SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "2000000",
       SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "10000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "120000", SOAR_CLOUD_CHECK_PRIVATE_MARKERS: marker,
-      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor", SOAR_CLOUD_CHECK_LEDGER_DIR: tmpdir() };
+      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor", SOAR_CLOUD_CHECK_LEDGER_DIR: ledgerDir } };
+  }
+  it("carries the cloud check's profile as the app reads it at launch: off is ready, partly set or invalid is not, and nothing is sent to it", async () => {
+    const { profile, ledgerDir } = checkProfile();
     // A profile written in a settings file is not the launch shell's: the doctor, like the app, reads the shell's environment alone.
     const lines = Object.entries(profile).map(([key, value]) => `${key}=${value}\n`).join("");
     const f = setup({ userData: lines, cwd: endpointSettings("served-model", lines) }), urls: string[] = [];
@@ -211,12 +217,39 @@ describe("pnpm setup:general doctor", () => {
     expect(set.cloudCheck).toMatchObject({ status: "ready", missingFields: [], invalidFields: [], identity: expect.stringMatching(/^[a-f0-9]{64}$/u),
       summary: { model: "fixture-check-model", origin: "https://check.example.test", campaignId: "cloud-check-doctor", allocationMicrousd: 30_000_000, privateMarkers: 1, loopbackFixture: false } });
     expect(set.ready).toBe(true);
+    // Only a ready profile names a ledger to read.
+    for (const report of [absent, incomplete, wrong]) expect(report).not.toHaveProperty("cloudCheckLedger");
+    expect(set.cloudCheckLedger).toMatchObject({ status: "absent" });
     // The doctor sends nothing to the check's endpoint, and no report prints its key, account, marker or path.
     expect(urls.length).toBeGreaterThan(0); expect(urls.filter(url => url.includes("check.example.test"))).toEqual([]);
     for (const report of [absent, incomplete, wrong, set]) {
       const text = JSON.stringify(report);
-      for (const secret of [checkKey, account, gateway, marker]) expect(text, secret).not.toContain(secret);
+      for (const secret of [checkKey, account, gateway, marker, ledgerDir]) expect(text, secret).not.toContain(secret);
     }
+  });
+  it("reads the check's own ledger without writing: an open campaign is ready, a stopped one is not and names its cause", async () => {
+    const { profile, ledgerDir } = checkProfile();
+    const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
+    const doctor = () => runGeneralSetup({ env: profile, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
+    const resolved = resolveCloudCheckProfile(profile)!;
+    // The app opens the ledger with this campaign; the doctor then reads its identity, ceiling, spend and remainder, and writes nothing.
+    openCloudCheckLedger(ledgerDir, resolved).close();
+    const files = readdirSync(ledgerDir).sort(), open = await doctor();
+    expect(open.cloudCheckLedger).toMatchObject({ status: "open", campaign: { id: "cloud-check-doctor", matchesProfile: true }, ceilingMicrousd: 30_000_000, settledMicrousd: 0,
+      unsettled: { count: 0, microusd: 0 }, remainingMicrousd: 30_000_000, overrun: false, integrity: "ok" });
+    expect(open.cloudCheckLedger).not.toHaveProperty("stop"); expect(open.ready).toBe(true);
+    expect(readdirSync(ledgerDir).sort()).toEqual(files);
+    // A stop holds every later check, so the report is not ready and names the stop's cause.
+    const ledger = openCloudCheckLedger(ledgerDir, resolved); ledger.stop("scan_hit"); ledger.close();
+    const stopped = await doctor();
+    expect(stopped.cloudCheckLedger).toMatchObject({ status: "closed", reason: expect.stringContaining("(scan_hit)"), stop: { cause: "scan_hit", at: expect.stringMatching(/^\d{4}-/u) } });
+    expect(stopped.ready).toBe(false);
+    // A file the doctor cannot read is not ready either.
+    const unreadable = join(ledgerDir, readdirSync(ledgerDir).find(name => name.endsWith(".sqlite"))!);
+    rmSync(ledgerDir, { recursive: true, force: true }); mkdirSync(ledgerDir); writeFileSync(unreadable, "not a database");
+    expect(await doctor()).toMatchObject({ ready: false, cloudCheckLedger: { status: "unreadable" } });
+    for (const report of [open, stopped]) expect(JSON.stringify(report)).not.toContain(ledgerDir);
   });
   it("withholds a configured alias that would print as a path, and still lists it", async () => {
     const f = setup({ cwd: endpointSettings("/models/served") });

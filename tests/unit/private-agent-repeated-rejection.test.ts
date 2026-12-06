@@ -179,7 +179,7 @@ describe("the repeated-rejection notice and policy", () => {
   it("sends one notice at the second rejection, naming the tool, the earlier calls and the repeated codes and fields", () => {
     const record = { version: 1, count: 2, tool: "str_replace", codes: ["occurrences_not_one"], fields: ["output/report.md"], rejectionSha256: sha("1"), draftSha256: sha("2"), toolCallIds: ["call_a", "call_b"] };
     const notice = repeatedRejectionNotice({ type: "tool_finished", repeatedRejection: record })!;
-    expect(notice).toBe('{"hostNotice":"repeated_rejection","instruction":"The host has now returned this same rejection twice, and nothing in the workspace changed in between, so sending the action again, however reworded, cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run.","repeated":{"codes":["occurrences_not_one"],"fields":["output/report.md"]},"sameAs":["call_a"],"tool":"str_replace"}');
+    expect(notice).toBe('{"hostNotice":"repeated_rejection","instruction":"The host has now returned this same rejection twice, and nothing in the workspace changed in between, so sending the same action again cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run.","repeated":{"codes":["occurrences_not_one"],"fields":["output/report.md"]},"sameAs":["call_a"],"tool":"str_replace"}');
     expect(digest(notice.slice(notice.indexOf('"instruction":"') + 15, notice.indexOf('","repeated"')))).toBe(REPEATED_REJECTION_POLICY.warningSha256);
     expect(repeatedRejectionNotice({ type: "tool_finished", repeatedRejection: { ...record, count: 3 } })).toBeUndefined();
     expect(repeatedRejectionNotice({ type: "tool_finished" })).toBeUndefined();
@@ -187,6 +187,6 @@ describe("the repeated-rejection notice and policy", () => {
 
   it("pins the policy the writer's prompt protocol binds", () => {
     expect(REPEATED_REJECTION_STOP).toBe("repeated_identical_rejection");
-    expect(digest(canonical(REPEATED_REJECTION_POLICY))).toBe("fe74351e203599cdc1f179a10cead2b5828d199e493ac2e1c581134d2bceea8b");
+    expect(digest(canonical(REPEATED_REJECTION_POLICY))).toBe("a8ab3434d53860378ccc110af1dd1ed9f454e6b234ac541c3e798d6a8d3858d4");
   });
 });

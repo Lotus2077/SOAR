@@ -39,7 +39,7 @@ const REFUSAL_CODES: readonly string[] = ["consultation_unavailable", "destinati
   "observation_range_invalid", "path_invalid", "public_fetch_limit_reached", "sandbox_invalid_input", "tool_unknown"];
 /** Each list of codes or fields a record and its notice name, after sorting; the rest are counted. */
 const LISTED = 8;
-const WARNING = "The host has now returned this same rejection twice, and nothing in the workspace changed in between, so sending the action again, however reworded, cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run.";
+const WARNING = "The host has now returned this same rejection twice, and nothing in the workspace changed in between, so sending the same action again cannot change the result. Fix what the repeated codes and fields name, or take a different action. If this same rejection comes back once more while the workspace is still unchanged, the host ends the run.";
 export const REPEATED_REJECTION_POLICY = Object.freeze({ version: 1, warnAt: 2, stopAt: 3, draft: "workspace_checkpoint_content",
   sameRejection: "tool_input_output", arguments: "canonical_json_else_text", editTools: EDIT_TOOLS, editRefusals: EDIT_REFUSALS,
   refusalCodes: REFUSAL_CODES, hostFaults: ["capture_failure", "recheck_capture_failure", "check_fault"], listed: LISTED, stopReason: REPEATED_REJECTION_STOP,

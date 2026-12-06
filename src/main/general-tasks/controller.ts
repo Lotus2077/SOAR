@@ -1041,7 +1041,7 @@ export class GeneralTaskController {
   }
   /** Mirrors a scan-hit stop into the data folder's markers. One that cannot be written holds for the rest of this launch (stopMarkers). */
   private recordStopMarker(campaignId: string, rules: readonly CloudCheckStopRule[]): void {
-    const marker = { campaignId, rules: [...new Set(rules)].sort(), stoppedAt: new Date().toISOString() };
+    const marker = { campaignId, rules: [...rules], stoppedAt: new Date().toISOString() };
     try { recordCloudCheckStopMarker(this.root, marker); }
     catch { if (!this.unwrittenStopMarkers.some(held => held.campaignId === campaignId)) this.unwrittenStopMarkers.push(marker); }
   }

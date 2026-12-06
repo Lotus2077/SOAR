@@ -136,6 +136,8 @@ describe("cloud check stop markers for the doctor", () => {
     // The stopped campaign, named again, never clears them, wherever its ledger is, and its checks stay refused once they are cleared.
     expect(doctor("campaign-one", true)).toMatchObject({ status: "stopped", checkRefused: true,
       reason: expect.stringContaining("The profile names campaign campaign-one, which a scan hit stopped here, so the app refuses its checks") });
+    expect(doctor("campaign-one", true).reason).toContain("Only a launch whose profile names a new campaign");
+    expect(doctor("campaign-one", true).reason).not.toContain("notes the clearing");
     clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T2 });
     expect(doctor("campaign-two", false)).toMatchObject({ status: "cleared", checkRefused: false });
     expect(doctor("campaign-one", true)).toMatchObject({ status: "cleared", checkRefused: true });

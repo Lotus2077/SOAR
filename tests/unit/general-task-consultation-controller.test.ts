@@ -502,15 +502,24 @@ describe("desktop consultation beside the cloud check", () => {
   });
 
   it("keeps the data folder's stops when the profile's ledger shows a stop, names another campaign's allocation, or names the stopped campaign itself", async () => {
-    for (const [label, campaign, status] of [["a failed write's stop", "old-campaign", { open: false, reason: "stopped_ledger_write_failed" }],
-      ["another campaign's allocation under the ID", "old-campaign", { open: false, reason: "campaign_mismatch" }],
-      ["the stopped campaign in a new ledger", "unit-campaign", { open: true }]] as const) {
+    for (const [label, markers, status] of [["a failed write's stop", [marker("old-campaign")], { open: false, reason: "stopped_ledger_write_failed" }],
+      ["another campaign's allocation under the ID", [marker("old-campaign")], { open: false, reason: "campaign_mismatch" }],
+      // The stopped campaign named again is not new here, so it clears neither its own marker nor another campaign's.
+      ["the stopped campaign in a new ledger", [marker("unit-campaign"), marker("old-campaign")], { open: true }]] as const) {
       const f = fixture(), check = withCheck(f), task = await f.start();
-      writeMarkers(f, [marker(campaign)]); check.status = status;
+      writeMarkers(f, [...markers]); check.status = status;
       await f.reopen();
       expect(() => approve(f, task), label).toThrow("general_task_cloud_calls_stopped");
-      expect(readMarkers(f), label).toEqual([marker(campaign)]);
+      expect(readMarkers(f), label).toEqual(markers);
     }
+    // A ledger that cannot be opened at launch shows nothing, so it clears nothing either.
+    const f = fixture(), check = withCheck(f), task = await f.start();
+    writeMarkers(f, [marker("old-campaign")]); check.throws = true;
+    const opens = check.opens;
+    await f.reopen();
+    expect(check.opens).toBeGreaterThan(opens);
+    expect(readMarkers(f)).toEqual([marker("old-campaign")]);
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
   });
 
   it("mirrors the check's scan-hit stop into the data folder, refuses the check while a marker holds or names its campaign, and holds a stop it cannot write", async () => {

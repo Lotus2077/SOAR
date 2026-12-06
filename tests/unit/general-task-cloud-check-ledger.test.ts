@@ -245,6 +245,14 @@ describe("cloud check ledger", () => {
     expect(held.status()).toEqual({ open: false, reason: "stopped_ledger_write_failed" });
     held.stop("scan_hit", ["local_path"]);
     expect(held.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    // So is a scan hit whose row cannot be written after another cause's row was: the process reports the scan hit, not the written cause.
+    const later = dataRoot(), first = open(later);
+    first.settle("cloud-check-unknown-reservation", 10, "usage");
+    const refusing = createSoarDatabase(join(later, CLOUD_CHECK_LEDGER_FILE));
+    refusing.exec("CREATE TRIGGER refuse_stop BEFORE INSERT ON cloud_check_campaign_stops BEGIN SELECT RAISE(ABORT, 'refused'); END"); refusing.close();
+    first.stop("scan_hit", ["credential"]);
+    expect(first.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
+    expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: later })).stop).toEqual({ cause: "ledger_write_failed", at: NOW.toISOString() });
     // Under an ID that names another allocation, the scan hit is reported before the mismatch.
     const shared = dataRoot(); open(shared).close();
     const mismatched = open(shared, profile({ ALLOCATION_MICROUSD: "30000001" }));

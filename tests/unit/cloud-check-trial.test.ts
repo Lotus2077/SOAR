@@ -1,0 +1,514 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveCloudCheckProfile, type CloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import type { CloudCheckLedgerReport } from "../../src/main/general-tasks/cloud-check-ledger";
+import type { CloudCheckStopMarkers } from "../../src/main/general-tasks/cloud-check-stop-marker";
+import { PrivateCheckpointStore } from "../../src/main/private-agent/checkpoints";
+import { CLOUD_CHECK_PURPOSE, cloudCheckDeliverableSha256, prepareCloudCheck } from "../../src/main/private-agent/cloud-check";
+import type { CloudCheckExtraction } from "../../src/main/private-agent/cloud-check-extract";
+import { digest } from "../../src/main/private-agent/contracts";
+import { workspaceInputPath } from "../../scripts/cloud-check-harness";
+import { RERUN_SUFFIX, armUnits, batchStop, checkFigures, ledgerIssue, metricTotal, parsePlan, parseTrialArguments, readPlanTasks, rebuildArms, registerTrial, runTrial,
+  trialRegistration, worstCallMicrousd, type RebuiltArm, type RunRecord, type TrialDependencies, type TrialHost, type TrialSignal } from "../../scripts/cloud-check-trial";
+import { IDLE_RETRY_MS, SIGNAL_REPEAT_MS } from "../../scripts/experiment-launcher";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const done of cleanups.splice(0).reverse()) done(); });
+function folder(): string {
+  const path = mkdtempSync(join(tmpdir(), "soar-cloud-check-trial-")); cleanups.push(() => rmSync(path, { recursive: true, force: true }));
+  return path;
+}
+const MODEL = "fixture-check-model", COMMIT = "c".repeat(40), RUNTIME = "r".repeat(64), IMAGE = `sha256:${"b".repeat(64)}`;
+const START = Date.parse("2026-12-07T10:00:00.000Z"), UNTIL = START + 6 * 3_600_000;
+/** Text that must never reach a record or the log: the checker's failing unit and reason, the brief, the notes and the deliverables. */
+const SECRET_TEXT = "Quillon Ashgrove approved 41 seats", SECRET_REASON = "The notes give 40 seats, not 41.";
+const BRIEF = "Write a one-paragraph memo on the synthetic Ostrava pilot's seats.", NOTES = "The pilot has 40 seats.";
+const DRAFT = `# Memo\n\n${SECRET_TEXT}.\n`, REVISED = "# Memo\n\nThe pilot has 40 seats.\n";
+/** A ready profile on the loopback fixture, never contacted: the fake host stands in for the controller. Fixture values only. */
+const PROFILE: CloudCheckProfile = (() => {
+  const fields = { ENDPOINT: "http://127.0.0.1:9/trial-fixture/v1/chat/completions", LOOPBACK_FIXTURE: "true", MODEL, ACCOUNT_ID: "acct-fixture-trial", CREDENTIAL_VERSION: "1",
+    API_KEY: "fixture-trial-key-51c0", INPUT_MICROUSD_PER_MILLION: "2000000", OUTPUT_MICROUSD_PER_MILLION: "10000000", TIMEOUT_MS: "60000", PRIVATE_MARKERS: "Quillon Ashgrove",
+    ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: "trial-fixture", LEDGER_DIR: tmpdir() };
+  const resolved = resolveCloudCheckProfile({ NODE_ENV: "test", ...Object.fromEntries(Object.entries(fields).map(([name, value]) => [`SOAR_CLOUD_CHECK_${name}`, value])) });
+  if (!resolved) throw new Error("the fixture profile is not ready");
+  return resolved;
+})();
+const OPEN_LEDGER: CloudCheckLedgerReport = { status: "open", reason: "fixture", settledMicrousd: 0, unsettled: { count: 0, microusd: 0 }, remainingMicrousd: 30_000_000,
+  calls: { reserved: 0, settled: 0, released: 0, overrun: 0 }, overrun: false, integrity: "ok",
+  campaign: { id: "trial-fixture", providerId: "fixture", credentialMetadataId: "fixture", matchesProfile: true, createdAt: "2026-12-07T09:00:00.000Z" } };
+const metricsText = (running: number, waiting: number, finished: number) =>
+  `# HELP x\nvllm:num_requests_running{model_name="m"} ${running}\nvllm:num_requests_waiting{model_name="m"} ${waiting}\nvllm:request_success_total{finished_reason="stop"} ${finished}\n`;
+
+/** The container's extraction stood in for by one block a non-empty line, read from the very bytes passed. */
+function extraction(requested: readonly { path: string; role: "source" | "deliverable" }[], files: ReadonlyMap<string, Buffer>): CloudCheckExtraction {
+  return { version: 1, unreadable: [], documents: requested.map(item => {
+    const lines = files.get(item.path)!.toString("utf8").split("\n").map(line => line.trim()).filter(Boolean);
+    return item.role === "source" ? { path: item.path, role: "source", format: "text", blocks: lines.map(text => ({ type: "line", text })) }
+      : { path: item.path, role: "deliverable", format: "markdown", blocks: lines.map(text => ({ type: "paragraph", text })) };
+  }) } as CloudCheckExtraction;
+}
+type Row = ReturnType<TrialHost["dispatches"]>[number];
+/** One check of a run: its files under output/, the verdict, and whether a call was sent (with its reply code). */
+interface Step { output: Record<string, string>; outcome: "passed" | "failed" | "held"; hold?: string; cause?: string; send?: boolean; reply?: string; rules?: string[];
+  /** A verdict that names other files than the checkpoint holds. */
+  wrongDigest?: true }
+interface Scenario { steps: Step[]; status: "submitted" | "incomplete" | "cancelled"; reason: string; during?: (id: string) => void }
+/** The controller and its stores, faked: a run writes the runner's events and saves its snapshots in a real checkpoint store. */
+class FakeHost implements TrialHost {
+  readonly records = new Map<string, { status: string; reason: string; goal: string; inputs: { path: string; bytes: Buffer }[] }>();
+  readonly log = new Map<string, Record<string, unknown>[]>();
+  readonly rows = new Map<string, Row[]>();
+  readonly created: string[] = []; readonly started: string[] = []; readonly cancelled: string[] = [];
+  report: CloudCheckLedgerReport = OPEN_LEDGER; markers: CloudCheckStopMarkers = { status: "absent" }; checkModel: string | null = MODEL;
+  scenarios: Scenario[] = []; createError: Error | undefined; closed = false; endpointRequests = 0;
+  extractWith: TrialHost["extract"] = async (requested, files) => extraction(requested, files);
+  readonly checkpointRoot = folder();
+  async availability() { return { execution: true, local: true, checkModel: this.checkModel }; }
+  create(input: { goal: string; inputPaths: string[]; outputName: string }) {
+    if (this.createError) throw this.createError;
+    const id = randomUUID(), inputs = input.inputPaths.map((path, index) => ({ path: workspaceInputPath(index, basename(path)), bytes: readFileSync(path) }));
+    this.records.set(id, { status: "queued", reason: "queued", goal: input.goal, inputs }); this.created.push(id);
+    return { id, inputs: inputs.map(file => ({ path: file.path, sha256: digest(file.bytes) })), checkModel: this.checkModel };
+  }
+  start(id: string) { this.started.push(id); const scenario = this.scenarios.shift(); if (!scenario) throw new Error("no_scenario"); this.simulate(id, scenario); }
+  async wait() { /* the fake run ends within start */ }
+  cancel(id: string) { this.cancelled.push(id); Object.assign(this.records.get(id)!, { status: "cancelled", reason: "cancelled" }); }
+  task(id: string) { const record = this.records.get(id); return record && { status: record.status, reason: record.reason, goal: record.goal }; }
+  taskIds() { return [...this.records.keys()]; }
+  events(id: string) { return this.log.get(id) ?? []; }
+  dispatches(id: string) { return this.rows.get(id) ?? []; }
+  checkpoints(id: string) { return new PrivateCheckpointStore(this.checkpointRoot, id); }
+  ledger() { return this.report; }
+  stopMarkers() { return this.markers; }
+  extract(requested: { path: string; role: "source" | "deliverable" }[], files: ReadonlyMap<string, Buffer>) { return this.extractWith(requested, files); }
+  async close() { this.closed = true; }
+  private simulate(id: string, scenario: Scenario) {
+    const record = this.records.get(id)!, contextId = randomUUID(), store = this.checkpoints(id), events: Record<string, unknown>[] = [], rows: Row[] = [];
+    events.push({ type: "session_started", privateContextId: contextId });
+    let calls = 0;
+    for (const step of scenario.steps) {
+      const outputs = Object.entries(step.output).map(([name, text]) => ({ path: `output/${name}`, bytes: Buffer.from(text) }));
+      const snapshot = store.save([...record.inputs, ...outputs]), snapshotSha256 = store.fingerprint(snapshot), deliverableSha256 = cloudCheckDeliverableSha256(outputs);
+      if (step.send !== false) {
+        const requested = [...record.inputs.map(file => ({ path: file.path, role: "source" as const })), ...outputs.map(file => file.path).sort().map(path => ({ path, role: "deliverable" as const }))];
+        const prepared = prepareCloudCheck({ config: PROFILE.model, brief: record.goal, publicSourcePaths: new Set(),
+          extraction: extraction(requested, new Map([...record.inputs, ...outputs].map(file => [file.path, file.bytes]))) as Extract<CloudCheckExtraction, { documents: unknown }> });
+        const operationId = randomUUID(), dispatchId = randomUUID(); calls += 1; this.endpointRequests += 0;
+        events.push({ type: "cloud_check_started", contextId, operationId, call: calls, reask: false, trigger: "finish", deliverableSha256, bodySha256: prepared.bodySha256,
+          bodyBytes: prepared.bodyBytes, reservedMicrousd: prepared.reserveMicrousd, units: prepared.units.length });
+        rows.push({ id: dispatchId, purpose: CLOUD_CHECK_PURPOSE, status: "settled", destinationId: "desktop_cloud_check", feeMicrousd: 4000, reservedFeeMicrousd: prepared.reserveMicrousd });
+        events.push({ type: "cloud_check_finished", contextId, operationId, result: "settled", dispatchId, feeMicrousd: 4000, actualMicrousd: 4000, finishReason: "stop",
+          usage: { promptTokens: 1000, completionTokens: 200, cachedInputTokens: 0 }, reply: step.reply ?? "valid" });
+      }
+      events.push({ type: "cloud_check_verdict", contextId, trigger: "finish", deliverableSha256: step.wrongDigest ? digest("other files") : deliverableSha256, snapshotSha256,
+        outcome: step.outcome, revise: step.outcome === "failed", judged: step.outcome !== "held", calls,
+        ...(step.outcome === "held" ? { hold: step.hold, cause: step.cause } : {}), ...(step.rules ? { rules: step.rules } : {}),
+        ...(step.outcome === "failed" ? { counts: { units: 2, consequential: 1, failing: 1 },
+          failing: [{ unit: "U2", file: "output/memo.md", type: "sentence", text: SECRET_TEXT, kind: "number", status: "unsupported", reason: SECRET_REASON }] } : {}) });
+      events.push({ type: "checkpoint", contextId, snapshot, sha256: snapshotSha256 });
+    }
+    rows.push({ id: randomUUID(), purpose: "general task", status: "settled", destinationId: "desktop_local", reservedFeeMicrousd: 0 });
+    this.log.set(id, events); this.rows.set(id, rows);
+    Object.assign(record, { status: scenario.status, reason: scenario.reason });
+    scenario.during?.(id);
+  }
+}
+const PASSING: Scenario = { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }, { output: { "memo.md": REVISED }, outcome: "passed" }], status: "submitted", reason: "submitted" };
+const passedFirst = (): Scenario => ({ steps: [{ output: { "memo.md": REVISED }, outcome: "passed" }], status: "submitted", reason: "submitted" });
+const heldInfrastructure = (): Scenario => ({ steps: [{ output: { "memo.md": REVISED }, outcome: "held", hold: "check_unavailable", cause: "transport_failed", send: false }],
+  status: "incomplete", reason: "check_unavailable" });
+
+/** A plan with its task folders: brief.md, input/notes.txt and task.json each. */
+function writePlan(runs: { id: string; task: string }[], changes: Record<string, unknown> = {}): string {
+  const base = folder();
+  for (const task of new Set(runs.map(run => run.task))) {
+    const directory = join(base, "tasks", task); mkdirSync(join(directory, "input"), { recursive: true });
+    writeFileSync(join(directory, "brief.md"), `${BRIEF}\n`); writeFileSync(join(directory, "input", "notes.txt"), `${NOTES}\n`);
+    writeFileSync(join(directory, "task.json"), JSON.stringify({ id: task, family: "document_review" }));
+  }
+  const plan = join(base, "plan.json");
+  writeFileSync(plan, JSON.stringify({ version: 1, name: "dry-run-fixture", stopRules: "dry_run", flaggedReruns: true, batchCapUsd: 9.5, projectedMinutes: 20,
+    runs: runs.map(run => ({ id: run.id, task: `tasks/${run.task}`, family: "document_review", outputName: "memo.md", run: 1 })), ...changes }));
+  return plan;
+}
+function signals() {
+  const listeners = new Set<(signal: TrialSignal) => void>();
+  return { subscribe: (listener: (signal: TrialSignal) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    emit: (signal: TrialSignal) => { for (const listener of listeners) listener(signal); } };
+}
+function harness(host: FakeHost, changes: Partial<TrialDependencies> = {}) {
+  const clock = { now: START }, metrics: (string | null)[] = [], sleeps: number[] = [];
+  const deps: TrialDependencies = { now: () => clock.now, sleep: async ms => { sleeps.push(ms); clock.now += ms; }, gitState: () => ({ commit: COMMIT, dirty: false }),
+    headOnMain: () => true, lock: () => ({ release() { /* fake */ } }), startInhibitor: async () => ({ kind: "test", stop() { /* fake */ } }),
+    readMetrics: async () => metrics.length ? metrics.shift()! : metricsText(0, 0, host.endpointRequests), runtimeIdentity: () => RUNTIME, profile: () => PROFILE,
+    imageId: () => IMAGE, openHost: async () => host, ...changes };
+  return { deps, clock, metrics, sleeps, signals: signals() };
+}
+const stateFolder = () => join(folder(), "state");
+const readJson = (path: string): Record<string, unknown> => JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+const logEvents = (state: string) => readFileSync(join(state, "trial.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Record<string, unknown>);
+/** Every string a record holds: codes, digests, times, IDs. Never a sentence, a path or a quote. */
+const ALLOWED = [/^[a-z][a-z0-9_]{0,79}$/u, /^[0-9a-f]{40}$/u, /^[0-9a-f]{64}$/u, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u,
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u, /^[A-Z][A-Za-z0-9_-]{0,47}$/u];
+function strings(value: unknown, found: string[] = []): string[] {
+  if (typeof value === "string") found.push(value);
+  else if (Array.isArray(value)) for (const item of value) strings(item, found);
+  else if (value && typeof value === "object") for (const item of Object.values(value)) strings(item, found);
+  return found;
+}
+
+describe("the trial's arguments and plan", () => {
+  it("takes --plan, --state and --until once each, with a zoned time ahead and within two days", () => {
+    expect(parseTrialArguments(["--plan", "p.json", "--state", "s", "--until", "2026-12-07T16:00:00Z"], START)).toMatchObject({ until: Date.parse("2026-12-07T16:00:00Z") });
+    expect(parseTrialArguments(["--", "--plan", "p.json", "--state", "s", "--until", "2026-12-08T01:00:00+08:00"], START).until).toBe(Date.parse("2026-12-07T17:00:00Z"));
+    for (const until of ["2026-12-07T09:00:00Z", "2026-12-10T10:00:00Z"]) expect(() => parseTrialArguments(["--plan", "p", "--state", "s", "--until", until], START)).toThrow("trial_until_invalid");
+    for (const bad of [["--plan", "p", "--state", "s", "--until", "2026-12-07T16:00:00"], ["--plan", "p", "--state", "s"], ["--plan", "p", "--plan", "p", "--state", "s", "--until", "2026-12-07T16:00:00Z"]])
+      expect(() => parseTrialArguments(bad, START)).toThrow("trial_arguments_invalid");
+  });
+  it("resolves each task folder inside the plan's folder and registers the plan by its bytes", () => {
+    const path = writePlan([{ id: "D01-1", task: "D01" }]), bytes = readFileSync(path), plan = parsePlan(bytes, path);
+    expect(plan).toMatchObject({ name: "dry-run-fixture", stopRules: "dry_run", flaggedReruns: true, batchCapMicrousd: 9_500_000, projectedMs: 1_200_000, sha256: digest(bytes) });
+    expect(plan.runs[0]!.directory).toBe(join(path, "..", "tasks", "D01"));
+    expect(readPlanTasks(plan).get("D01-1")).toMatchObject({ brief: BRIEF, record: { id: "D01", family: "document_review" } });
+  });
+  it("refuses an escaping task folder, repeated or reserved run IDs, a cap above USD 30 and unknown fields", () => {
+    const path = writePlan([{ id: "D01-1", task: "D01" }]), plan = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    const run = (plan.runs as Record<string, unknown>[])[0]!;
+    for (const changed of [{ runs: [{ ...run, task: "../outside" }] }, { runs: [run, { ...run, id: "d01-1" }] }, { runs: [{ ...run, id: `D01${RERUN_SUFFIX}` }] },
+      { batchCapUsd: 31 }, { gold: true }, { runs: [{ ...run, outputName: "memo.exe" }] }])
+      expect(() => parsePlan(Buffer.from(JSON.stringify({ ...plan, ...changed })), path)).toThrow("plan_invalid");
+  });
+  it("refuses a task whose task.json names another family, and an input with a second link", () => {
+    const path = writePlan([{ id: "D01-1", task: "D01" }]), plan = parsePlan(readFileSync(path), path);
+    writeFileSync(join(plan.runs[0]!.directory, "task.json"), JSON.stringify({ id: "D01", family: "deck" }));
+    expect(() => readPlanTasks(plan)).toThrow("task_family_mismatch");
+    writeFileSync(join(plan.runs[0]!.directory, "task.json"), JSON.stringify({ id: "D01", family: "document_review" }));
+    linkSync(join(plan.runs[0]!.directory, "input", "notes.txt"), join(folder(), "second-link.txt"));
+    expect(() => readPlanTasks(plan)).toThrow("task_input_linked");
+  });
+  it("registers a batch once; a later window must bring the same plan, build, profile, image and tasks", () => {
+    const path = writePlan([{ id: "D01-1", task: "D01" }]), plan = parsePlan(readFileSync(path), path), tasks = readPlanTasks(plan), state = folder();
+    const current = trialRegistration({ plan, tasks, commit: COMMIT, runtimeIdentity: RUNTIME, profileIdentity: PROFILE.identity, imageId: IMAGE });
+    expect(registerTrial(state, current)).toBe("ok");
+    expect(registerTrial(state, current)).toBe("ok");
+    expect(registerTrial(state, { ...current, planSha256: digest("another plan") })).toBe("plan_changed");
+    expect(registerTrial(state, { ...current, commit: "d".repeat(40) })).toBe("commit_changed");
+    expect(registerTrial(state, { ...current, runtimeIdentity: digest("another build") })).toBe("runtime_changed");
+    expect(registerTrial(state, { ...current, tasks: { "D01-1": { ...current.tasks["D01-1"]!, briefSha256: digest("another brief") } } })).toBe("task_changed");
+  });
+});
+
+describe("the arms", () => {
+  function run(steps: { output: Record<string, string>; outcome: string; wrongDigest?: true }[]) {
+    const store = new PrivateCheckpointStore(folder(), randomUUID()), contextId = randomUUID(), events: Record<string, unknown>[] = [];
+    const inputs = [{ path: "input/01-notes.txt", bytes: Buffer.from(NOTES) }];
+    for (const step of steps) {
+      const outputs = Object.entries(step.output).map(([name, text]) => ({ path: `output/${name}`, bytes: Buffer.from(text) }));
+      const snapshot = store.save([...inputs, ...outputs]), sha256 = store.fingerprint(snapshot);
+      events.push({ type: "cloud_check_verdict", contextId, deliverableSha256: step.wrongDigest ? digest("x") : cloudCheckDeliverableSha256(outputs), snapshotSha256: sha256,
+        outcome: step.outcome, trigger: "finish" }, { type: "checkpoint", contextId, snapshot, sha256 });
+    }
+    return { store, events };
+  }
+  it("rebuild arm A from the first verdict's checkpoint and arm B from the last, each matching its verdict's digest", () => {
+    const { store, events } = run([{ output: { "memo.md": DRAFT }, outcome: "failed" }, { output: { "memo.md": REVISED }, outcome: "passed" }]);
+    const arms = rebuildArms(events, store);
+    expect(arms.a!.files).toEqual([{ path: "output/memo.md", bytes: Buffer.from(DRAFT) }]);
+    expect(arms.b!.files).toEqual([{ path: "output/memo.md", bytes: Buffer.from(REVISED) }]);
+    expect([arms.a!.sha256, arms.b!.sha256, arms.finalSha256]).toEqual([events[0]!.deliverableSha256, events[2]!.deliverableSha256, events[2]!.deliverableSha256]);
+  });
+  it("close on a digest that differs, a missing or altered snapshot, and a checkpoint whose bytes changed", () => {
+    expect(() => rebuildArms(run([{ output: { "memo.md": DRAFT }, outcome: "passed", wrongDigest: true }]).events, run([]).store)).toThrow();
+    const mismatch = run([{ output: { "memo.md": DRAFT }, outcome: "passed", wrongDigest: true }]);
+    expect(() => rebuildArms(mismatch.events, mismatch.store)).toThrow("arm_digest_mismatch");
+    const missing = run([{ output: { "memo.md": DRAFT }, outcome: "passed" }]);
+    expect(() => rebuildArms(missing.events.filter(event => event.type !== "checkpoint"), missing.store)).toThrow("arm_snapshot_missing");
+    const altered = run([{ output: { "memo.md": DRAFT }, outcome: "passed" }]);
+    (altered.events[1]!.snapshot as { bytes: number }[])[0]!.bytes += 1;
+    expect(() => rebuildArms(altered.events, altered.store)).toThrow("arm_snapshot_invalid");
+    const store = folder(), jobId = randomUUID(), checkpoints = new PrivateCheckpointStore(store, jobId), contextId = randomUUID();
+    const outputs = [{ path: "output/memo.md", bytes: Buffer.from(DRAFT) }], snapshot = checkpoints.save(outputs), sha256 = checkpoints.fingerprint(snapshot);
+    writeFileSync(join(store, jobId, digest(Buffer.from(DRAFT))), Buffer.from(DRAFT.toUpperCase()));
+    expect(() => rebuildArms([{ type: "cloud_check_verdict", contextId, deliverableSha256: cloudCheckDeliverableSha256(outputs), snapshotSha256: sha256, outcome: "passed" },
+      { type: "checkpoint", contextId, snapshot, sha256 }], checkpoints)).toThrow("arm_checkpoint_invalid");
+  });
+  it("are absent when no deliverable reached a passing verification", () => {
+    expect(rebuildArms([{ type: "session_started" }], run([]).store)).toEqual({ a: null, b: null, finalSha256: null });
+  });
+});
+
+describe("the arms' units", () => {
+  const sources = [{ path: "input/01-notes.txt", bytes: Buffer.from(`${NOTES}\n`) }];
+  const arm = (text = REVISED): RebuiltArm => { const files = [{ path: "output/memo.md", bytes: Buffer.from(text) }];
+    return { verdict: {}, snapshotSha256: digest("s"), sha256: cloudCheckDeliverableSha256(files), files }; };
+  const sent = (value: RebuiltArm) => {
+    const prepared = prepareCloudCheck({ config: PROFILE.model, brief: BRIEF, publicSourcePaths: new Set(), extraction: extraction([{ path: sources[0]!.path, role: "source" },
+      { path: "output/memo.md", role: "deliverable" }], new Map([[sources[0]!.path, sources[0]!.bytes], ["output/memo.md", value.files[0]!.bytes]])) as Extract<CloudCheckExtraction, { documents: unknown }> });
+    return { type: "cloud_check_started", deliverableSha256: value.sha256, bodySha256: prepared.bodySha256, units: prepared.units.length };
+  };
+  const units = (value: RebuiltArm, sends: Record<string, unknown>[], extract = async (requested: { path: string; role: "source" | "deliverable" }[], files: ReadonlyMap<string, Buffer>) =>
+    extraction(requested, files) as CloudCheckExtraction | undefined) => armUnits({ arm: value, sources, brief: BRIEF, config: PROFILE.model, sends, extract });
+  it("are the check's own, by ID, when the request built again equals the one the check sent", async () => {
+    const value = arm(), result = await units(value, [sent(value)]);
+    expect(result).toEqual({ code: "matched", units: [{ id: "U1", file: "output/memo.md", type: "sentence", text: "# Memo" },
+      { id: "U2", file: "output/memo.md", type: "sentence", text: "The pilot has 40 seats." }] });
+  });
+  it("are written as unsent when the check never sent those files", async () => {
+    expect(await units(arm(), [])).toMatchObject({ code: "unsent", units: [{ id: "U1" }, { id: "U2" }] });
+  });
+  it("are never written when the request differs from the one sent, or the extraction fails or reads less", async () => {
+    const value = arm();
+    expect(await units(value, [{ ...sent(value), bodySha256: digest("another body") }])).toEqual({ code: "units_mismatch" });
+    expect(await units(value, [{ ...sent(value), units: 3 }])).toEqual({ code: "units_mismatch" });
+    expect(await units(value, [], async () => undefined)).toEqual({ code: "units_unavailable" });
+    expect(await units(value, [], async () => { throw new Error("docker down"); })).toEqual({ code: "units_unavailable" });
+    expect(await units(value, [], async requested => ({ version: 1, documents: [], unreadable: [] }) as unknown as CloudCheckExtraction)).toEqual({ code: "units_unavailable" });
+    const unreadable = async (requested: { path: string; role: "source" | "deliverable" }[], files: ReadonlyMap<string, Buffer>) => {
+      const read = extraction(requested, files) as Extract<CloudCheckExtraction, { documents: unknown }>;
+      return { ...read, documents: read.documents.filter(document => document.role === "source"), unreadable: [{ path: "output/memo.md", role: "deliverable", reason: "format" }] } as CloudCheckExtraction;
+    };
+    expect(await units(value, [], unreadable)).toEqual({ code: "units_unreadable" });
+    expect(await units(value, [sent(value)], unreadable)).toEqual({ code: "units_mismatch" });
+  });
+});
+
+describe("the figures and the stop rules", () => {
+  it("hold codes and counts, never the checker's text", () => {
+    const contextId = randomUUID(), own = [
+      { type: "cloud_check_started", contextId, operationId: "o1", reask: false, deliverableSha256: "a" },
+      { type: "cloud_check_finished", contextId, operationId: "o1", result: "settled", reply: "reply_cut_off", finishReason: "length", feeMicrousd: 524_288, actualMicrousd: 524_288 },
+      { type: "cloud_check_started", contextId, operationId: "o2", reask: true, deliverableSha256: "a" },
+      { type: "cloud_check_finished", contextId, operationId: "o2", result: "settled", reply: "valid", finishReason: "stop", feeMicrousd: 4000, actualMicrousd: 4000,
+        usage: { promptTokens: 1000, completionTokens: 200, cachedInputTokens: 0 } },
+      { type: "cloud_check_verdict", contextId, outcome: "failed", trigger: "finish", revise: true, judged: true, deliverableSha256: "a", counts: { units: 2, consequential: 1, failing: 1 },
+        failing: [{ text: SECRET_TEXT, reason: SECRET_REASON }] },
+      { type: "cloud_check_verdict", contextId, outcome: "held", hold: "check_refused", cause: "scan_hit", rules: ["email", "not_a_rule"], trigger: "finish", deliverableSha256: "b" }];
+    const figures = checkFigures(own, [{ id: "d", purpose: CLOUD_CHECK_PURPOSE, status: "settled", destinationId: "desktop_cloud_check", feeMicrousd: 4000, reservedFeeMicrousd: 524_288 }]);
+    expect(figures).toMatchObject({ state: "check_refused", calls: 2, reasks: 1, revisions: 1, rechecks: 1, settledMicrousd: 4000, hold: "check_refused", cause: "scan_hit",
+      scanRules: ["email"], scanHits: 1, infrastructureHold: true, modelMismatch: false, sizeOrFormatHold: false, cutOffs: 1, invalidReplies: 1, callsNotAtUsage: 1 });
+    expect(JSON.stringify(figures)).not.toMatch(/Quillon|seats/u);
+  });
+  const record = (check: Partial<RunRecord["check"]> = {}, rest: Partial<RunRecord> = {}): RunRecord => ({ flaggedRerunOf: null, failures: [],
+    armA: { sha256: "a" } as RunRecord["armA"], ...rest,
+    check: { infrastructureHold: false, modelMismatch: false, sizeOrFormatHold: false, cutOffs: 0, invalidReplies: 0, callsNotAtUsage: 0, reasks: 0, scanRules: [], ...check } } as RunRecord);
+  it("stop both batches on a model mismatch, a closed record, a call not at its usage and a scan hit other than an e-mail address", () => {
+    for (const rules of ["dry_run", "panel"] as const) {
+      expect(batchStop([record()], rules)).toBeNull();
+      expect(batchStop([record({ modelMismatch: true })], rules)).toBe("model_mismatch");
+      expect(batchStop([record({}, { failures: ["arm_digest_mismatch"] })], rules)).toBe("run_failed_closed");
+      expect(batchStop([record({ callsNotAtUsage: 1 })], rules)).toBe("call_not_at_usage");
+      expect(batchStop([record({ scanRules: ["local_path"] })], rules)).toBe("scan_hit");
+      expect(batchStop([record({ scanRules: ["email"], infrastructureHold: true })], rules)).toBeNull();
+    }
+  });
+  it("stop the panel after more than 6 infrastructure holds, and the dry run as soon as a condition of its pass rule fails", () => {
+    const holds = (count: number) => Array.from({ length: count }, () => record({ infrastructureHold: true }));
+    expect(batchStop(holds(6), "panel")).toBeNull();
+    expect(batchStop(holds(7), "panel")).toBe("infrastructure_holds");
+    expect(batchStop(holds(1), "dry_run")).toBeNull();
+    expect(batchStop(holds(2), "dry_run")).toBe("infrastructure_holds");
+    expect(batchStop([record({ infrastructureHold: true }, { flaggedRerunOf: "D01-1" })], "dry_run")).toBe("rerun_held");
+    expect(batchStop([record({ sizeOrFormatHold: true })], "dry_run")).toBe("size_or_format_hold");
+    expect(batchStop([record({ cutOffs: 1 })], "dry_run")).toBe("reply_cut_off");
+    expect(batchStop([record({ reasks: 1 }), record()], "dry_run")).toBeNull();
+    expect(batchStop([record({ reasks: 1 }), record({ reasks: 1 })], "dry_run")).toBe("replies");
+    expect(batchStop([record({ invalidReplies: 2 })], "dry_run")).toBe("replies");
+    expect(batchStop([record({}, { armA: null }), record()], "dry_run")).toBeNull();
+    expect(batchStop([record({}, { armA: null }), record({}, { armA: null })], "dry_run")).toBe("drafts");
+    expect(batchStop([record({ sizeOrFormatHold: true, cutOffs: 3 }), record({}, { armA: null }), record({}, { armA: null })], "panel")).toBeNull();
+  });
+  it("read the ledger, the worst case and the endpoint's counter as the card and the launcher do", () => {
+    const need = 3 * worstCallMicrousd(PROFILE.model);
+    expect(worstCallMicrousd(PROFILE.model)).toBe(524_288);
+    expect(ledgerIssue(OPEN_LEDGER, need)).toBeNull();
+    expect(ledgerIssue({ ...OPEN_LEDGER, status: "absent" }, need)).toBe("ledger_absent");
+    expect(ledgerIssue({ ...OPEN_LEDGER, campaign: { ...OPEN_LEDGER.campaign!, matchesProfile: false } }, need)).toBe("ledger_campaign_mismatch");
+    expect(ledgerIssue({ ...OPEN_LEDGER, integrity: "failed" }, need)).toBe("ledger_integrity");
+    expect(ledgerIssue({ ...OPEN_LEDGER, calls: { ...OPEN_LEDGER.calls!, overrun: 1 } }, need)).toBe("ledger_overrun");
+    expect(ledgerIssue({ ...OPEN_LEDGER, stop: { cause: "scan_hit", at: "2026-12-07T09:00:00.000Z" } }, need)).toBe("ledger_stopped");
+    expect(ledgerIssue({ ...OPEN_LEDGER, unsettled: { count: 1, microusd: 524_288 } }, need)).toBe("ledger_unsettled");
+    expect(ledgerIssue({ ...OPEN_LEDGER, remainingMicrousd: need - 1 }, need)).toBe("allocation_low");
+    expect(metricTotal(metricsText(0, 0, 7) + 'vllm:request_success_total{finished_reason="length"} 2\n', "vllm:request_success_total")).toBe(9);
+    expect(metricTotal("vllm:num_requests_running 0\n", "vllm:request_success_total")).toBeNull();
+    expect(metricTotal(null, "vllm:request_success_total")).toBeNull();
+  });
+});
+
+describe("the trial", () => {
+  // The trial prints each log line as it writes it; the tests read the log file instead.
+  beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
+  afterEach(() => { vi.restoreAllMocks(); });
+  async function trial(runs: { id: string; task: string }[], host: FakeHost, options: { changes?: Partial<TrialDependencies>; plan?: Record<string, unknown>; until?: number;
+    setup?: (state: string, h: ReturnType<typeof harness>) => void } = {}) {
+    const plan = writePlan(runs, options.plan), state = stateFolder(), h = harness(host, options.changes);
+    mkdirSync(state, { recursive: true }); options.setup?.(state, h);
+    const outcome = await runTrial({ planPath: plan, stateDirectory: state, until: options.until ?? UNTIL }, h.deps, h.signals);
+    return { outcome, state, h, plan };
+  }
+  it("runs a plan to its end and writes both arms, their units and a record of codes and counts only", async () => {
+    const host = new FakeHost(); host.scenarios.push({ ...PASSING, during: () => { host.endpointRequests += 5; } });
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }], host);
+    expect(outcome).toMatchObject({ state: "done", code: "plan_complete", ran: 1, recorded: 1, spentMicrousd: 0 });
+    const runDirectory = join(state, "runs", "D01-1"), record = readJson(join(runDirectory, "record.json")) as unknown as RunRecord;
+    expect(record).toMatchObject({ run: "D01-1", planRun: "D01-1", flaggedRerunOf: null, family: "document_review", taskId: "D01", status: "submitted", reason: "submitted",
+      commit: COMMIT, jobId: host.created[0], failures: [], finalSameAsB: true, local: { modelCalls: 1, endpointRequests: 5 },
+      check: { state: "passed", calls: 2, reasks: 0, revisions: 1, rechecks: 1, settledMicrousd: 8000, infrastructureHold: false, callsNotAtUsage: 0 },
+      armA: { outcome: "failed", trigger: "finish", files: 1, units: { code: "matched", count: 2 } },
+      armB: { outcome: "passed", delivered: true, sameAsA: false, files: 1, units: { code: "matched", count: 2 } } });
+    expect(readFileSync(join(runDirectory, "arm-a", "output", "memo.md"), "utf8")).toBe(DRAFT);
+    expect(readFileSync(join(runDirectory, "arm-b", "output", "memo.md"), "utf8")).toBe(REVISED);
+    expect(statSync(join(runDirectory, "arm-a", "output", "memo.md")).mode & 0o777).toBe(0o600);
+    expect(readJson(join(runDirectory, "started.json"))).toMatchObject({ run: "D01-1", jobId: host.created[0] });
+    // Each arm's units: the check's own IDs and text, beside its files, joined to the record by the deliverable's digest.
+    const unitsA = readJson(join(runDirectory, "arm-a", "units.json")), unitsB = readJson(join(runDirectory, "arm-b", "units.json"));
+    expect(unitsA).toEqual({ schemaVersion: 1, deliverableSha256: record.armA!.sha256, units: [{ id: "U1", file: "output/memo.md", type: "sentence", text: "# Memo" },
+      { id: "U2", file: "output/memo.md", type: "sentence", text: `${SECRET_TEXT}.` }] });
+    expect(unitsB).toMatchObject({ deliverableSha256: record.armB!.sha256, units: [{ id: "U1" }, { id: "U2", text: "The pilot has 40 seats." }] });
+    // The record and the log hold no text: every string is a code, a digest, a time or an ID.
+    for (const text of [readFileSync(join(runDirectory, "record.json"), "utf8"), readFileSync(join(state, "trial.jsonl"), "utf8")])
+      expect(text).not.toMatch(/Quillon|seats|Ostrava|Memo|memo\.md/u);
+    for (const value of strings(record)) expect(ALLOWED.some(pattern => pattern.test(value)), value).toBe(true);
+    expect(host.closed).toBe(true);
+    expect(logEvents(state).map(event => event.event)).toEqual(["trial_started", "idle_check", "run_admitted", "run_recorded", "trial_stopped"]);
+  });
+  it("starts nothing on a STOP file, at --until, past the batch cap, on a ledger that is not clear or on a stop marker", async () => {
+    const cases: [string, (host: FakeHost) => void, Parameters<typeof trial>[2]][] = [
+      ["stop_file", () => {}, { setup: state => writeFileSync(join(state, "STOP"), "") }],
+      ["until_reached", () => {}, { until: START + 19 * 60_000 }],
+      ["batch_cap_reached", host => { host.records.set("earlier", { status: "submitted", reason: "submitted", goal: "", inputs: [] });
+        host.rows.set("earlier", [{ id: "x", purpose: CLOUD_CHECK_PURPOSE, status: "settled", destinationId: "desktop_cloud_check", feeMicrousd: 7_000_000, reservedFeeMicrousd: 524_288 },
+          { id: "y", purpose: CLOUD_CHECK_PURPOSE, status: "committed", destinationId: "desktop_cloud_check", reservedFeeMicrousd: 1_000_000 }]); }, {}],
+      ["ledger_unsettled", host => { host.report = { ...OPEN_LEDGER, unsettled: { count: 1, microusd: 524_288 } }; }, {}],
+      ["ledger_stopped", host => { host.report = { ...OPEN_LEDGER, stop: { cause: "scan_hit", at: "2026-12-07T09:00:00.000Z" } }; }, {}],
+      ["allocation_low", host => { host.report = { ...OPEN_LEDGER, remainingMicrousd: 1_000_000 }; }, {}],
+      ["stop_marker", host => { host.markers = { status: "read", markers: [{ campaignId: "trial-fixture", rules: ["private_marker"], stoppedAt: "2026-12-07T09:00:00.000Z" }] }; }, {}],
+      ["stop_marker_unreadable", host => { host.markers = { status: "unreadable" }; }, {}],
+    ];
+    for (const [code, prepare, options] of cases) {
+      const host = new FakeHost(); prepare(host); host.scenarios.push(passedFirst());
+      const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }], host, options);
+      expect(outcome, code).toMatchObject({ state: "stopped", code, ran: 0 });
+      expect(host.created, code).toEqual([]);
+      expect(existsSync(join(state, "runs", "D01-1")), code).toBe(false);
+    }
+    // A cleared marker blocks nothing.
+    const host = new FakeHost(); host.scenarios.push(passedFirst());
+    host.markers = { status: "read", markers: [{ campaignId: "older", rules: ["local_path"], stoppedAt: "2026-12-01T00:00:00.000Z", cleared: { campaignId: "trial-fixture", at: "2026-12-02T00:00:00.000Z" } }] };
+    expect((await trial([{ id: "D01-1", task: "D01" }], host)).outcome).toMatchObject({ code: "plan_complete", ran: 1 });
+  });
+  it("waits while the endpoint is busy or unreadable, and starts once three reads 20 s apart are idle", async () => {
+    const host = new FakeHost(); host.scenarios.push(passedFirst());
+    const { outcome, state, h } = await trial([{ id: "D01-1", task: "D01" }], host, { setup: (_state, value) => {
+      value.metrics.push(metricsText(1, 0, 0), null, metricsText(0, 0, 0), metricsText(0, 2, 0)); } });
+    expect(outcome).toMatchObject({ code: "plan_complete", ran: 1 });
+    expect(logEvents(state).filter(event => event.event === "idle_check").map(event => event.result)).toEqual(["busy", "unavailable", "busy", "idle"]);
+    expect(h.sleeps.filter(ms => ms === IDLE_RETRY_MS)).toHaveLength(3);
+  });
+  it("never starts while the endpoint stays busy, and stops at --until", async () => {
+    const host = new FakeHost(); host.scenarios.push(passedFirst());
+    const { outcome } = await trial([{ id: "D01-1", task: "D01" }], host, { changes: { readMetrics: async () => metricsText(0, 1, 0) } });
+    expect(outcome).toMatchObject({ state: "stopped", code: "until_reached", ran: 0 });
+    expect(host.created).toEqual([]);
+  });
+  it("closes a run whose verdict names other files than its checkpoint, and runs nothing after it", async () => {
+    const host = new FakeHost();
+    host.scenarios.push({ steps: [{ output: { "memo.md": REVISED }, outcome: "passed", wrongDigest: true }], status: "submitted", reason: "submitted" }, passedFirst());
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host);
+    expect(outcome).toMatchObject({ state: "stopped", code: "run_failed_closed", ran: 1 });
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ failures: ["arm_digest_mismatch"], armA: null, armB: null });
+    expect(existsSync(join(state, "runs", "D01-1", "arm-a"))).toBe(false);
+    expect(host.started).toHaveLength(1);
+  });
+  it("records a units failure and stops, when the extraction cannot rebuild the request the check sent", async () => {
+    const host = new FakeHost(); host.scenarios.push(passedFirst(), passedFirst());
+    host.extractWith = async () => undefined;
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host);
+    expect(outcome).toMatchObject({ code: "run_failed_closed", ran: 1 });
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ failures: ["units_unavailable"], armA: { units: { code: "units_unavailable", count: null } } });
+    expect(existsSync(join(state, "runs", "D01-1", "arm-a", "output", "memo.md"))).toBe(true);
+    expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json"))).toBe(false);
+  });
+  it("replaces a run held for its infrastructure by one flagged rerun, run next", async () => {
+    const host = new FakeHost(); host.scenarios.push(heldInfrastructure(), passedFirst(), passedFirst());
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host);
+    expect(outcome).toMatchObject({ state: "done", code: "plan_complete", ran: 3, recorded: 3 });
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "incomplete", reason: "check_unavailable",
+      check: { infrastructureHold: true, hold: "check_unavailable", cause: "transport_failed", calls: 0 }, armA: { outcome: "held", units: { code: "unsent" } },
+      armB: { delivered: false, sameAsA: true } });
+    expect(readJson(join(state, "runs", `D01-1${RERUN_SUFFIX}`, "record.json"))).toMatchObject({ planRun: "D01-1", flaggedRerunOf: "D01-1", status: "submitted" });
+    expect(logEvents(state).filter(event => event.event === "run_admitted").map(event => event.run)).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
+  });
+  it("stops the dry run when the flagged rerun is held again", async () => {
+    const host = new FakeHost(); host.scenarios.push(heldInfrastructure(), heldInfrastructure(), passedFirst());
+    const { outcome } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host);
+    expect(outcome).toMatchObject({ state: "stopped", code: "infrastructure_holds", ran: 2 });
+  });
+  it("lets a running run end on the first signal and starts nothing after it", async () => {
+    const host = new FakeHost();
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host, { setup: (_state, h) => {
+      host.scenarios.push({ ...passedFirst(), during: () => { h.signals.emit("SIGINT"); h.signals.emit("SIGINT"); } }, passedFirst()); } });
+    expect(outcome).toMatchObject({ state: "stopped", code: "signal", ran: 1 });
+    expect(host.cancelled).toEqual([]);
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "submitted" });
+    expect(logEvents(state).map(event => event.event)).toContain("signal_repeated");
+  });
+  it("cancels the running run on a second signal SIGNAL_REPEAT_MS after the first, and never on a hangup", async () => {
+    const host = new FakeHost();
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }], host, { setup: (_state, h) => {
+      host.scenarios.push({ ...passedFirst(), during: () => { h.signals.emit("SIGHUP"); h.clock.now += SIGNAL_REPEAT_MS; h.signals.emit("SIGHUP"); h.signals.emit("SIGTERM"); } }); } });
+    expect(outcome).toMatchObject({ code: "signal", ran: 1 });
+    expect(host.cancelled).toEqual([host.created[0]]);
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "cancelled" });
+  });
+  it("refuses before any run without a ready profile, a clean tree on main, the check, or the plan it registered", async () => {
+    const refusals: [string, Partial<TrialDependencies>][] = [["profile_missing", { profile: () => undefined }], ["profile_invalid", { profile: () => "invalid" }],
+      ["image_missing", { imageId: () => undefined }], ["tree_dirty", { gitState: () => ({ commit: COMMIT, dirty: true }) }], ["commit_unknown", { gitState: () => null }],
+      ["head_not_on_main", { headOnMain: () => false }], ["runtime_unavailable", { runtimeIdentity: () => { throw new Error("general_runtime_unavailable"); } }],
+      ["trial_locked", { lock: () => { throw new Error("loop_locked"); } }], ["inhibitor_failed", { startInhibitor: async () => null }]];
+    for (const [code, changes] of refusals) {
+      const host = new FakeHost();
+      expect((await trial([{ id: "D01-1", task: "D01" }], host, { changes })).outcome, code).toMatchObject({ state: "refused", code });
+      expect(host.created, code).toEqual([]);
+    }
+    const unchecked = new FakeHost(); unchecked.checkModel = null;
+    expect((await trial([{ id: "D01-1", task: "D01" }], unchecked)).outcome).toMatchObject({ state: "refused", code: "check_unavailable" });
+    // A second window with another plan in the same state folder.
+    const host = new FakeHost(); host.scenarios.push(passedFirst());
+    const first = await trial([{ id: "D01-1", task: "D01" }], host);
+    const changed = writePlan([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }]);
+    expect(await runTrial({ planPath: changed, stateDirectory: first.state, until: UNTIL }, harness(new FakeHost()).deps, signals())).toMatchObject({ state: "refused", code: "plan_changed" });
+  });
+  it("stops on a run folder without a record, and on a create the controller refuses", async () => {
+    const orphan = new FakeHost(); orphan.scenarios.push(passedFirst());
+    const left = await trial([{ id: "D01-1", task: "D01" }], orphan, { setup: state => mkdirSync(join(state, "runs", "D01-1"), { recursive: true }) });
+    expect(left.outcome).toMatchObject({ state: "stopped", code: "run_folder_without_record" });
+    expect(orphan.created).toEqual([]);
+    const refused = new FakeHost(); refused.createError = new Error("general_task_input_limit");
+    const created = await trial([{ id: "D01-1", task: "D01" }], refused);
+    expect(created.outcome).toMatchObject({ state: "stopped", code: "create_failed" });
+    expect(logEvents(created.state).find(event => event.event === "run_not_created")).toMatchObject({ code: "general_task_input_limit" });
+    expect(existsSync(join(created.state, "runs", "D01-1"))).toBe(false);
+    // A run whose stores cannot be read after it ended: no record, so the next window stops on its folder.
+    const unread = new FakeHost(); unread.scenarios.push(passedFirst(), passedFirst());
+    unread.events = () => { throw new Error("database_closed"); };
+    const unrecorded = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], unread);
+    expect(unrecorded.outcome).toMatchObject({ state: "stopped", code: "record_failed", ran: 1 });
+    expect(logEvents(unrecorded.state).find(event => event.event === "run_not_recorded")).toMatchObject({ run: "D01-1", code: "database_closed" });
+    expect(existsSync(join(unrecorded.state, "runs", "D01-1", "record.json"))).toBe(false);
+    expect(await runTrial({ planPath: unrecorded.plan, stateDirectory: unrecorded.state, until: UNTIL }, harness(unread).deps, signals()))
+      .toMatchObject({ state: "stopped", code: "run_folder_without_record" });
+  });
+  it("cancels a created task that did not take the check, and never starts it", async () => {
+    const host = new FakeHost(); host.scenarios.push(passedFirst());
+    let calls = 0;
+    host.availability = async () => ({ execution: true, local: true, checkModel: MODEL });
+    const create = host.create.bind(host);
+    host.create = input => { calls += 1; return { ...create(input), checkModel: null }; };
+    const { outcome } = await trial([{ id: "D01-1", task: "D01" }], host);
+    expect(outcome).toMatchObject({ state: "stopped", code: "check_not_bound", ran: 0 });
+    expect([calls, host.started.length, host.cancelled]).toEqual([1, 0, [host.created[0]]]);
+  });
+});

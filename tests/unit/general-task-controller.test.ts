@@ -2187,7 +2187,8 @@ describe("desktop document review in the view (backlog item 13b, part 3)", () =>
 const CHECK_ENV = { NODE_ENV: "test", SOAR_CLOUD_CHECK_ENDPOINT: "http://127.0.0.1:9/v1/chat/completions", SOAR_CLOUD_CHECK_LOOPBACK_FIXTURE: "true",
   SOAR_CLOUD_CHECK_MODEL: "unit-checker", SOAR_CLOUD_CHECK_ACCOUNT_ID: "unit-account", SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: "unit-check-key",
   SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "1000000", SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "4000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "5000",
-  SOAR_CLOUD_CHECK_PRIVATE_MARKERS: "Unit Owner|unit-private", SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "50000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "unit-campaign" };
+  SOAR_CLOUD_CHECK_PRIVATE_MARKERS: "Unit Owner|unit-private", SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "50000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "unit-campaign",
+  SOAR_CLOUD_CHECK_LEDGER_DIR: tmpdir() };
 function unitCheckProfile(overrides: Record<string, string> = {}): CloudCheckProfile {
   const profile = resolveCloudCheckProfile({ ...CHECK_ENV, ...overrides });
   if (!profile) throw new Error("unit cloud check profile invalid");

@@ -6,7 +6,7 @@ import { canonical, digest } from "../private-agent/contracts";
 import { CLOUD_CHECK_MAX_OUTPUT_TOKENS, cloudCheckReserveInputRate, type CloudCheckLedger } from "../private-agent/cloud-check";
 import type { CloudCheckProfile } from "./cloud-check-config";
 
-/** The ledger's own file beside the general tasks' data, never soar.sqlite, whose change-review reconciliation would refuse these rows. */
+/** The ledger's own file, in the directory the profile names, never soar.sqlite, whose change-review reconciliation would refuse these rows. */
 export const CLOUD_CHECK_LEDGER_FILE = "cloud-check-ledger.sqlite";
 /** An overrun beyond any figure the ledger can sum is recorded at USD 1,000,000; the check's own event keeps the reported figure. */
 const OVERRUN_RECORD_MAX_MICROUSD = 1_000_000_000_000;
@@ -20,8 +20,8 @@ export interface CloudCheckLedgerHandle extends CloudCheckLedger { close(): void
  * capped at what the task's USD 8 leaves, and reserves exactly the body's worst case or nothing. An overrun disables the campaign; a scan
  * hit on anything but an e-mail address stops it. Either refuses every later call until the profile names a new campaign.
  */
-export function openCloudCheckLedger(dataRoot: string, profile: CloudCheckProfile, now: () => Date = () => new Date()): CloudCheckLedgerHandle {
-  const database: SoarDatabase = createSoarDatabase(join(dataRoot, CLOUD_CHECK_LEDGER_FILE));
+export function openCloudCheckLedger(directory: string, profile: CloudCheckProfile, now: () => Date = () => new Date()): CloudCheckLedgerHandle {
+  const database: SoarDatabase = createSoarDatabase(join(directory, CLOUD_CHECK_LEDGER_FILE));
   try { return new CampaignLedger(database, profile, now); }
   catch (error) { database.close(); throw error; }
 }

@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { CLOUD_CHECK_PROFILE_PREFIX, cloudCheckProfileState, inspectCloudCheckProfile, resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
@@ -6,13 +9,16 @@ import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_MAX_OUTPUT_TOKENS, CLOUD_CHECK_
 
 const prefix = "SOAR_CLOUD_CHECK_";
 const REQUIRED = ["ENDPOINT", "MODEL", "ACCOUNT_ID", "CREDENTIAL_VERSION", "API_KEY", "INPUT_MICROUSD_PER_MILLION", "OUTPUT_MICROUSD_PER_MILLION",
-  "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID"];
+  "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID", "LEDGER_DIR"];
 // Fixture values only: no real endpoint, account, key or person. The path token stands for a private gateway path.
 const KEY = "fixture-cloud-check-key-0001", ACCOUNT = "acct-fixture-cloud-check-4471", PATH_TOKEN = "tenant-fixture-gateway";
 const MARKERS = ["Quillon Ashgrove", "Ashgrove Holdings Fixture"];
 const SECURE: Record<string, string> = { ENDPOINT: `https://api.example.test/${PATH_TOKEN}/v1/chat/completions`, MODEL: "fixture-check-model", ACCOUNT_ID: ACCOUNT,
   CREDENTIAL_VERSION: "1", API_KEY: KEY, INPUT_MICROUSD_PER_MILLION: "2000000", OUTPUT_MICROUSD_PER_MILLION: "10000000", TIMEOUT_MS: "120000",
-  PRIVATE_MARKERS: MARKERS.join("|"), ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: "cloud-check-fixture-1" };
+  PRIVATE_MARKERS: MARKERS.join("|"), ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: "cloud-check-fixture-1", LEDGER_DIR: tmpdir() };
+/** Another existing directory, and a file where the ledger's directory should be. */
+const OTHER_DIR = mkdtempSync(join(tmpdir(), "soar-cloud-check-ledger-dir-")), A_FILE = join(OTHER_DIR, "not-a-directory");
+writeFileSync(A_FILE, "");
 const LOOPBACK = { ENDPOINT: `http://127.0.0.1:9/${PATH_TOKEN}/v1/chat/completions`, LOOPBACK_FIXTURE: "true" }, TEST_RUNNER = { NODE_ENV: "test" };
 /** The profile's variables (field names without the prefix; undefined removes one) over SECURE, beside `outer` variables such as NODE_ENV. */
 function env(changes: Record<string, string | undefined> = {}, outer: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
@@ -77,8 +83,8 @@ describe("cloud check profile", () => {
       maxResponseBytes: CLOUD_CHECK_MAX_RESPONSE_BYTES, timeoutMs: 120_000 });
     expect(CLOUD_CHECK_DESTINATION_ID).toBe("desktop_cloud_check");
     expect(profile.privateMarkers).toEqual(MARKERS);
-    expect(profile).toMatchObject({ allocationMicrousd: 30_000_000, campaignId: "cloud-check-fixture-1" });
-    expect(Object.keys(profile).sort()).toEqual(["allocationMicrousd", "campaignId", "destination", "identity", "model", "privateMarkers"]);
+    expect(profile).toMatchObject({ allocationMicrousd: 30_000_000, campaignId: "cloud-check-fixture-1", ledgerDirectory: tmpdir() });
+    expect(Object.keys(profile).sort()).toEqual(["allocationMicrousd", "campaignId", "destination", "identity", "ledgerDirectory", "model", "privateMarkers"]);
     for (const part of [profile, profile.destination, profile.model, profile.privateMarkers]) expect(Object.isFrozen(part)).toBe(true);
     // Under the test runner, a literal loopback fixture over plain HTTP, and only then, is marked as one.
     const fixture = resolveCloudCheckProfile(env(LOOPBACK, TEST_RUNNER))!;
@@ -139,6 +145,8 @@ describe("cloud check profile", () => {
       ["CAMPAIGN_ID", ["Cloud-Check-1", "ab", "-abc", "cloud_check", "cloud check", "c".repeat(65)]],
       ["ALLOCATION_MICROUSD", ["0", "300000001", "1.5", "-1", "30e6"]],
       ["TIMEOUT_MS", ["0", "999", "300001", "60s"]],
+      // The ledger's directory: absolute and existing, so every launch with the profile reaches the same ledger file.
+      ["LEDGER_DIR", ["relative/ledger", "~/ledger", join(OTHER_DIR, "missing"), A_FILE, `${OTHER_DIR}\n`]],
     ];
     for (const [field, values] of cases) for (const value of values) expectInvalid(env({ [field]: value }), field, `${field}=${value.slice(0, 40)}`);
     // Both prices at zero: the input price is named first.
@@ -147,7 +155,7 @@ describe("cloud check profile", () => {
     const accepted: Record<string, string>[] = [{ ALLOCATION_MICROUSD: "1" }, { ALLOCATION_MICROUSD: "300000000" }, { TIMEOUT_MS: "1000" }, { TIMEOUT_MS: "300000" },
       { CAMPAIGN_ID: "abc" }, { CAMPAIGN_ID: "0-a" }, { CAMPAIGN_ID: "c".repeat(64) }, { PRIVATE_MARKERS: "Qa" }, { PRIVATE_MARKERS: "m".repeat(200) },
       { PRIVATE_MARKERS: Array.from({ length: 50 }, (_, i) => `marker-${i}`).join("|") }, { PRIVATE_MARKERS: "Quillon Ashgrove | Ashgrove Holdings Fixture" },
-      { CREDENTIAL_VERSION: "0" }, { INPUT_MICROUSD_PER_MILLION: "1", OUTPUT_MICROUSD_PER_MILLION: "1" }, { MODEL: "m".repeat(128) }, { MODEL: "org/model:tag-1.0" }, { API_KEY: "k".repeat(8192) }];
+      { CREDENTIAL_VERSION: "0" }, { INPUT_MICROUSD_PER_MILLION: "1", OUTPUT_MICROUSD_PER_MILLION: "1" }, { MODEL: "m".repeat(128) }, { MODEL: "org/model:tag-1.0" }, { API_KEY: "k".repeat(8192) }, { LEDGER_DIR: OTHER_DIR }, { LEDGER_DIR: `${OTHER_DIR}/` }];
     for (const changes of accepted) expectReady(env(changes), JSON.stringify(changes).slice(0, 80));
   });
 
@@ -163,13 +171,13 @@ describe("cloud check profile", () => {
     }
   });
 
-  it("changes identity with the key, a marker, the allocation, the campaign, a price or the destination, and with nothing else", () => {
+  it("changes identity with the key, a marker, the allocation, the campaign, a price, the destination or the ledger's directory, and with nothing else", () => {
     const baseline = resolveCloudCheckProfile(env())!.identity;
     const changed: Record<string, string>[] = [{ API_KEY: "fixture-cloud-check-key-0002" }, { PRIVATE_MARKERS: "Quillon Ashgrove|Other Fixture Marker" },
       { PRIVATE_MARKERS: "Quillon Ashgrove" }, { ALLOCATION_MICROUSD: "30000001" }, { CAMPAIGN_ID: "cloud-check-fixture-2" }, { INPUT_MICROUSD_PER_MILLION: "2000001" },
       { OUTPUT_MICROUSD_PER_MILLION: "10000001" }, { CACHED_INPUT_MICROUSD_PER_MILLION: "1000000" }, { SERVICE_TIER: "default" }, { MODEL: "fixture-check-model-2" },
       { ENDPOINT: "https://api.example.test/other-gateway/v1/chat/completions" }, { ACCOUNT_ID: "acct-fixture-cloud-check-4472" }, { CREDENTIAL_VERSION: "2" },
-      { TIMEOUT_MS: "120001" }];
+      { TIMEOUT_MS: "120001" }, { LEDGER_DIR: OTHER_DIR }];
     const seen = new Set([baseline]);
     for (const changes of changed) {
       const identity = resolveCloudCheckProfile(env(changes))?.identity, label = JSON.stringify(changes);
@@ -180,6 +188,9 @@ describe("cloud check profile", () => {
     expect(resolveCloudCheckProfile(env({ ...loopbackHttps, LOOPBACK_FIXTURE: "true" }, TEST_RUNNER))!.identity).not.toBe(resolveCloudCheckProfile(env(loopbackHttps))!.identity);
     // Unrelated variables, the test runner alone, and spaces around the marker separators do not.
     for (const same of [env({}, { UNRELATED: "ignored", OPENAI_API_KEY: "legacy", SOAR_GENERAL_CONSULTANT_API_KEY: "consultant-fixture-key" }), env({}, TEST_RUNNER),
-      env({ PRIVATE_MARKERS: MARKERS.join(" | ") })]) expect(resolveCloudCheckProfile(same)!.identity).toBe(baseline);
+      env({ PRIVATE_MARKERS: MARKERS.join(" | ") }), env({ LEDGER_DIR: `${tmpdir()}/` })]) expect(resolveCloudCheckProfile(same)!.identity).toBe(baseline);
+    // The ledger's directory is named by the profile, resolved, and never shown by the doctor's view.
+    expect(resolveCloudCheckProfile(env({ LEDGER_DIR: `${OTHER_DIR}/` }))!.ledgerDirectory).toBe(OTHER_DIR);
+    expect(JSON.stringify(inspectCloudCheckProfile(env({ LEDGER_DIR: OTHER_DIR })))).not.toContain(OTHER_DIR);
   });
 });

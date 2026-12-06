@@ -177,12 +177,13 @@ export async function bootstrap(options: { userDataFolder?: UserDataFolder } = {
       runtimeIdentity: () => generalTaskRuntimeIdentity(app.getAppPath(), !app.isPackaged && process.env.ELECTRON_RENDERER_URL !== undefined),
       consultantProfile: () => resolveConsultantProfile(),
       // The cloud check (docs/experiments/cloud-check-card-2026-12-05.md): off unless its profile is set in the launch shell. Its ledger is
-      // main's budget ledger on its own file beside the tasks, never soar.sqlite.
+      // main's budget ledger on its own file, in the directory the profile names, never soar.sqlite.
       cloudCheckProfile: () => cloudCheckProfileState(),
       cloudCheckLedger: profile => {
         if (cloudCheckLedger?.identity !== profile.identity) {
           closeCloudCheckLedger();
-          cloudCheckLedger = { identity: profile.identity, handle: openCloudCheckLedger(generalTasksRoot, profile) };
+          // The profile names the ledger's directory, so every data folder launched with it shares one ledger and one allocation.
+          cloudCheckLedger = { identity: profile.identity, handle: openCloudCheckLedger(profile.ledgerDirectory, profile) };
         }
         return cloudCheckLedger.handle;
       },

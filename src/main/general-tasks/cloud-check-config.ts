@@ -1,3 +1,5 @@
+import { statSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import type { BrokerDestination } from "../private-agent/broker";
 import { canonical, digest } from "../private-agent/contracts";
 import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_MAX_OUTPUT_TOKENS, CLOUD_CHECK_MAX_REQUEST_BYTES, CLOUD_CHECK_MAX_RESPONSE_BYTES, CLOUD_CHECK_TASK_CAP_MICROUSD,
@@ -15,6 +17,11 @@ export interface CloudCheckProfile {
   /** The program allocation reserved for the check, the app campaign's hard ceiling, and the campaign it is recorded under. */
   allocationMicrousd: number;
   campaignId: string;
+  /**
+   * The existing directory that holds the check's ledger file. It is named in the profile, not derived from a data folder, so every launch
+   * with this profile (another data folder, the research beta, a packaged or development build) shares one ledger and one allocation.
+   */
+  ledgerDirectory: string;
   identity: string;
 }
 export const CLOUD_CHECK_PROFILE_PREFIX = "SOAR_CLOUD_CHECK_";
@@ -22,7 +29,7 @@ const prefix = CLOUD_CHECK_PROFILE_PREFIX;
 /** A model name as providers write it, to 128 characters and never URL-shaped: the receipt and its registry row keep it, so both refuse the same. */
 export const CLOUD_CHECK_MODEL_NAME = /^(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 const required = ["ENDPOINT", "MODEL", "ACCOUNT_ID", "CREDENTIAL_VERSION", "API_KEY", "INPUT_MICROUSD_PER_MILLION", "OUTPUT_MICROUSD_PER_MILLION",
-  "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID"] as const;
+  "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID", "LEDGER_DIR"] as const;
 type ProfileField = typeof required[number] | "CACHED_INPUT_MICROUSD_PER_MILLION" | "LOOPBACK_FIXTURE" | "SERVICE_TIER";
 export interface CloudCheckProfileInspection {
   status: "missing" | "ready" | "invalid";
@@ -102,6 +109,11 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
     if (!/^[a-z0-9][a-z0-9-]{2,63}$/u.test(campaignId)) invalid("CAMPAIGN_ID");
     // The allocation is the campaign's hard ceiling; it must hold at least one worst-case call and stays within the program's USD 300.
     const allocationMicrousd = integer("ALLOCATION_MICROUSD", 1, 300_000_000);
+    // One ledger for the allocation, wherever the app keeps its data: an absolute path to an existing directory.
+    const rawLedgerDirectory = text("LEDGER_DIR", 1024);
+    if (!isAbsolute(rawLedgerDirectory)) invalid("LEDGER_DIR");
+    const ledgerDirectory = resolve(rawLedgerDirectory);
+    try { if (!statSync(ledgerDirectory).isDirectory()) invalid("LEDGER_DIR"); } catch { invalid("LEDGER_DIR"); }
     const destination: BrokerDestination = {
       id: CLOUD_CHECK_DESTINATION_ID, kind: "cloud_model", endpoint: endpoint.href, accountId: text("ACCOUNT_ID"),
       credentialVersion: integer("CREDENTIAL_VERSION"), apiKey, syntheticOnly: true, privateDataAdmitted: false, grantFreeSynthetic: true,
@@ -112,10 +124,10 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
     // Binds key rotation and the markers without exposing a standalone digest of either.
     const identity = digest(canonical({ version: 1, destinationSha256: digest(canonical(publicDestination)), model,
       priceProfileSha256: cloudCheckPriceProfileSha256(model), taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, allocationMicrousd, campaignId,
-      credentialBinding: digest(secret!), markersBinding: digest(canonical(markers)) }));
+      credentialBinding: digest(secret!), markersBinding: digest(canonical(markers)), ledgerBinding: digest(ledgerDirectory) }));
     return { profile: Object.freeze({ destination: Object.freeze(destination), model: Object.freeze(model), privateMarkers: Object.freeze(markers),
-      allocationMicrousd, campaignId, identity }),
-      inspection: { status: "ready", reason: "The cloud check is on for new public or synthetic tasks. Local syntax and limits pass; the credential, the provider, current prices, the prepaid balance and the program ledger have not been verified. This check sends nothing.",
+      allocationMicrousd, campaignId, ledgerDirectory, identity }),
+      inspection: { status: "ready", reason: "The cloud check is on for new public or synthetic tasks. Local syntax and limits pass; the credential, the provider, current prices, the prepaid balance and the program ledger have not been verified. Its ledger file is in the directory SOAR_CLOUD_CHECK_LEDGER_DIR names, which every launch with this identity shares. This check sends nothing.",
         missingFields: [], invalidFields: [], identity, summary: { model: model.model, origin: endpoint.origin, inputMicrousdPerMillion: model.inputMicrousdPerMillion,
           outputMicrousdPerMillion: model.outputMicrousdPerMillion, ...(model.cachedInputMicrousdPerMillion !== undefined ? { cachedInputMicrousdPerMillion: model.cachedInputMicrousdPerMillion } : {}),
           ...(model.serviceTier ? { serviceTier: model.serviceTier } : {}), maxOutputTokens: CLOUD_CHECK_MAX_OUTPUT_TOKENS, maxRequestBytes: CLOUD_CHECK_MAX_REQUEST_BYTES,

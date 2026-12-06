@@ -63,8 +63,8 @@ function ledger(): CloudCheckLedger & { calls: string[] } {
 }
 
 /** A ready profile on the loopback checker, priced as the fixture's check config, for the check's real ledger file. */
-function ledgerProfile(endpoint: string): CloudCheckProfile {
-  const fields = { ENDPOINT: endpoint, LOOPBACK_FIXTURE: "true", MODEL, ACCOUNT_ID: "fixture", CREDENTIAL_VERSION: "1", API_KEY: "fixture-key", INPUT_MICROUSD_PER_MILLION: "2000000",
+function ledgerProfile(endpoint: string, directory: string): CloudCheckProfile {
+  const fields = { ENDPOINT: endpoint, LOOPBACK_FIXTURE: "true", LEDGER_DIR: directory, MODEL, ACCOUNT_ID: "fixture", CREDENTIAL_VERSION: "1", API_KEY: "fixture-key", INPUT_MICROUSD_PER_MILLION: "2000000",
     OUTPUT_MICROUSD_PER_MILLION: "10000000", TIMEOUT_MS: "5000", PRIVATE_MARKERS: "Quillon Ashgrove", ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: "runner-fixture" };
   const profile = resolveCloudCheckProfile({ NODE_ENV: "test", ...Object.fromEntries(Object.entries(fields).map(([name, value]) => [`SOAR_CLOUD_CHECK_${name}`, value])) });
   if (!profile) throw new Error("the fixture profile is not ready");
@@ -76,7 +76,7 @@ async function fixture(actions: { name: string; arguments: string }[], { maxMode
   const { endpoint, state } = await checker();
   const directory = mkdtempSync(join(tmpdir(), "soar-runner-cloud-check-")); cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   // The check's own ledger file, as the app opens it beside the general tasks' data.
-  const realCheckLedger = realLedger ? openCloudCheckLedger(directory, ledgerProfile(endpoint)) : undefined;
+  const realCheckLedger = realLedger ? openCloudCheckLedger(directory, ledgerProfile(endpoint, directory)) : undefined;
   if (realCheckLedger) cleanups.push(() => { realCheckLedger.close(); });
   const db = new Database(join(directory, "db.sqlite")); cleanups.push(() => { db.close(); }); const store = new PrivateAgentStore(db);
   const jobId = randomUUID(), contextId = randomUUID(), checkpoints = new PrivateCheckpointStore(directory, jobId);

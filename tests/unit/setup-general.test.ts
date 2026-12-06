@@ -190,7 +190,7 @@ describe("pnpm setup:general doctor", () => {
     const profile: Record<string, string> = { SOAR_CLOUD_CHECK_ENDPOINT: `https://check.example.test/${gateway}/v1/chat/completions`, SOAR_CLOUD_CHECK_MODEL: "fixture-check-model",
       SOAR_CLOUD_CHECK_ACCOUNT_ID: account, SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: checkKey, SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "2000000",
       SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "10000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "120000", SOAR_CLOUD_CHECK_PRIVATE_MARKERS: marker,
-      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor" };
+      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor", SOAR_CLOUD_CHECK_LEDGER_DIR: tmpdir() };
     // A profile written in a settings file is not the launch shell's: the doctor, like the app, reads the shell's environment alone.
     const lines = Object.entries(profile).map(([key, value]) => `${key}=${value}\n`).join("");
     const f = setup({ userData: lines, cwd: endpointSettings("served-model", lines) }), urls: string[] = [];

@@ -19,7 +19,7 @@ const CAMPAIGN = "cloud-check-fixture", BODY = 1000;
 function profile(changes: Record<string, string> = {}): CloudCheckProfile {
   const fields = { ENDPOINT: `http://127.0.0.1:9/${PATH_TOKEN}/v1/chat/completions`, LOOPBACK_FIXTURE: "true", MODEL: "fixture-check-model", ACCOUNT_ID: ACCOUNT,
     CREDENTIAL_VERSION: "1", API_KEY: KEY, INPUT_MICROUSD_PER_MILLION: "2000000", OUTPUT_MICROUSD_PER_MILLION: "10000000", TIMEOUT_MS: "60000",
-    PRIVATE_MARKERS: MARKER, ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: CAMPAIGN, ...changes };
+    PRIVATE_MARKERS: MARKER, ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: CAMPAIGN, LEDGER_DIR: tmpdir(), ...changes };
   const resolved = resolveCloudCheckProfile({ NODE_ENV: "test", ...Object.fromEntries(Object.entries(fields).map(([name, value]) => [`SOAR_CLOUD_CHECK_${name}`, value])) });
   if (!resolved) throw new Error("the fixture profile is not ready");
   return resolved;

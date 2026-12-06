@@ -192,6 +192,34 @@ export interface GeneralTaskSnapshot {
   research?: GeneralTaskResearch;
   /** Backlog item 13b: present on a document review task (record version 5), with the owner's transport waiver it ran under. */
   review?: { route: "local_beta"; transport: "owner_waived" };
+  /** The cloud check, on a task created while its profile was set; absent on every other task. */
+  cloudCheck?: GeneralTaskCloudCheck;
+}
+/**
+ * The cloud check (docs/experiments/cloud-check-card-2026-12-05.md) of a task created with its profile. `state` is the latest verdict:
+ * not_checked (no deliverable has reached it), passed, failed (a revision is under way) or one of the card's held states. `exportMode`
+ * says what export offers: `checked`, the deliverable that passed and only it; `ask`, nothing until the user chooses to export the files as
+ * they are, which the receipt records as an override; `override`, the files as they are, after that choice; `wait` while the task runs.
+ */
+export interface GeneralTaskCloudCheck {
+  state: "not_checked" | "passed" | "failed" | "held_unsupported" | "check_unavailable" | "check_refused" | "check_too_large" | "check_unreadable";
+  calls: number;
+  settledMicrousd: number;
+  reservedMicrousd: number;
+  /** Fixed host text: why the run was held or not checked. */
+  note?: string;
+  /** The failing units of the latest check, with the checker's untrusted reason and suggested rewrite. */
+  failing: GeneralTaskCloudCheckUnit[];
+  failingCount: number;
+  exportMode: "checked" | "ask" | "override" | "wait";
+  /** The override that covers the files as they are now, if one was recorded. */
+  override?: { recordedAt: string; failingUnits: number };
+  /** A run the check held takes the owner's verdict as a submitted one does, so its receipt records the check and any override. */
+  verdictOpen: boolean;
+}
+export interface GeneralTaskCloudCheckUnit {
+  unit: string; file: string; text: string; kind: string; status: "unsupported" | "contradicted" | "unbound";
+  row?: string; column?: string; slide?: number; page?: number; reason?: string; rewrite?: string;
 }
 /**
  * Backlog item 13a: a local research task's stage, from the stage's own events. `stage` is not_started (no stage work yet), running,
@@ -261,6 +289,8 @@ export interface SoarGeneralTaskApi {
   recordGeneralTaskVerdict(input: GeneralTaskVerdictInput): Promise<GeneralTaskSnapshot>;
   /** Saves the hashes-and-counts verdict receipt that scripts/registry-row.py --verdict-file rows. */
   exportGeneralTaskVerdictReceipt(id: string): Promise<{ exported: boolean; filePath?: string }>;
+  /** The cloud check's ask: the user chooses to export a stopped task's files as they are, recorded once as an override. */
+  overrideGeneralTaskCloudCheck?(id: string): Promise<GeneralTaskSnapshot>;
   subscribeGeneralTasks(listener: (snapshot: GeneralTaskSnapshot) => void): () => void;
 }
 export const GENERAL_TASK_IPC_CHANNELS = {
@@ -280,5 +310,6 @@ export const GENERAL_TASK_IPC_CHANNELS = {
   exportBundle: "soar:general-task-export-bundle",
   recordVerdict: "soar:general-task-record-verdict",
   exportVerdictReceipt: "soar:general-task-export-verdict-receipt",
+  cloudCheckOverride: "soar:general-task-cloud-check-override",
   update: "soar:general-task-update",
 } as const;

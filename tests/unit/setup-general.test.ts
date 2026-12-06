@@ -185,6 +185,39 @@ describe("pnpm setup:general doctor", () => {
       expect(refused.model.window, extra).toMatchObject({ ok: false, reason: expect.stringContaining(reason) }); expect(refused.ready, extra).toBe(false);
     }
   });
+  it("carries the cloud check's profile as the app reads it at launch: off is ready, partly set or invalid is not, and nothing is sent to it", async () => {
+    const checkKey = "fixture-doctor-check-key", account = "acct-fixture-doctor-check", gateway = "doctor-fixture-gateway", marker = "Quillon Ashgrove";
+    const profile: Record<string, string> = { SOAR_CLOUD_CHECK_ENDPOINT: `https://check.example.test/${gateway}/v1/chat/completions`, SOAR_CLOUD_CHECK_MODEL: "fixture-check-model",
+      SOAR_CLOUD_CHECK_ACCOUNT_ID: account, SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: checkKey, SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "2000000",
+      SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "10000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "120000", SOAR_CLOUD_CHECK_PRIVATE_MARKERS: marker,
+      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor" };
+    // A profile written in a settings file is not the launch shell's: the doctor, like the app, reads the shell's environment alone.
+    const lines = Object.entries(profile).map(([key, value]) => `${key}=${value}\n`).join("");
+    const f = setup({ userData: lines, cwd: endpointSettings("served-model", lines) }), urls: string[] = [];
+    const doctor = (env: NodeJS.ProcessEnv, write = false) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }, urls) }) });
+    const absent = await doctor({}, true);
+    expect(absent.cloudCheck).toEqual({ status: "missing", reason: expect.stringContaining("off"), missingFields: Object.keys(profile), invalidFields: [] });
+    expect(absent.ready).toBe(true);
+    const { SOAR_CLOUD_CHECK_API_KEY: _key, ...partial } = profile;
+    const incomplete = await doctor(partial);
+    expect(incomplete.cloudCheck).toEqual({ status: "invalid", reason: expect.stringContaining("incomplete"), missingFields: ["SOAR_CLOUD_CHECK_API_KEY"], invalidFields: [] });
+    // The check alone keeps the report from ready: every other precondition holds.
+    expect(incomplete).toMatchObject({ ready: false, node: { ok: true }, docker: { ok: true }, image: { installed: true, configuredMatchesQualified: true },
+      model: { modelsOk: true, modelListed: true, completionOk: true, window: { ok: true } }, card: { configured: false } });
+    const wrong = await doctor({ ...profile, SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "0" });
+    expect(wrong.cloudCheck).toMatchObject({ status: "invalid", missingFields: [], invalidFields: ["SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD"] }); expect(wrong.ready).toBe(false);
+    const set = await doctor(profile);
+    expect(set.cloudCheck).toMatchObject({ status: "ready", missingFields: [], invalidFields: [], identity: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      summary: { model: "fixture-check-model", origin: "https://check.example.test", campaignId: "cloud-check-doctor", allocationMicrousd: 30_000_000, privateMarkers: 1, loopbackFixture: false } });
+    expect(set.ready).toBe(true);
+    // The doctor sends nothing to the check's endpoint, and no report prints its key, account, marker or path.
+    expect(urls.length).toBeGreaterThan(0); expect(urls.filter(url => url.includes("check.example.test"))).toEqual([]);
+    for (const report of [absent, incomplete, wrong, set]) {
+      const text = JSON.stringify(report);
+      for (const secret of [checkKey, account, gateway, marker]) expect(text, secret).not.toContain(secret);
+    }
+  });
   it("withholds a configured alias that would print as a path, and still lists it", async () => {
     const f = setup({ cwd: endpointSettings("/models/served") });
     const report = await runGeneralSetup({ env: {}, cwd: f.cwd, userDataFile: f.userDataFile, write: true, nodeVersion: "v22.22.2",

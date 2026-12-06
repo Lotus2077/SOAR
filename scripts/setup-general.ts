@@ -12,6 +12,7 @@ import { loadConfig, loadEnvironmentFiles, vllmEndpointPolicyIssue, type SoarCon
 import { COORDINATOR_PROFILES, DEFAULT_COORDINATOR_PROFILE, isCoordinatorProfileName } from "../src/main/private-agent/profiles";
 import { loadServingCard, looksLikePath, servingCardExpectation, servingCardRefusal, type LoadedServingCard } from "../src/main/private-agent/serving-card";
 import { decideUserDataFolder, researchBetaFolderIssue } from "../src/main/user-data-folder";
+import { inspectCloudCheckProfile, type CloudCheckProfileInspection } from "../src/main/general-tasks/cloud-check-config";
 
 /**
  * `pnpm setup:general`: a read-only doctor for the general task runtime, plus `--write` to record the
@@ -53,6 +54,11 @@ export interface GeneralSetupReport {
    */
   card: { configured: boolean; sources: "headless_driver"; cacheSalt?: "assumed_on"; appDiffers?: CardKey[]; sha256?: string; date?: string; entry?: string;
     status?: "matches" | "differs" | "refused" | "unchecked" | "incomplete"; code?: string; fields?: IdentityComparison[]; reason?: string };
+  /**
+   * The cloud check's profile, read from this shell's environment as the app reads it at launch: whether it is set and with which identity,
+   * sending nothing. Off (missing) is ready; a profile set but incomplete or invalid is not, since the app then refuses to create tasks.
+   */
+  cloudCheck: CloudCheckProfileInspection;
   ready: boolean;
 }
 export const IDENTITY_FIELDS = ["servedModel", "modelRootBasename", "engineVersion", "contextTokens"] as const;
@@ -252,10 +258,11 @@ export async function runGeneralSetup(input: { env: NodeJS.ProcessEnv; cwd: stri
       wrote.push(...additions.map(([key]) => key));
     }
   }
+  const cloudCheck = inspectCloudCheckProfile(input.env);
   // A window below the profile's assumption, or a set card pair that is refused, unchecked or differs, is not ready; an unknown window is not.
   const ready = node.ok && docker.ok && installed && (image.configuredMatchesQualified || wrote.includes("SOAR_GENERAL_TASK_IMAGE_ID")) && model.modelsOk && model.modelListed && model.completionOk
-    && model.window?.ok !== false && (!card.configured || card.status === "matches");
-  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, ready };
+    && model.window?.ok !== false && (!card.configured || card.status === "matches") && cloudCheck.status !== "invalid";
+  return { node, settings: { file: input.userDataFile, present, wrote }, docker, image, model, card, cloudCheck, ready };
 }
 
 /**

@@ -91,6 +91,12 @@ RECEIPT_KEYS = frozenset(("version", "taskId", "taskJobSha256", "date", "profile
 # Backlog item 13b: a desktop document review's receipt is version 2, the same keys and `transport`, the owner's waiver of the Tier O transport for
 # that route, which its row keeps. Every other receipt stays version 1.
 RECEIPT_REVIEW_KEYS = RECEIPT_KEYS | {"transport"}
+# The cloud check (docs/experiments/cloud-check-card-2026-12-05.md, section 3): a checked task's receipt is version 3, the same keys and `cloudCheck`,
+# its check's model, calls, outcome, any override and USD, which its row keeps. Its arm ends in -checked, so it never reads as a local-only row.
+RECEIPT_CHECKED_KEYS = RECEIPT_KEYS | {"cloudCheck"}
+RECEIPT_CLOUD_CHECK_KEYS = frozenset(("model", "calls", "outcome", "override", "usd"))
+RECEIPT_CLOUD_CHECK_OVERRIDE_KEYS = frozenset(("count", "failingUnits", "state"))
+CLOUD_CHECK_OUTCOMES = ("not_checked", "passed", "failed", "held_unsupported", "check_unavailable", "check_refused", "check_too_large", "check_unreadable")
 RECEIPT_VERDICT_KEYS = frozenset(("decision", "ownerMinutes", "interventions", "exportedThroughApp", "recordedAt"))
 RECEIPT_ENTAILMENT_KEYS = frozenset(("counts", "entailmentCalls", "truncated", "supportRate"))
 RECEIPT_COUNT_KEYS = frozenset(("supported", "partial", "unsupported", "contradicted", "not_judged"))
@@ -844,9 +850,9 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     if "version" not in receipt:
         fail_receipt("missing key 'version'")
     version = receipt["version"]
-    if type(version) is not int or version not in (1, 2):
-        fail_receipt("version is not 1 or 2")
-    keys = RECEIPT_KEYS if version == 1 else RECEIPT_REVIEW_KEYS
+    if type(version) is not int or version not in (1, 2, 3):
+        fail_receipt("version is not 1, 2 or 3")
+    keys = RECEIPT_KEYS if version == 1 else RECEIPT_REVIEW_KEYS if version == 2 else RECEIPT_CHECKED_KEYS
     unknown = sorted(set(receipt) - keys)
     if unknown:
         if proxy:
@@ -864,19 +870,24 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     for key in ("profile", "thinking", "runStatus", "terminalCause"):
         if not isinstance(receipt[key], str) or not IDENTIFIER.fullmatch(receipt[key]):
             fail_receipt(f"{key} is not an identifier")
-    if not isinstance(receipt["arm"], str) or not re.fullmatch(r"local-(standard|heavy)(-consulted)?|local-heavy-research|local-heavy-review1", receipt["arm"]):
-        fail_receipt("arm is not local-<profile>, local-<profile>-consulted, local-heavy-research or local-heavy-review1")
+    if not isinstance(receipt["arm"], str) or not re.fullmatch(r"local-(standard|heavy)(-consulted)?(-checked)?|local-heavy-research(-checked)?|local-heavy-review1", receipt["arm"]):
+        fail_receipt("arm is not local-<profile>, local-<profile>-consulted, local-heavy-research or local-heavy-review1, or one of the first three with -checked")
+    # A checked task (the cloud check), and only it, is a version-3 receipt with a -checked arm.
+    if receipt["arm"].endswith("-checked") != (version == 3):
+        fail_receipt("a -checked receipt, and only one, is version 3")
     # A desktop document review (backlog item 13b), and only it, is a version-2 receipt on the heavy profile under the owner's transport waiver.
     if (receipt["arm"] == "local-heavy-review1") != (version == 2):
         fail_receipt("a local-heavy-review1 receipt, and only one, is version 2")
     if version == 2 and (receipt["transport"] != "owner_waived" or receipt["profile"] != "heavy"):
         fail_receipt("a local-heavy-review1 receipt records the owner's transport waiver on the heavy profile")
-    # A desktop local research task (backlog item 13a) runs the heavy profile only, and never consults.
-    if receipt["arm"] == "local-heavy-research" and receipt["profile"] != "heavy":
+    # A desktop local research task (backlog item 13a) runs the heavy profile only, and never consults, whether or not it was cloud-checked.
+    if receipt["arm"] in ("local-heavy-research", "local-heavy-research-checked") and receipt["profile"] != "heavy":
         fail_receipt("a local-heavy-research receipt is not on the heavy profile")
     for key in RECEIPT_COUNTS:
         if not is_count(receipt[key]):
             fail_receipt(f"{key} is not a count")
+    if version == 3:
+        check_receipt_cloud_check(receipt["cloudCheck"])
     for key in ("wallSeconds", "usd"):
         if not is_amount(receipt[key]):
             fail_receipt(f"{key} is not a non-negative number")
@@ -909,6 +920,28 @@ def load_receipt(path: str, *, proxy: bool = False) -> dict:
     return receipt
 
 
+def check_receipt_cloud_check(check) -> None:
+    """The check's part of a version-3 receipt: a model name, counts, an outcome code, any override's counts and state, and USD; nothing else."""
+    if not isinstance(check, dict) or set(check) != RECEIPT_CLOUD_CHECK_KEYS:
+        fail_receipt("cloudCheck carries other keys than model, calls, outcome, override and usd")
+    if not isinstance(check["model"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", check["model"]) or "//" in check["model"]:
+        fail_receipt("cloudCheck model is not a model name")
+    if not is_count(check["calls"]) or check["calls"] > 3:
+        fail_receipt("cloudCheck calls is not a count of at most 3")
+    if check["outcome"] not in CLOUD_CHECK_OUTCOMES:
+        fail_receipt("cloudCheck outcome is not a check state")
+    if not is_amount(check["usd"]):
+        fail_receipt("cloudCheck usd is not a non-negative number")
+    override = check["override"]
+    if override is not None:
+        if not isinstance(override, dict) or set(override) != RECEIPT_CLOUD_CHECK_OVERRIDE_KEYS:
+            fail_receipt("cloudCheck override is not null or count, failingUnits and state")
+        if not is_count(override["count"]) or override["count"] < 1 or not is_count(override["failingUnits"]):
+            fail_receipt("cloudCheck override count or failingUnits is not a count")
+        if override["state"] not in CLOUD_CHECK_OUTCOMES:
+            fail_receipt("cloudCheck override state is not a check state")
+
+
 def receipt_row(args) -> dict:
     """The registry row of a desktop task from its verdict receipt; the operator's flags may repeat the receipt's values but never contradict them."""
     proxy = args.verdict_by == "proxy_agent"
@@ -928,12 +961,14 @@ def receipt_row(args) -> dict:
     row = {key: receipt[key] for key in RECEIPT_KEYS if key not in ("version", "taskId", "verdict")}
     if receipt["version"] == 2:
         row["transport"] = receipt["transport"]
+    if receipt["version"] == 3:
+        row["cloudCheck"] = receipt["cloudCheck"]
     row.update(derived)
     if proxy:
         row["proxyMinutes"] = row["ownerMinutes"]
         row["ownerMinutes"] = None
     row["exportedThroughApp"] = verdict["exportedThroughApp"]
-    # Backlog item 7(d), part C: a receipt, version 1 or 2, carries no host flags, so they are not recorded on this row.
+    # Backlog item 7(d), part C: a receipt, version 1, 2 or 3, carries no host flags, so they are not recorded on this row.
     row["hostFlags"] = None
     return row
 

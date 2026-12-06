@@ -39,6 +39,7 @@ function fixture(history: GeneralTaskSnapshot[] = [], availability = ready) {
     exportGeneralTaskBundle: vi.fn().mockResolvedValue({ exported: true, filePath: "/tmp/task.zip" }),
     recordGeneralTaskVerdict: vi.fn(),
     exportGeneralTaskVerdictReceipt: vi.fn().mockResolvedValue({ exported: true, filePath: "/tmp/verdict-receipt.json" }),
+    overrideGeneralTaskCloudCheck: vi.fn(),
     subscribeGeneralTasks: vi.fn((value: (snapshot: GeneralTaskSnapshot) => void) => { listener = value; return unsubscribe; }),
   } satisfies SoarGeneralTaskApi;
   return { api, unsubscribe, emit: (value: GeneralTaskSnapshot) => listener?.(value) };
@@ -538,6 +539,50 @@ describe("general task workspace", () => {
       await screen.findByRole("article", { name: "Selected general task" });
       expect(screen.queryByRole("region", { name: "Owner verdict" })).not.toBeInTheDocument();
     });
+  it("shows a held cloud check's failing units as untrusted text, keeps export closed until the override, and opens the held run's verdict", async () => {
+    const user = userEvent.setup(), bundle = { manifestSha256: "c".repeat(64), fileCount: 1, totalBytes: artifact.bytes };
+    const check = { state: "held_unsupported" as const, calls: 2, settledMicrousd: 6000, reservedMicrousd: 0, failingCount: 3, exportMode: "ask" as const, verdictOpen: true,
+      failing: [{ unit: "U2", file: "output/report.md", text: "Revenue rose 40 percent.", kind: "number", status: "unsupported" as const, reason: "<b>No source gives 40.</b>", rewrite: "Revenue rose." }] };
+    const held = submitted({ status: "incomplete", reason: "held", bundle, cloudCheck: check });
+    const { api } = fixture([held]);
+    api.overrideGeneralTaskCloudCheck.mockResolvedValue({ ...held, revision: 5, cloudCheck: { ...check, exportMode: "override", override: { recordedAt: "2026-12-06T10:00:00.000Z", failingUnits: 3 } } });
+    render(<GeneralTaskWorkspace api={api} />);
+    const section = await screen.findByRole("region", { name: "Cloud check" });
+    expect(section).toHaveTextContent("Held: unsupported statements remain"); expect(section).toHaveTextContent("2 of 3"); expect(section).toHaveTextContent("USD 0.0060");
+    expect(section).toHaveTextContent("3 failing units, the first 1 shown"); expect(section).toHaveTextContent("untrusted");
+    expect(within(section).getByText("Revenue rose 40 percent.")).toBeVisible();
+    // The checker's reason is literal text: no markup reaches the page.
+    expect(within(section).getByText("<b>No source gives 40.</b>", { exact: false })).toBeVisible(); expect(section.querySelector("b")).toBeNull();
+    const panel = screen.getByRole("region", { name: "Task artifacts" });
+    expect(within(panel).getByRole("button", { name: "Export output/report.md" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Export all as ZIP" })).toBeDisabled();
+    expect(within(panel).getByRole("button", { name: "Preview output/report.md" })).toBeEnabled();
+    expect(screen.getByRole("region", { name: "Owner verdict" })).toBeInTheDocument();
+    await user.click(within(section).getByRole("button", { name: "Export as it is" }));
+    expect(api.overrideGeneralTaskCloudCheck).toHaveBeenCalledExactlyOnceWith(id);
+    expect(await screen.findByText(/these files may now be exported as they are/u)).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Cloud check" })).queryByRole("button", { name: "Export as it is" })).not.toBeInTheDocument();
+    await user.click(within(screen.getByRole("region", { name: "Task artifacts" })).getByRole("button", { name: "Export output/report.md" }));
+    expect(api.exportGeneralTaskArtifact).toHaveBeenCalledExactlyOnceWith({ id, path: artifact.path, sha256: artifact.sha256 });
+  });
+  it("offers a passed check's files for export, and reports a refused override without the host's details", async () => {
+    const user = userEvent.setup(), passed = submitted({ cloudCheck: { state: "passed", calls: 1, settledMicrousd: 3000, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "checked", verdictOpen: false } });
+    const first = fixture([passed]); const view = render(<GeneralTaskWorkspace api={first.api} />);
+    const section = await screen.findByRole("region", { name: "Cloud check" });
+    expect(section).toHaveTextContent("Export offers exactly the files that passed."); expect(within(section).queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export output/report.md" })).toBeEnabled();
+    view.unmount();
+    const unchecked = submitted({ status: "incomplete", cloudCheck: { state: "not_checked", calls: 0, settledMicrousd: 0, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "ask", verdictOpen: false,
+      note: "No deliverable has reached the check: the run has not yet passed the host's checks." } });
+    const { api } = fixture([unchecked]); api.overrideGeneralTaskCloudCheck.mockRejectedValue(new Error("general_task_cloud_check_override_denied private diagnostic"));
+    render(<GeneralTaskWorkspace api={api} />);
+    expect(await screen.findByText(/No deliverable has reached the check/u)).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Owner verdict" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Export as it is" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The override could not be recorded");
+    expect(screen.queryByText(/private diagnostic/u)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Export output/report.md" })).toBeDisabled();
+  });
   it("hides the verdict section when the bridge lacks the verdict method, keeping the rest of the workspace", async () => {
     const { recordGeneralTaskVerdict: _record, exportGeneralTaskVerdictReceipt: _export, ...partial } = fixture([submitted()]).api;
     render(<GeneralTaskWorkspace api={partial as unknown as SoarGeneralTaskApi} />);

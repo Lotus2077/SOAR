@@ -22,6 +22,8 @@ import { EXECUTION_PROGRESS_POLICY, EXECUTION_PROGRESS_STOP, deriveExecutionProg
   executionProgressStop, readExecutionProgressStop, hasUnresolvedExecutionProgressAction } from "./progress";
 import { researchPresentationIdentity, validateResearchPresentation, type ResearchPresentationV1 } from "./research-presentation";
 import { RESEARCH_FILES } from "./research-contract";
+import { GeneralCloudCheck, cloudCheckDeliverableSha256, runCloudCheck, type CloudCheckHold, type CloudCheckVerdict } from "./cloud-check";
+import { cloudCheckExtractCommand, cloudCheckExtractionAlias, parseCloudCheckExtraction, type CloudCheckExtraction } from "./cloud-check-extract";
 
 const ArtifactSchema = z.object({ path: z.string().min(1).max(240), description: z.string().min(1).max(2000) }).strict();
 export const GeneralJobContractSchema = z.object({
@@ -66,6 +68,11 @@ export interface GeneralJobOptions {
    * sets it for its private writer phase only, the loop the owner approved it for; any other loop keeps the length nudge alone.
    */
   lengthRetry?: boolean;
+  /**
+   * The cloud check (docs/experiments/cloud-check-card-2026-12-05.md): after a deliverable passes every container check, at finish or at
+   * the allowance's end, the host has it checked before the run completes. The writer's prompt never mentions it; only finish's result does.
+   */
+  cloudCheck?: GeneralCloudCheck;
 }
 export interface GeneralJobResult {
   status: "completed" | "paused" | "incomplete";
@@ -343,7 +350,7 @@ function promptLayoutFor(begin: Record<string, unknown> | undefined): PromptLayo
   return (PROMPT_LAYOUT_VERSIONS as readonly unknown[]).includes(version) ? PROMPT_LAYOUTS[version as PromptLayoutVersion] : undefined;
 }
 
-export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry"> & { model: Pick<PrivateAgentModel, "config"> };
+export type PromptProtocolOptions = Pick<GeneralJobOptions, "contract" | "imageId" | "checks" | "webDestinations" | "maxPublicFetches" | "consultation" | "initialEvidence" | "lengthRetry" | "cloudCheck"> & { model: Pick<PrivateAgentModel, "config"> };
 /**
  * The static prompt, tool definitions, protocol inputs and the identities the runner records in `started`, per layout
  * version. Binding the actual prompt and protocol, not just the owner's task, keeps a historical run from silently
@@ -375,7 +382,9 @@ export function promptProtocol(options: PromptProtocolOptions, layoutVersion: Pr
   const identity = digest(canonical({ contract, imageId: options.imageId, checks: options.checks, model: modelIdentity(options.model.config),
     webDestinations, maxPublicFetches: options.maxPublicFetches ?? null, promptProtocolSha256,
     ...(options.initialEvidence ? { initialEvidenceIdentity: researchPresentationIdentity(options.initialEvidence) } : {}),
-    ...(options.consultation ? { consultationIdentity: options.consultation.identity } : {}) }));
+    ...(options.consultation ? { consultationIdentity: options.consultation.identity } : {}),
+    // The check binds the run's identity but never the prompt or protocol: the writer's instructions stay those of an unchecked run.
+    ...(options.cloudCheck ? { cloudCheckIdentity: options.cloudCheck.identity } : {}) }));
   return { layout, capabilities, prompt, definitions, claimsCheck, protocol, promptProtocolSha256, identity };
 }
 
@@ -525,7 +534,8 @@ export class GeneralAgentRunner {
           (!progressStopped || canonical(event) !== canonical(progressStopped))) || hasInvalidModelRequestSizeStop(history) ||
           history.some(event => event.type === "model_started" && !modelRequestSizeStop(history, event) && !modelRequestFeeStop(history, event) && !modelRequestTokenAdmissionStop(history, event) && !modelRequestBrokerDenied(history, event) && !modelRequestFailed(history, event) && !history.some(other => other.type === "model_finished" && other.operationId === event.operationId)) ||
           history.some(event => event.type === "tool_started" && !history.some(other => other.type === "tool_finished" && other.operationId === event.operationId)) ||
-          history.some(event => event.type === "host_validation_started" && !history.some(other => other.type === "host_validation_finished" && other.operationId === event.operationId))) {
+          history.some(event => event.type === "host_validation_started" && !history.some(other => other.type === "host_validation_finished" && other.operationId === event.operationId)) ||
+          history.some(event => event.type === "cloud_check_started" && !history.some(other => other.type === "cloud_check_finished" && other.operationId === event.operationId))) {
         return finish("incomplete", "unresolved_operation_no_replay");
       }
       if (unsettledDispatch()) return finish("incomplete", "unresolved_dispatch_no_replay");
@@ -832,6 +842,7 @@ export class GeneralAgentRunner {
         let invalidExecuteAtOutputLimit = false;
         let publicResponseReceived = false;
         let consultationRequest: z.infer<typeof consultationArguments> | undefined;
+        let cloudHold: CloudCheckHold | undefined;
         let executionResult: SandboxExecution | undefined;
         let executionCapture: "retained" | "unavailable" | "not_invoked" | undefined;
         let executionObservation: ReturnType<typeof retainExecutionObservation>["reference"] | undefined;
@@ -915,9 +926,17 @@ export class GeneralAgentRunner {
               catch (error) { if (error instanceof ObservationIntegrityError) throw error; throw new ToolError("verification_unavailable"); }
               checks = verified.checks;
               complete = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
+              // The cloud check acts only on a deliverable that passed every container check (card section 2). A failure goes back to the
+              // writer while a revision remains; a hold ends the run once this action's result is recorded.
+              let cloudCheck: Record<string, unknown> | undefined;
+              if (complete && this.options.cloudCheck) {
+                const verdict = await this.cloudCheckAt(files, snapshot, "finish", boundedSignal, endpoint, remainingActiveMs);
+                if (verdict.outcome === "failed") { complete = false; cloudCheck = verdict.feedback; }
+                else if (verdict.outcome === "held") { complete = false; cloudHold = verdict.hold; cloudCheck = { passed: false, held: verdict.hold }; }
+              }
               // A failed ledger check says what failed (claim ids, codes, citations, sections), so a repair can follow.
               output = canonical({ complete, missingArtifacts: missing.map(artifact => artifact.path), checks,
-                ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}) });
+                ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}), ...(cloudCheck ? { cloudCheck } : {}) });
               if (complete) this.recordVerifiedClaims(verified.claimsOutput);
               // The container for a repair is recreated below, once the result is recorded (#43, A).
             }
@@ -995,6 +1014,7 @@ export class GeneralAgentRunner {
         incompleteExecuteStreak = invalidExecuteAtOutputLimit ? incompleteExecuteStreak + 1 : 0;
         if (incompleteExecuteStreak >= INCOMPLETE_EXECUTE_LIMIT) return finish("incomplete", INCOMPLETE_EXECUTE_STOP);
         if (complete) { readPublicSources(store, checkpoints, jobId, contextId); verifyExecutionObservations(observationScope); completionPending = true; return finish("completed", "critical_checks_passed"); }
+        if (cloudHold) return finish("incomplete", cloudHold);
         // The second consecutive capture failure ends the run as before (runtime_failure with the original code), the operation now closed.
         if (captured && !captured.ok && captureFailures >= 2) throw captured.error;
         if (captureFailure || !sandbox) {
@@ -1042,12 +1062,19 @@ export class GeneralAgentRunner {
           return finish("incomplete", verificationFailure === "cancelled_or_deadline" ? "cancelled_or_deadline" : "bounded_allowance_exhausted");
         }
         checks = verified.checks;
-        const passed = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
+        let passed = !missing.length && checks.length === contract.requiredChecks.length && checks.every(check => check.passed);
+        // At the allowance's end the check cannot ask for a revision, so anything but a pass holds the run (card section 2).
+        let cloudHold: CloudCheckHold | undefined;
+        if (passed && this.options.cloudCheck) {
+          const verdict = await this.cloudCheckAt(files, snapshot, "allowance", boundedSignal, endpoint, remainingActiveMs);
+          if (verdict.outcome !== "passed") { passed = false; cloudHold = verdict.outcome === "held" ? verdict.hold : "held_unsupported"; }
+        }
         // A failed ledger check records what failed (claim ids, codes, citations, sections), as finish returns it to the model.
         this.record({ type: "host_validation_finished", operationId, passed, checks, ...(verified.claimsFeedback ? { claimsLedger: verified.claimsFeedback } : {}),
-          missingArtifacts: missing.map(artifact => artifact.path), verifiedSnapshotSha256: checkpoints.fingerprint(snapshot) });
+          missingArtifacts: missing.map(artifact => artifact.path), verifiedSnapshotSha256: checkpoints.fingerprint(snapshot), ...(cloudHold ? { cloudCheck: { held: cloudHold } } : {}) });
         if (passed) this.recordVerifiedClaims(verified.claimsOutput);
         if (passed) { readPublicSources(store, checkpoints, jobId, contextId); verifyExecutionObservations(observationScope); completionPending = true; return finish("completed", "critical_checks_passed_at_allowance"); }
+        if (cloudHold) return finish("incomplete", cloudHold);
       }
       return finish("incomplete", "bounded_allowance_exhausted");
     } catch (error) {
@@ -1161,6 +1188,55 @@ export class GeneralAgentRunner {
       }
       this.record({ type: "claims_verified", version: 1, claims, ...(invalid.length ? { invalidClaimIds: invalid } : {}) });
     } catch { this.record({ type: "claims_verified", version: 1, claims: [], reason: "claims_output_invalid" }); }
+  }
+
+  /**
+   * The cloud check of a frozen snapshot that passed its container checks. Never throws but for an integrity failure: anything unexpected
+   * closes an open send's operation and holds the run as `check_unavailable`.
+   */
+  private async cloudCheckAt(files: { path: string; bytes: Buffer }[], snapshot: WorkspaceSnapshot, trigger: "finish" | "allowance", signal: AbortSignal,
+    endpoint: string, remainingActiveMs: () => number): Promise<CloudCheckVerdict> {
+    const check = this.options.cloudCheck!, retained = this.retainedSources(), deliverable = files.filter(file => file.path.startsWith("output/"));
+    const snapshotSha256 = this.options.checkpoints.fingerprint(snapshot);
+    try {
+      return await runCloudCheck({ check, trigger, deliverable, publicSourcePaths: retained.map(source => source.path),
+        extract: requested => this.extractForCloudCheck(requested, deliverable, retained, signal, endpoint),
+        history: this.history(), record: event => this.record(event), jobId: this.options.jobId, contextId: this.options.contextId,
+        snapshotSha256, signal, remainingActiveMs });
+    } catch (error) {
+      if (error instanceof ObservationIntegrityError) throw error;
+      const history = this.history();
+      for (const started of history.filter(event => event.type === "cloud_check_started" && !history.some(other => other.type === "cloud_check_finished" && other.operationId === event.operationId)))
+        this.record({ type: "cloud_check_finished", operationId: started.operationId, result: "error" });
+      this.record({ type: "cloud_check_verdict", trigger, deliverableSha256: cloudCheckDeliverableSha256(deliverable), snapshotSha256, outcome: "held",
+        hold: "check_unavailable", cause: "check_error", revise: false, calls: history.filter(event => event.type === "cloud_check_started").length });
+      return { outcome: "held", hold: "check_unavailable", cause: "check_error" };
+    }
+  }
+
+  /** The check's text extraction, in a fresh offline container holding only the host's inputs and retained sources and the frozen deliverable. */
+  private async extractForCloudCheck(requested: { path: string; role: "source" | "deliverable" }[], deliverable: { path: string; bytes: Buffer }[],
+    retained: { path: string; bytes: Buffer }[], signal: AbortSignal, endpoint: string): Promise<CloudCheckExtraction | undefined> {
+    const byPath = new Map<string, Buffer>();
+    for (const file of this.options.files) byPath.set(file.path, file.bytes);
+    for (const source of retained) byPath.set(source.path, source.bytes);
+    for (const file of deliverable) byPath.set(file.path, file.bytes);
+    // Each file is read under a safe alias that keeps what decides its format; the answer's paths are mapped back to the workspace's.
+    const files = requested.map((item, index) => {
+      const bytes = byPath.get(item.path); if (!bytes) throw new Error("cloud_check_file_missing");
+      return { ...item, alias: cloudCheckExtractionAlias(index, item.path, bytes), bytes };
+    });
+    const workspacePath = new Map(files.map(file => [file.alias, file.path]));
+    const original = (alias: string) => { const path = workspacePath.get(alias); if (path === undefined) throw new Error("cloud_check_extraction_path"); return path; };
+    const extractor = await DockerSandbox.create({ imageId: this.options.imageId, jobId: this.options.jobId, contextId: this.options.contextId, endpoint,
+      files: files.map(file => ({ path: file.alias, bytes: file.bytes })), lifetimeSeconds: 240 });
+    try {
+      const response = await extractor.execute(cloudCheckExtractCommand(files.map(file => ({ path: file.alias, role: file.role }))), { signal, timeoutMs: 120_000 });
+      if (response.exitCode !== 0) return undefined;
+      const extraction = parseCloudCheckExtraction(response.stdout);
+      return "documents" in extraction ? { ...extraction, documents: extraction.documents.map(document => ({ ...document, path: original(document.path) })),
+        unreadable: extraction.unreadable.map(item => ({ ...item, path: original(item.path) })) } : extraction;
+    } finally { await extractor.close(); }
   }
 
   private async verify(files: { path: string; bytes: Buffer }[], signal: AbortSignal, endpoint: string): Promise<Verification> {

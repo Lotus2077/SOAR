@@ -32,7 +32,7 @@ const authority = { expectedRendererUrl: url, currentWindow: () => allowed ? win
 const controller = {
   availability: vi.fn(), selectInputs: vi.fn(), create: vi.fn(), list: vi.fn(), get: vi.fn(),
   start: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), artifact: vi.fn(), bundle: vi.fn(),
-  previewConsultation: vi.fn(), decideConsultation: vi.fn(), recordVerdict: vi.fn(), verdictReceipt: vi.fn(),
+  previewConsultation: vi.fn(), decideConsultation: vi.fn(), recordVerdict: vi.fn(), verdictReceipt: vi.fn(), recordCloudCheckOverride: vi.fn(),
 };
 const roots: string[] = [];
 let unregister: () => void;
@@ -178,9 +178,18 @@ describe("general task host IPC boundary", () => {
 
   it("passes the complete job/path/digest reference to the host and returns HTML as inert text", async () => {
     await expect(invoke(channels.readArtifact, ref)).resolves.toEqual({ ...ref, bytes: 29, kind: "text", text: "<script>not executed</script>", truncated: false });
-    expect(controller.artifact).toHaveBeenCalledExactlyOnceWith(ref);
+    // The app's own preview is read as a preview, outside the cloud check's export gate; an export passes the gate (the default purpose).
+    expect(controller.artifact).toHaveBeenCalledExactlyOnceWith(ref, "preview");
     controller.artifact.mockRejectedValueOnce(new Error("general_task_artifact_changed"));
-    await expect(invoke(channels.exportArtifact, { ...ref, id: randomUUID() })).rejects.toThrow("general_task_artifact_changed");
+    const other = { ...ref, id: randomUUID() };
+    await expect(invoke(channels.exportArtifact, other)).rejects.toThrow("general_task_artifact_changed");
+    expect(controller.artifact.mock.lastCall).toEqual([other]);
+    expect(electron.dialog.showSaveDialog).not.toHaveBeenCalled();
+    // A refused export, the cloud check's included, shows no save dialog.
+    controller.artifact.mockRejectedValueOnce(new Error("general_task_cloud_check_export_denied"));
+    await expect(invoke(channels.exportArtifact, ref)).rejects.toThrow("general_task_cloud_check_export_denied");
+    controller.bundle.mockRejectedValueOnce(new Error("general_task_cloud_check_export_denied"));
+    await expect(invoke(channels.exportBundle, { id, manifestSha256: sha256 })).rejects.toThrow("general_task_cloud_check_export_denied");
     expect(electron.dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
@@ -232,6 +241,18 @@ describe("general task host IPC boundary", () => {
     await expect(invoke(channels.exportArtifact, ref)).resolves.toEqual({ exported: false });
     expect(controller.artifact).toHaveBeenCalledTimes(1);
     unregister(); expect(electron.handlers.size).toBe(0);
+  });
+
+  it("records the cloud check's override for a task id alone, and nothing for any other payload", async () => {
+    for (const invalid of [undefined, "not-a-uuid", { id }, [id], { id, deliverableSha256: sha256 }])
+      await expect(invoke(channels.cloudCheckOverride, invalid)).rejects.toThrow("Invalid general-task request");
+    expect(controller.recordCloudCheckOverride).not.toHaveBeenCalled();
+    controller.recordCloudCheckOverride.mockReturnValue({ id, status: "incomplete" });
+    await expect(invoke(channels.cloudCheckOverride, id)).resolves.toEqual({ id, status: "incomplete" });
+    expect(controller.recordCloudCheckOverride).toHaveBeenCalledExactlyOnceWith(id);
+    controller.recordCloudCheckOverride.mockImplementationOnce(() => { throw new Error("general_task_cloud_check_override_denied"); });
+    await expect(invoke(channels.cloudCheckOverride, id)).rejects.toThrow("general_task_cloud_check_override_denied");
+    expect(electron.dialog.showSaveDialog).not.toHaveBeenCalled();
   });
 
   it("records a verdict only from a strict, free-text-free payload and exports its receipt through the native save path", async () => {

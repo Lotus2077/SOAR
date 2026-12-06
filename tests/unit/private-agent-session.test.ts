@@ -16,6 +16,7 @@ import { retainPublicSource } from "../../src/main/private-agent/public-sources"
 import { CLAIMS_LEDGER_CHECK_ID, CLAIMS_LEDGER_PATH, publicSourceWorkspacePath } from "../../src/main/private-agent/claims";
 import { DOCUMENT_REVIEW_FLAGS_PATH, type DocumentReviewFlags } from "../../src/main/private-agent/document-review-flags";
 import { HOST_FLAGS_REVIEW_CHECK_ID } from "../../src/main/private-agent/host-flags";
+import type { GeneralCloudCheck } from "../../src/main/private-agent/cloud-check";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const done of cleanups.splice(0).reverse()) await done(); });
@@ -210,6 +211,35 @@ describe("general isolated phase session", () => {
     // The arm is part of the session identity: the same options without it would not resume this job.
     const identity = String(f.store.events("cloud-arm").find(e => e.type === "session_started")!.identity);
     expect((await new GeneralAgentSession({ ...base }).run()).reason).toMatch(/^session_(policy|contract)_drift$/u); expect(identity).toMatch(/^[a-f0-9]{64}$/u);
+  });
+  it("a cloud check makes the policy cloud_help under the task cap, reaches the writer's context alone, and needs an approval without an arm or public phase", async () => {
+    const f = await fixture(), base = options(f, "cloud-check", "PRIVATE-CHECK"), made: string[] = [], seen: unknown[] = [];
+    const { publicPhase: _public, ...privateOnly } = base;
+    const check = { identity: digest("unit check profile"), destinationId: "desktop_cloud_check", taskCapMicrousd: 8_000_000,
+      factory: (contextId: string) => { made.push(contextId); return { unit: contextId } as unknown as GeneralCloudCheck; } };
+    expect(() => new GeneralAgentSession({ ...privateOnly, syntheticInputApproval: undefined, cloudCheck: check })).toThrow("session_cloud_check_invalid");
+    expect(() => new GeneralAgentSession({ ...base, cloudCheck: check })).toThrow("session_cloud_check_invalid");
+    expect(() => new GeneralAgentSession({ ...privateOnly, cloudArm: { destinationId: "model", maxFeeMicrousd: 8_000_000 }, cloudCheck: check })).toThrow("session_cloud_check_invalid");
+    expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, taskCapMicrousd: 0 } })).toThrow("session_cloud_check_invalid");
+    expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, identity: "not-a-digest" } })).toThrow("session_cloud_check_invalid");
+    expect(() => new GeneralAgentSession({ ...privateOnly, cloudCheck: { ...check, destinationId: "not an id" } })).toThrow("session_cloud_check_invalid");
+    const runner: GeneralSessionOptions["trustedHostRunnerFactory"] = input => ({ pause() {}, cancel() {}, async run() {
+      seen.push(input.cloudCheck);
+      const files = [...input.files, ...input.contract.requiredArtifacts.map(artifact => ({ path: artifact.path, bytes: Buffer.from("synthetic result") }))];
+      const snapshot = base.checkpoints.save(files), checks = input.checks.map(c => ({ id: c.id, passed: true }));
+      f.store.append("cloud-check", { type: "completed", contextId: input.contextId, snapshot, checks, verifiedSnapshotSha256: base.checkpoints.fingerprint(snapshot) });
+      return { status: "completed", reason: "fixture", snapshot, checks, modelCalls: 0 };
+    } });
+    expect((await new GeneralAgentSession({ ...privateOnly, cloudCheck: check, trustedHostRunnerFactory: runner }).run()).status).toBe("submitted");
+    // The task cap bounds every cloud call of the task; the check's destination is the policy's, and only the writer's context gets a check.
+    const policy = f.store.policy("cloud-check");
+    expect(policy).toMatchObject({ mode: "cloud_help", maxFeeMicrousd: 8_000_000 });
+    expect(policy.destinations).toContain("desktop_cloud_check");
+    const start = f.store.events("cloud-check").find(e => e.type === "session_started")!;
+    expect(made).toEqual([String(start.privateContextId)]);
+    expect(seen).toEqual([{ unit: String(start.privateContextId) }]);
+    // The check is part of the session: the same options without it would not resume this job.
+    expect((await new GeneralAgentSession({ ...privateOnly, trustedHostRunnerFactory: runner }).run()).reason).toMatch(/^session_(policy|contract)_drift$/u);
   });
   it("a private-derived public fetch is denied before transport despite clean scan", async () => {
     const f = await fixture(); await new GeneralAgentSession(options(f, "blocked", "PRIVATE-CANARY")).run();

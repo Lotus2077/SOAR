@@ -18,6 +18,7 @@ import {
   type GeneralTaskArtifact,
   type GeneralTaskArtifactPreview,
   type GeneralTaskAvailability,
+  type GeneralTaskCloudCheck,
   type GeneralTaskConsultationPreview,
   type GeneralTaskConsultationSummary,
   type GeneralTaskRouting,
@@ -80,6 +81,19 @@ function researchStageLines(row: GeneralTaskResearchStage): string[] {
   }
   if (row.conflictsNoted && row.conflictsInPacket !== undefined) lines.push(`Conflicts: ${row.conflictsInPacket} of ${plural(row.conflictsNoted, "noted conflict")} in the packet.`);
   return lines;
+}
+/** The cloud check's state, in the task's own words (docs/experiments/cloud-check-card-2026-12-05.md). */
+const CLOUD_CHECK_STATES: Record<GeneralTaskCloudCheck["state"], string> = {
+  not_checked: "Not checked yet", passed: "Passed: every consequential statement is bound to a quoted source",
+  failed: "Failed: some statements are not supported as written", held_unsupported: "Held: unsupported statements remain",
+  check_unavailable: "Held: the check could not be completed", check_refused: "Held: the scan refused the request, so nothing was sent",
+  check_too_large: "Held: the request was too large, so nothing was sent", check_unreadable: "Held: a file could not be read as text, so nothing was sent",
+};
+const usd = (microusd: number) => `USD ${(microusd / 1_000_000).toFixed(microusd > 0 && microusd < 10_000 ? 4 : 2)}`;
+/** Where a failing unit sits: its file, and its table cell, slide or page when it has one. */
+function unitPlace(unit: GeneralTaskCloudCheck["failing"][number]): string {
+  return [unit.file, unit.row !== undefined || unit.column !== undefined ? `row ${unit.row ?? "?"}, column ${unit.column ?? "?"}` : "",
+    unit.slide !== undefined ? `slide ${unit.slide}` : "", unit.page !== undefined ? `page ${unit.page}` : ""].filter(Boolean).join(" · ");
 }
 function size(bytes: number) { return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`; }
 function duration(ms: number) { const seconds = Math.floor(ms / 1000); return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`; }
@@ -369,13 +383,28 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
     } catch { if (mounted.current && selected.current === ref.id) setError("The ZIP bundle could not be exported. Refresh the task and try the native save dialog again."); }
     finally { busy.current = false; if (mounted.current) setAction(null); }
   };
+  // The cloud check's export gate: a checked task's files export only once they passed, or once the user chose to export them as they are.
+  const exportAllowed = !task?.cloudCheck || task.cloudCheck.exportMode === "checked" || task.cloudCheck.exportMode === "override";
+  const overrideCloudCheck = async () => {
+    if (!api || !task?.cloudCheck || busy.current || typeof api.overrideGeneralTaskCloudCheck !== "function" || task.cloudCheck.exportMode !== "ask") return;
+    const id = task.id;
+    busy.current = true; setAction("cloud-check-override"); setError(null); setNotice(null);
+    try {
+      const value = await api.overrideGeneralTaskCloudCheck(id);
+      if (value.id !== id) throw new Error("wrong_task");
+      accept(value);
+      if (mounted.current && selected.current === id) setNotice("Recorded: these files may now be exported as they are. The verdict receipt records the override.");
+    } catch { if (mounted.current && selected.current === id) setError("The override could not be recorded. Refresh the task and try again."); }
+    finally { busy.current = false; if (mounted.current) setAction(null); }
+  };
+  const verdictOpen = task?.status === "submitted" || task?.cloudCheck?.verdictOpen === true;
   const verdictInput = task ? { id: task.id, ...(verdictDecision ? { decision: verdictDecision } : {}),
     ...(verdictMinutes.trim() ? { ownerMinutes: Number(verdictMinutes) } : {}), ...(verdictInterventions.trim() ? { interventions: Number(verdictInterventions) } : {}),
     exportedThroughApp: verdictExported } : null;
   const validVerdict = verdictInput !== null && GeneralTaskVerdictInputSchema.safeParse(verdictInput).success;
   const recordVerdict = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!api || !task || busy.current || typeof api.recordGeneralTaskVerdict !== "function" || task.status !== "submitted" || task.verdict) return;
+    if (!api || !task || busy.current || typeof api.recordGeneralTaskVerdict !== "function" || !verdictOpen || task.verdict) return;
     const parsed = GeneralTaskVerdictInputSchema.safeParse(verdictInput);
     if (!parsed.success) { setError("Choose Accept or Reject, then enter your minutes (0 to 600) and interventions (0 to 99)."); return; }
     const id = task.id;
@@ -385,7 +414,7 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
       if (value.id !== id) throw new Error("wrong_task");
       accept(value);
       if (mounted.current && selected.current === id) { resetVerdict(); setNotice("Verdict recorded. Export the verdict receipt to write its registry row."); }
-    } catch { if (mounted.current && selected.current === id) setError("The verdict could not be recorded. Refresh the task: a verdict is accepted once, on a submitted task."); }
+    } catch { if (mounted.current && selected.current === id) setError("The verdict could not be recorded. Refresh the task: a verdict is accepted once, on a submitted task or one the cloud check held."); }
     finally { busy.current = false; if (mounted.current) setAction(null); }
   };
   const exportVerdictReceipt = async () => {
@@ -560,15 +589,33 @@ export function GeneralTaskWorkspace({ api: suppliedApi, newTaskRequest = 0, onN
           </div>
           {task.status === "cancelled" && !task.cleanupConfirmed && (task.canRetryCleanup || task.cleanupInProgress) && <p className="general-hint">Cleanup keeps this task cancelled and sends no model requests. Saved artifacts become available after cleanup is confirmed.</p>}
           {task.status === "submitted" ? <p className="general-notice" role="note">Submitted for review. Host structural checks passed; this task has not been independently evaluated for correctness.</p> : task.status === "incomplete" || task.status === "cancelled" ? <p className="general-notice" role="note">This task did not submit a completed deliverable. Any saved artifacts are unfinished work and have not been independently evaluated.</p> : null}
-          <section className="general-section" aria-label="Task artifacts"><div className="general-section-heading"><h2>Artifacts</h2>{task.bundle && <button className="general-button" disabled={!!action || task.status === "running" || !task.cleanupConfirmed || typeof api?.exportGeneralTaskBundle !== "function"} onClick={() => void exportBundle()}><DownloadSimple aria-hidden="true" />Export all as ZIP</button>}</div>
+          {task.cloudCheck && <section className="general-section general-cloud-check" aria-label="Cloud check"><h3>Cloud check</h3>
+            <p className="general-hint">An independent cloud model checks that each consequential statement in the files is bound to a quoted passage of the brief or the sources. The host checks every quote mechanically; it never judges support itself.</p>
+            <dl className="general-metrics"><div><dt>State</dt><dd>{CLOUD_CHECK_STATES[task.cloudCheck.state]}</dd></div><div><dt>Check calls</dt><dd>{task.cloudCheck.calls} of 3</dd></div>
+              <div><dt>Cloud spend</dt><dd>{usd(task.cloudCheck.settledMicrousd)}{task.cloudCheck.reservedMicrousd > 0 ? ` (${usd(task.cloudCheck.reservedMicrousd)} reserved, outcome uncertain)` : ""}</dd></div></dl>
+            {task.cloudCheck.note && <p className="general-notice" role="note">{task.cloudCheck.note}</p>}
+            {task.cloudCheck.failing.length > 0 && <>
+              <p className="general-hint">{plural(task.cloudCheck.failingCount, "failing unit")}{task.cloudCheck.failingCount > task.cloudCheck.failing.length ? `, the first ${task.cloudCheck.failing.length} shown` : ""}. Reasons and suggested rewrites are the checker's own text: untrusted.</p>
+              <ul className="general-cloud-check-units">{task.cloudCheck.failing.map(unit => <li key={unit.unit}><small>{unit.unit} · {unitPlace(unit)} · {unit.kind} · {unit.status}</small><blockquote>{unit.text}</blockquote>
+                {unit.reason && <p title="Untrusted: the checker's own text"><strong>Reason:</strong> {unit.reason}</p>}
+                {unit.rewrite && <p title="Untrusted: the checker's own text"><strong>Suggested rewrite:</strong> {unit.rewrite}</p>}</li>)}</ul>
+            </>}
+            {task.cloudCheck.exportMode === "ask" && task.artifacts.length > 0 && task.status !== "running" && task.cleanupConfirmed && <>
+              <p className="general-notice" role="note">These files have not passed the check, so export is closed. You may export them as they are; the verdict receipt records that as an override{task.cloudCheck.failingCount ? ` with ${plural(task.cloudCheck.failingCount, "failing unit")}` : ""}. Or leave them.</p>
+              <div className="general-actions"><button className="general-button" disabled={!!action || typeof api?.overrideGeneralTaskCloudCheck !== "function"} onClick={() => void overrideCloudCheck()}>{action === "cloud-check-override" ? "Recording…" : "Export as it is"}</button></div>
+            </>}
+            {task.cloudCheck.exportMode === "override" && task.cloudCheck.override && <p className="general-hint">You chose to export these files as they are ({new Date(task.cloudCheck.override.recordedAt).toLocaleString()}); the receipt records the override.</p>}
+            {task.cloudCheck.exportMode === "checked" && <p className="general-hint">Export offers exactly the files that passed.</p>}
+          </section>}
+          <section className="general-section" aria-label="Task artifacts"><div className="general-section-heading"><h2>Artifacts</h2>{task.bundle && <button className="general-button" disabled={!!action || task.status === "running" || !task.cleanupConfirmed || !exportAllowed || typeof api?.exportGeneralTaskBundle !== "function"} onClick={() => void exportBundle()}><DownloadSimple aria-hidden="true" />Export all as ZIP</button>}</div>
             {task.bundle && <p className="general-hint">{task.bundle.fileCount} {task.bundle.fileCount === 1 ? "file" : "files"} · {size(task.bundle.totalBytes)}. {task.review
               ? "ZIP contains the review's six deliverables, the edit plan in its review folder; the host flags file is never exported."
               : "ZIP contains all output files with their folder structure."}</p>}
             {task.bundleUnavailableReason && <p className="general-notice" role="note">{task.bundleUnavailableReason}</p>}
-            {!task.artifacts.length ? <p className="general-hint">No saved artifacts yet. They will appear after a workspace checkpoint.</p> : <><ul className="general-artifact-list">{task.artifacts.map(file => <li key={`${file.path}:${file.sha256}`}><div><button className="general-button general-button-quiet" disabled={task.status === "running" || !task.cleanupConfirmed} aria-label={`Preview ${file.path}`} onClick={() => void readArtifact(file)}>{file.path}</button><small>{size(file.bytes)} · SHA {file.sha256.slice(0, 12)}</small></div><button className="general-button" disabled={!!action || task.status === "running" || !task.cleanupConfirmed} aria-label={`Export ${file.path}`} onClick={() => void exportArtifact(file)}><DownloadSimple aria-hidden="true" />Export</button></li>)}</ul>{(task.status === "running" || !task.cleanupConfirmed) && <p className="general-hint">Preview and export become available after the task stops and cleanup is confirmed.</p>}</>}
+            {!task.artifacts.length ? <p className="general-hint">No saved artifacts yet. They will appear after a workspace checkpoint.</p> : <><ul className="general-artifact-list">{task.artifacts.map(file => <li key={`${file.path}:${file.sha256}`}><div><button className="general-button general-button-quiet" disabled={task.status === "running" || !task.cleanupConfirmed} aria-label={`Preview ${file.path}`} onClick={() => void readArtifact(file)}>{file.path}</button><small>{size(file.bytes)} · SHA {file.sha256.slice(0, 12)}</small></div><button className="general-button" disabled={!!action || task.status === "running" || !task.cleanupConfirmed || !exportAllowed} aria-label={`Export ${file.path}`} onClick={() => void exportArtifact(file)}><DownloadSimple aria-hidden="true" />Export</button></li>)}</ul>{(task.status === "running" || !task.cleanupConfirmed) && <p className="general-hint">Preview and export become available after the task stops and cleanup is confirmed.</p>}</>}
             {previewPath && <section className="general-preview" aria-label="Artifact preview"><header><strong>{previewPath}</strong></header>{loadingPreview ? <p className="general-preview-empty" role="status">Loading verified preview…</p> : preview ? <ArtifactContent preview={preview} /> : <p className="general-preview-empty">No verified preview is available.</p>}</section>}
           </section>
-          {task.status === "submitted" && typeof api?.recordGeneralTaskVerdict === "function" && <section className="general-section general-verdict" aria-label="Owner verdict"><h3>Owner verdict</h3>
+          {verdictOpen && typeof api?.recordGeneralTaskVerdict === "function" && <section className="general-section general-verdict" aria-label="Owner verdict"><h3>Owner verdict</h3>
             {task.verdict ? <>
               <p className="general-hint">Recorded {new Date(task.verdict.recordedAt).toLocaleString()}. It is final in the app; a correction is a superseding registry row. Independent acceptance stays not evaluated.</p>
               <dl className="general-metrics"><div><dt>Decision</dt><dd>{task.verdict.decision === "accept" ? "Accepted" : "Rejected"}</dd></div><div><dt>Your minutes</dt><dd>{task.verdict.ownerMinutes}</dd></div><div><dt>Interventions</dt><dd>{task.verdict.interventions}</dd></div></dl>

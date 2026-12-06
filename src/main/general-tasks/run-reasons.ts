@@ -30,6 +30,9 @@ export const RUN_REASONS: Readonly<Record<string, RunReasonClass>> = Object.free
   repeated_incomplete_tool_arguments_at_output_limit: "terminal", duplicate_tool_call_id: "terminal", bounded_allowance_exhausted: "terminal",
   consultation_budget_unavailable: "terminal", consultation_response_missing_no_replay: "terminal",
   public_source_retention_or_text_failed: "terminal", public_retrieval_receipt_missing: "terminal", task_integrity_failed: "terminal",
+  // Terminal: the cloud check's five holds (docs/experiments/cloud-check-card-2026-12-05.md, section 2). A held run is never checked again,
+  // and an infrastructure hold is rerun as a new task, never resumed.
+  held_unsupported: "terminal", check_unavailable: "terminal", check_refused: "terminal", check_too_large: "terminal", check_unreadable: "terminal",
   // Terminal: the runner refused its own contract when it was built (runner.ts), which every later run repeats.
   general_job_contract_invalid: "terminal", general_initial_evidence_missing: "terminal", general_initial_evidence_context_invalid: "terminal",
   general_session_deadline_invalid: "terminal", general_public_fetch_limit_invalid: "terminal",

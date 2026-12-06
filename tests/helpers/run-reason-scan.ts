@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parse } from "@babel/parser";
 import { RUNNER_CONTRACT_ERRORS } from "../../src/main/general-tasks/run-reasons";
+import { CLOUD_CHECK_HOLDS } from "../../src/main/private-agent/cloud-check";
 
 /**
  * Backlog item 6 (BL-20261109-0336-desktop-resume-reasons-design): the inventory of every run reason the desktop can record, read from
@@ -151,7 +152,8 @@ export function scanRunReasons(): RunReasonSite[] {
       add(file, call, statusOf(status, file) === "completion" ? "completion" : "stop", values(reason, file, constants, computed, helpers));
     }
   };
-  scanFile(runner, "finish", {}, new Map());
+  // The cloud check's hold (docs/experiments/cloud-check-card-2026-12-05.md) is one of its five fixed codes.
+  scanFile(runner, "finish", { cloudHold: CLOUD_CHECK_HOLDS }, new Map());
   scanFile(pipeline, "finish", {}, new Map());
   // The session's own phase results (runPhase's early returns and completed()) travel as privateResult and publicResult.
   const sessionTree = tree(session), helpers = reasonHelpers(sessionTree, ["policyReason", "producerRefusal"]);

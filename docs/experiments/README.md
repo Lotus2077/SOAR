@@ -672,7 +672,7 @@ owner's verdict and exports a receipt (BL-20261108-0904-owner-verdict-capture-de
    task's independent acceptance stays `not_evaluated`: the verdict is the OAJ
    mark (PLAN.md section 1), not a correctness grade.
 2. "Export verdict receipt" saves a JSON receipt holding exactly these keys:
-   `version` (1, or 2 for a document review), `taskId`, `taskJobSha256` (the task's attestation identity,
+   `version` (1, 2 for a document review, or 3 for a cloud-checked task), `taskId`, `taskJobSha256` (the task's attestation identity,
    the binding the first owner row `oaj-20261012-document-review-1` used),
    `date` (the UTC date the task started), `profile`, `thinking`,
    `maxOutputTokens`, `runStatus`, `terminalCause`, `modelCalls`, `toolCalls`,
@@ -682,15 +682,27 @@ owner's verdict and exports a receipt (BL-20261108-0904-owner-verdict-capture-de
    (counts, calls, truncation and support rate, or `null`), `arm`
    (`local-<profile>`, or `local-<profile>-consulted` when a consultation
    settled; `local-heavy-research` for a local research task, backlog item 13a;
-   `local-heavy-review1` for a document review, backlog item 13b), `verdict`
+   `local-heavy-review1` for a document review, backlog item 13b; any but the
+   review's with `-checked` or `-check-held` for a cloud-checked task), `verdict`
    (`decision`, `ownerMinutes`, `interventions`, `exportedThroughApp`,
    `recordedAt` in UTC), `cloudModel: null` and `cloudApi: null`. A document
    review's receipt is version 2, and holds these keys and `transport`
    (`owner_waived`: the owner waived PLAN.md's Tier O transport for that route,
    BL-20261121-0611-owner-e5-proxy-jobs-and-13b-answers); registry-row.py accepts
    version 2 only with the arm `local-heavy-review1`, that `transport` and the heavy
-   profile, and keeps `transport` on the row. Never the goal, a file name, a path,
-   a URL or model text.
+   profile, and keeps `transport` on the row. A cloud-checked task's receipt
+   (docs/experiments/cloud-check-card-2026-12-05.md) is version 3, and holds these
+   keys and `cloudCheck`: `model`, `calls`, `outcome` (the check's state),
+   `failingUnits` (the run's last verdict's count: 0 for a pass, null when that
+   verdict judged nothing), `override` (null, or the last override's `count`,
+   `failingUnits` and `state`) and `usd`, which the receipt's `usd` includes. Its arm
+   ends in `-checked` only for a submitted run whose check passed, and in
+   `-check-held` for a run the check held, even one its owner accepted.
+   registry-row.py accepts version 3 only with those arms, refuses a `-checked`
+   receipt that is not a submitted pass with no failing units and a `-check-held`
+   receipt that is not an incomplete run under a hold code with a held outcome and
+   failing units or null, and keeps `cloudCheck` on the row. Never the goal, a file
+   name, a path, a URL or model text.
    Tokens and length stops sum the local writer's `model_finished` events, as for
    every row; the entailment pass writes no model events and stays excluded, and a
    consultation's tokens are not in the token columns (its settled fee is in `usd`).

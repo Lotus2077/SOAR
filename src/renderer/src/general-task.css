@@ -138,6 +138,12 @@
 .general-consultation-metadata dt { color: var(--text-secondary); }
 .general-consultation-metadata dd { margin: 0; overflow-wrap: anywhere; }
 .general-verdict { font-size: 12px; }
+.general-cloud-check { font-size: 12px; }
+.general-cloud-check-units { list-style: none; padding: 0; margin: 10px 0; }
+.general-cloud-check-units li { display: grid; gap: 5px; padding: 9px 0; border-bottom: 1px solid var(--stroke); overflow-wrap: anywhere; }
+.general-cloud-check-units small { color: var(--text-tertiary); font-size: 10px; }
+.general-cloud-check-units blockquote { margin: 0; padding-left: 10px; border-left: 2px solid var(--stroke); color: var(--text-secondary); }
+.general-cloud-check-units p { margin: 0; }
 .general-verdict-form { display: grid; gap: 13px; margin-top: 12px; }
 .general-verdict-decision { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; padding: 0; border: 0; }
 .general-verdict-decision legend { padding: 0; margin-bottom: 7px; font-size: 12px; font-weight: 600; }

@@ -1,11 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { QUALIFIED_IMAGE } from "../../src/main/private-agent/capabilities";
 import { COORDINATOR_PROFILES } from "../../src/main/private-agent/profiles";
-import { parseEnvFile, printableIdentity, profileContextTokens, resolveSettings, runGeneralSetup, setupUserDataEnvFile, userDataEnvFile, type GeneralSetupProbes } from "../../scripts/setup-general";
+import { cloudCheckReservation } from "../../src/main/private-agent/cloud-check";
+import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import { openCloudCheckLedger } from "../../src/main/general-tasks/cloud-check-ledger";
+import { readCloudCheckStopMarkers, recordCloudCheckStopMarker } from "../../src/main/general-tasks/cloud-check-stop-marker";
+import { generalTasksDataRoot, parseEnvFile, printableIdentity, profileContextTokens, resolveSettings, runGeneralSetup, setupUserDataEnvFile, userDataEnvFile,
+  type GeneralSetupProbes } from "../../scripts/setup-general";
 import { ADOPTING_ENTRY, adopt, proposedServingCard, writeCard } from "../helpers/serving-card-fixture";
 
 const cleanup: (() => void)[] = [];
@@ -184,6 +190,130 @@ describe("pnpm setup:general doctor", () => {
       const refused = await run(extra, 262_144);
       expect(refused.model.window, extra).toMatchObject({ ok: false, reason: expect.stringContaining(reason) }); expect(refused.ready, extra).toBe(false);
     }
+  });
+  const checkKey = "fixture-doctor-check-key", account = "acct-fixture-doctor-check", gateway = "doctor-fixture-gateway", marker = "Quillon Ashgrove";
+  function checkProfile(): { profile: Record<string, string>; ledgerDir: string } {
+    const ledgerDir = mkdtempSync(join(tmpdir(), "soar-setup-ledger-")); cleanup.push(() => rmSync(ledgerDir, { recursive: true, force: true }));
+    return { ledgerDir, profile: { SOAR_CLOUD_CHECK_ENDPOINT: `https://check.example.test/${gateway}/v1/chat/completions`, SOAR_CLOUD_CHECK_MODEL: "fixture-check-model",
+      SOAR_CLOUD_CHECK_ACCOUNT_ID: account, SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: checkKey, SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "2000000",
+      SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "10000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "120000", SOAR_CLOUD_CHECK_PRIVATE_MARKERS: marker,
+      SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "cloud-check-doctor", SOAR_CLOUD_CHECK_LEDGER_DIR: ledgerDir } };
+  }
+  it("carries the cloud check's profile as the app reads it at launch: off is ready, partly set or invalid is not, and nothing is sent to it", async () => {
+    const { profile, ledgerDir } = checkProfile();
+    // A profile written in a settings file is not the launch shell's: the doctor, like the app, reads the shell's environment alone.
+    const lines = Object.entries(profile).map(([key, value]) => `${key}=${value}\n`).join("");
+    const f = setup({ userData: lines, cwd: endpointSettings("served-model", lines) }), urls: string[] = [];
+    const doctor = (env: NodeJS.ProcessEnv, write = false) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }, urls) }) });
+    const absent = await doctor({}, true);
+    expect(absent.cloudCheck).toEqual({ status: "missing", reason: expect.stringContaining("off"), missingFields: Object.keys(profile), invalidFields: [] });
+    expect(absent.ready).toBe(true);
+    const { SOAR_CLOUD_CHECK_API_KEY: _key, ...partial } = profile;
+    const incomplete = await doctor(partial);
+    expect(incomplete.cloudCheck).toEqual({ status: "invalid", reason: expect.stringContaining("incomplete"), missingFields: ["SOAR_CLOUD_CHECK_API_KEY"], invalidFields: [] });
+    // The check alone keeps the report from ready: every other precondition holds.
+    expect(incomplete).toMatchObject({ ready: false, node: { ok: true }, docker: { ok: true }, image: { installed: true, configuredMatchesQualified: true },
+      model: { modelsOk: true, modelListed: true, completionOk: true, window: { ok: true } }, card: { configured: false } });
+    const wrong = await doctor({ ...profile, SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "0" });
+    expect(wrong.cloudCheck).toMatchObject({ status: "invalid", missingFields: [], invalidFields: ["SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD"] }); expect(wrong.ready).toBe(false);
+    const set = await doctor(profile);
+    expect(set.cloudCheck).toMatchObject({ status: "ready", missingFields: [], invalidFields: [], identity: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      summary: { model: "fixture-check-model", origin: "https://check.example.test", campaignId: "cloud-check-doctor", allocationMicrousd: 30_000_000, privateMarkers: 1, loopbackFixture: false } });
+    expect(set.ready).toBe(true);
+    // Only a ready profile names a ledger to read.
+    for (const report of [absent, incomplete, wrong]) expect(report).not.toHaveProperty("cloudCheckLedger");
+    expect(set.cloudCheckLedger).toMatchObject({ status: "absent" });
+    // The doctor sends nothing to the check's endpoint, and no report prints its key, account, marker or path.
+    expect(urls.length).toBeGreaterThan(0); expect(urls.filter(url => url.includes("check.example.test"))).toEqual([]);
+    for (const report of [absent, incomplete, wrong, set]) {
+      const text = JSON.stringify(report);
+      for (const secret of [checkKey, account, gateway, marker, ledgerDir]) expect(text, secret).not.toContain(secret);
+    }
+  });
+  it("reads the check's own ledger without writing: an open campaign is ready, a stopped one is not and names its cause", async () => {
+    const { profile, ledgerDir } = checkProfile();
+    const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
+    const doctor = () => runGeneralSetup({ env: profile, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
+    const resolved = resolveCloudCheckProfile(profile)!;
+    // The app opens the ledger with this campaign; the doctor then reads its identity, ceiling, spend and remainder, and writes nothing.
+    openCloudCheckLedger(ledgerDir, resolved).close();
+    const files = readdirSync(ledgerDir).sort(), open = await doctor();
+    expect(open.cloudCheckLedger).toMatchObject({ status: "open", campaign: { id: "cloud-check-doctor", matchesProfile: true }, ceilingMicrousd: 30_000_000, settledMicrousd: 0,
+      unsettled: { count: 0, microusd: 0 }, remainingMicrousd: 30_000_000, overrun: false, integrity: "ok" });
+    expect(open.cloudCheckLedger).not.toHaveProperty("stop"); expect(open.ready).toBe(true);
+    expect(readdirSync(ledgerDir).sort()).toEqual(files);
+    // A stop holds every later check, so the report is not ready and names the stop's cause.
+    const ledger = openCloudCheckLedger(ledgerDir, resolved); ledger.stop("scan_hit", ["private_marker"]); ledger.close();
+    const stopped = await doctor();
+    expect(stopped.cloudCheckLedger).toMatchObject({ status: "closed", reason: expect.stringContaining("(scan_hit)"), stop: { cause: "scan_hit", at: expect.stringMatching(/^\d{4}-/u) } });
+    expect(stopped.ready).toBe(false);
+    // A file the doctor cannot read is not ready either.
+    const unreadable = join(ledgerDir, readdirSync(ledgerDir).find(name => name.endsWith(".sqlite"))!);
+    rmSync(ledgerDir, { recursive: true, force: true }); mkdirSync(ledgerDir); writeFileSync(unreadable, "not a database");
+    expect(await doctor()).toMatchObject({ ready: false, cloudCheckLedger: { status: "unreadable" } });
+    for (const report of [open, stopped]) expect(JSON.stringify(report)).not.toContain(ledgerDir);
+  });
+  it("shows the data folder's scan-hit stop markers with or without the check's profile, never writing, and is not ready when they refuse its checks", async () => {
+    const { profile } = checkProfile();
+    const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
+    const doctor = (env: NodeJS.ProcessEnv) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
+    // The app's data folder sits beside its database, in the user-data folder unless SOAR_DB_PATH moves it. The doctor creates none.
+    const dataRoot = join(dirname(f.userDataFile), "general-tasks"), moved = join(f.root, "moved");
+    expect(generalTasksDataRoot({}, f.cwd, f.userDataFile)).toBe(dataRoot);
+    expect(generalTasksDataRoot({ SOAR_DB_PATH: join(moved, "soar.sqlite") }, f.cwd, f.userDataFile)).toBe(join(moved, "general-tasks"));
+    const none = await doctor({});
+    expect(none).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "absent" } });
+    expect(none.cloudCheckStopMarkers).not.toHaveProperty("checkRefused");
+    expect(existsSync(dataRoot)).toBe(false);
+    // A stop not cleared is shown without the profile, and leaves local tasks ready.
+    mkdirSync(dataRoot, { recursive: true });
+    recordCloudCheckStopMarker(dataRoot, { campaignId: "old-campaign", rules: ["private_marker"], stoppedAt: "2026-12-06T10:00:00.000Z" });
+    const files = readdirSync(dataRoot);
+    expect(await doctor({})).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "stopped", markers: [{ campaignId: "old-campaign", rules: ["private_marker"] }] } });
+    // The profile names a new campaign whose ledger shows no stop, so the app's next launch clears it: ready.
+    expect(await doctor(profile)).toMatchObject({ ready: true, cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
+    // The profile names the stopped campaign itself, whose checks stay refused: not ready.
+    expect(await doctor({ ...profile, SOAR_CLOUD_CHECK_CAMPAIGN_ID: "old-campaign" })).toMatchObject({ ready: false, cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    // A data folder the database's setting moves elsewhere is read there.
+    expect(await doctor({ SOAR_DB_PATH: join(moved, "soar.sqlite") })).toMatchObject({ cloudCheckStopMarkers: { status: "absent" } });
+    expect(readdirSync(dataRoot)).toEqual(files); expect(existsSync(moved)).toBe(false);
+  });
+  it("with the profile, counts on a clearing only when the profile's ledger is open or closed by its spend alone and recorded the campaign after the stop, as the app does", async () => {
+    const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
+    const doctor = (env: NodeJS.ProcessEnv) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
+      probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
+    const dataRoot = join(dirname(f.userDataFile), "general-tasks"), stopped = { campaignId: "old-campaign", rules: ["private_marker"], stoppedAt: "2026-12-06T10:00:00.000Z" };
+    mkdirSync(dataRoot, { recursive: true }); recordCloudCheckStopMarker(dataRoot, { ...stopped, rules: ["private_marker"] });
+    // An open ledger, or one closed only because its allocation is spent, that recorded its campaign after the stop: the app's next launch clears it.
+    const after = () => new Date("2026-12-06T12:00:00.000Z"), before = () => new Date("2026-12-06T09:00:00.000Z");
+    const open = checkProfile(); openCloudCheckLedger(open.ledgerDir, resolveCloudCheckProfile(open.profile)!, after).close();
+    expect(await doctor(open.profile)).toMatchObject({ ready: true, cloudCheckLedger: { status: "open" }, cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
+    const spent = checkProfile(), whole = cloudCheckReservation(1000, resolveCloudCheckProfile(spent.profile)!.model);
+    spent.profile.SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD = String(whole);
+    const spending = openCloudCheckLedger(spent.ledgerDir, resolveCloudCheckProfile(spent.profile)!, after);
+    const reservation = spending.reserve({ taskId: randomUUID(), operationId: randomUUID(), maxMicrousd: whole, bodyBytes: 1000, taskCapMicrousd: 8_000_000, otherMicrousd: 0,
+      checkMicrousd: 0, priorOperationIds: [] });
+    spending.settle((reservation as { reservationId: string }).reservationId, 0, "no_usage"); spending.close();
+    expect(await doctor(spent.profile)).toMatchObject({ cloudCheckLedger: { status: "closed", reason: expect.stringContaining("allocation is spent") },
+      cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
+    // A stop in the profile's ledger, or another allocation under its campaign ID, clears nothing, so the markers refuse its checks.
+    // An open ledger that recorded its campaign before the stop (an older profile named again) clears nothing either.
+    const older = checkProfile(); openCloudCheckLedger(older.ledgerDir, resolveCloudCheckProfile(older.profile)!, before).close();
+    expect(await doctor(older.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "open", campaign: { createdAt: "2026-12-06T09:00:00.000Z" } },
+      cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    const failed = checkProfile(), failing = openCloudCheckLedger(failed.ledgerDir, resolveCloudCheckProfile(failed.profile)!, after);
+    failing.settle("cloud-check-unknown-reservation", 10, "usage"); failing.close();
+    expect(await doctor(failed.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "closed", stop: { cause: "ledger_write_failed" } },
+      cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    const other = checkProfile();
+    openCloudCheckLedger(other.ledgerDir, resolveCloudCheckProfile({ ...other.profile, SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000001" })!, after).close();
+    expect(await doctor(other.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "closed", campaign: { matchesProfile: false } },
+      cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    // The doctor notes no clearing itself.
+    expect(readCloudCheckStopMarkers(dataRoot)).toEqual({ status: "read", markers: [stopped] });
   });
   it("withholds a configured alias that would print as a path, and still lists it", async () => {
     const f = setup({ cwd: endpointSettings("/models/served") });

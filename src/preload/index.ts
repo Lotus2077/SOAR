@@ -43,6 +43,7 @@ const api: SoarRendererApi = {
   exportGeneralTaskBundle: input => ipcRenderer.invoke("soar:general-task-export-bundle", input),
   recordGeneralTaskVerdict: input => ipcRenderer.invoke("soar:general-task-record-verdict", input),
   exportGeneralTaskVerdictReceipt: id => ipcRenderer.invoke("soar:general-task-export-verdict-receipt", id),
+  overrideGeneralTaskCloudCheck: id => ipcRenderer.invoke("soar:general-task-cloud-check-override", id),
   subscribeGeneralTasks: listener => {
     const handler = (_event: Electron.IpcRendererEvent, snapshot: GeneralTaskSnapshot): void => listener(snapshot);
     ipcRenderer.on("soar:general-task-update", handler);

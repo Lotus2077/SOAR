@@ -7,6 +7,7 @@ import { modelIdentity, type PrivateAgentModel } from "./model";
 import { GeneralAgentRunner, GeneralJobContractSchema, type ArtifactCheck, type GeneralJobContract, type GeneralJobOptions, type GeneralJobResult } from "./runner";
 import { readPublicSources } from "./public-sources";
 import type { GeneralConsultation } from "./consultation";
+import type { GeneralCloudCheck } from "./cloud-check";
 import { readPublicSourceFiles } from "./public-sources";
 import { recordHostFlags } from "./host-flags";
 import { ClaimsVerifiedSchema, ENTAILMENT_MAX_MS, ENTAILMENT_PROMPT_VERSION, ENTAILMENT_SYSTEM_PROMPT, isEntailmentDispatch, judgeClaims, publicSourceWorkspacePath, type EntailmentOutcome } from "./claims";
@@ -59,6 +60,11 @@ export interface GeneralSessionOptions {
    * per-task fee cap; only a session with a synthetic or public input approval may carry it.
    */
   cloudArm?: { destinationId: string; maxFeeMicrousd: number };
+  /**
+   * The cloud check (docs/experiments/cloud-check-card-2026-12-05.md) for the writer's phase. Only a session with a public or synthetic
+   * input approval may carry it. The policy becomes `cloud_help`, and the job's fee cap is the task cap for every cloud call of the task.
+   */
+  cloudCheck?: { identity: string; destinationId: string; taskCapMicrousd: number; factory: (contextId: string) => GeneralCloudCheck };
   /** The model that judges claims after submission; absent uses the private phase's model. Phase 2 judges both arms locally. */
   judgeModelFactory?: (contextId: string) => PrivateAgentModel;
   /**
@@ -212,6 +218,9 @@ export class GeneralAgentSession {
     }
     if (raw.cloudArm && (!privateAgentId.safeParse(raw.cloudArm.destinationId).success || !Number.isSafeInteger(raw.cloudArm.maxFeeMicrousd) ||
         raw.cloudArm.maxFeeMicrousd < 1 || (!raw.syntheticInputApproval && !raw.publicInputApproval))) throw new Error("session_cloud_arm_invalid");
+    if (raw.cloudCheck && (raw.cloudArm || raw.publicPhase || !/^[a-f0-9]{64}$/u.test(raw.cloudCheck.identity) || !privateAgentId.safeParse(raw.cloudCheck.destinationId).success ||
+        !Number.isSafeInteger(raw.cloudCheck.taskCapMicrousd) || raw.cloudCheck.taskCapMicrousd < 0 || typeof raw.cloudCheck.factory !== "function" ||
+        (!raw.syntheticInputApproval && !raw.publicInputApproval))) throw new Error("session_cloud_check_invalid");
     if (raw.syntheticInputApproval && (raw.syntheticInputApproval.privatePhaseSha256 !== sessionPhaseIdentity(privatePhase) ||
         !/^[a-f0-9]{64}$/u.test(raw.syntheticInputApproval.authoritySha256))) throw new Error("session_synthetic_approval_invalid");
     const publicInputApproval = raw.publicInputApproval ? { ...raw.publicInputApproval, webDestinations: [...raw.publicInputApproval.webDestinations] } : undefined;
@@ -338,7 +347,7 @@ export class GeneralAgentSession {
         ...(judgeModel ? [judgeModel.config.destinationId] : []), ...(options.cloudArm ? [options.cloudArm.destinationId] : []),
         ...(researchModels ? [researchModels.reader.config.destinationId, researchModels.planner.config.destinationId, researchModels.synthesiser.config.destinationId] : []),
         ...(options.publicPhase?.webDestinations ?? []), ...(options.publicInputApproval?.webDestinations ?? []),
-        ...(options.consultation ? [options.consultation.destinationId] : [])])];
+        ...(options.consultation ? [options.consultation.destinationId] : []), ...(options.cloudCheck ? [options.cloudCheck.destinationId] : [])])];
       const limits = { maxRequests: options.limits?.maxRequests ?? SESSION_LIMITS.maxRequests, maxElapsedMs: options.limits?.maxElapsedMs ?? SESSION_LIMITS.maxElapsedMs,
         maxFeeMicrousd: SESSION_LIMITS.maxFeeMicrousd };
       if (!Number.isSafeInteger(limits.maxRequests) || limits.maxRequests < 1 || limits.maxRequests > 1000 ||
@@ -348,8 +357,9 @@ export class GeneralAgentSession {
       // 10.b (decision 5): with an assist, the pool also holds the assists' worst case (ASSIST_WORST_CASE_ROWS).
       if (options.research && limits.maxRequests < researchBudgetTotal(options.research.budget ?? RESEARCH_PIPELINE_BUDGET) + options.privatePhase.contract.maxModelCalls +
           (options.publicPhase ? options.publicPhase.contract.maxModelCalls : 0) + (assistOption ? ASSIST_WORST_CASE_ROWS : 0)) return result("incomplete", "session_limits_invalid");
-      const expectedPolicy = { version: 1 as const, id: jobId, mode: options.consultation || options.cloudArm ? "cloud_help" as const : "private" as const, revision: 0, cancelled: false,
-        destinations, maxRequests: limits.maxRequests, maxFeeMicrousd: (options.consultation?.maxFeeMicrousd ?? 0) + (options.cloudArm?.maxFeeMicrousd ?? 0) };
+      // With the cloud check, the task cap bounds every cloud call of the task, a consultation's included (card section 4).
+      const expectedPolicy = { version: 1 as const, id: jobId, mode: options.consultation || options.cloudArm || options.cloudCheck ? "cloud_help" as const : "private" as const, revision: 0, cancelled: false,
+        destinations, maxRequests: limits.maxRequests, maxFeeMicrousd: options.cloudCheck ? options.cloudCheck.taskCapMicrousd : (options.consultation?.maxFeeMicrousd ?? 0) + (options.cloudArm?.maxFeeMicrousd ?? 0) };
       if (!policy) {
         try { store.createJob(expectedPolicy); }
         catch (error) { if (!String((error as { code?: string }).code).startsWith("SQLITE_CONSTRAINT")) throw error; }
@@ -368,6 +378,8 @@ export class GeneralAgentSession {
         syntheticInputApproval: options.syntheticInputApproval ?? null, privateModel: modelIdentity(privateModel.config), publicModel: publicModel ? modelIdentity(publicModel.config) : null, limits,
         // Spread only when set, so the identity of every pre-existing (no-arm) session stays byte-identical.
         ...(options.cloudArm ? { cloudArm: options.cloudArm } : {}), ...(judgeModel ? { judgeModel: modelIdentity(judgeModel.config) } : {}),
+        ...(options.cloudCheck ? { cloudCheck: { version: 1, identity: options.cloudCheck.identity, destinationId: options.cloudCheck.destinationId,
+          taskCapMicrousd: options.cloudCheck.taskCapMicrousd } } : {}),
         // H2b: the frozen pipeline protocol and the stage's model identities, spread only when configured.
         // 7a.2: a non-default role policy is bound through the protocol hash; the default leaves it unchanged.
         // 7b.3: a card's admission rates are bound (and the admission policy through the hash) only when set. 10.b (decision 6): an assist's
@@ -405,7 +417,8 @@ export class GeneralAgentSession {
         // The writer's phase alone answers a cut with the thinking-off retry (the harness review's B3, first lever, approved for the writer loop).
         const args: GeneralJobOptions = { jobId, contextId, imageId: options.imageId, store, broker: options.broker, checkpoints, model, ...phase, webDestinations, maxPublicFetches, sessionDeadlineMs,
           ...(contextId === privateContextId ? { lengthRetry: true } : {}),
-          ...(options.consultation && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}) };
+          ...(options.consultation && contextId === privateContextId ? { consultation: options.consultation.factory(contextId) } : {}),
+          ...(options.cloudCheck && contextId === privateContextId ? { cloudCheck: options.cloudCheck.factory(contextId) } : {}) };
         this.active = options.trustedHostRunnerFactory?.(args) ?? new GeneralAgentRunner(args);
         try { return await this.active.run(boundedSignal); } finally { this.active = undefined; }
       };

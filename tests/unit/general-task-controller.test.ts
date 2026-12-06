@@ -5,7 +5,10 @@ import { execFileSync } from "node:child_process";
 import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GENERAL_TASK_LIMITS, GENERAL_TASK_WEB_LIMITS, GeneralTaskController, VERDICT_RECEIPT_KEYS, VERDICT_RECEIPT_REVIEW_KEYS, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
+import { GENERAL_TASK_LIMITS, GENERAL_TASK_WEB_LIMITS, GeneralTaskController, VERDICT_RECEIPT_CHECKED_KEYS, VERDICT_RECEIPT_KEYS, VERDICT_RECEIPT_REVIEW_KEYS, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
+import { resolveCloudCheckProfile, type CloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import type { GeneralCloudCheckLedger } from "../../src/main/general-tasks/cloud-check-ledger";
+import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_PURPOSE, GeneralCloudCheck, cloudCheckSnapshotSha256, type CloudCheckFailingUnit } from "../../src/main/private-agent/cloud-check";
 import { DOCUMENT_REVIEW_APPLIER_PATH, DOCUMENT_REVIEW_ARTIFACTS, DOCUMENT_REVIEW_CHECK_ID, documentReviewApplierFile, documentReviewCheck,
   documentReviewInstructions } from "../../src/main/private-agent/document-review";
 import { buildDocxFromXml } from "../helpers/claims-fixtures";
@@ -2179,3 +2182,317 @@ describe("desktop document review in the view (backlog item 13b, part 3)", () =>
   });
 });
 
+// The cloud check (docs/experiments/cloud-check-card-2026-12-05.md, step 2) in the controller: which tasks take it, the export gate, the
+// override, the held run's verdict and the version 3 receipt. The writer is scripted: it records a check's events as the runner does, and no
+// request leaves the process (the profile's endpoint is a loopback address nothing listens on).
+const CHECK_ENV = { NODE_ENV: "test", SOAR_CLOUD_CHECK_ENDPOINT: "http://127.0.0.1:9/v1/chat/completions", SOAR_CLOUD_CHECK_LOOPBACK_FIXTURE: "true",
+  SOAR_CLOUD_CHECK_MODEL: "unit-checker", SOAR_CLOUD_CHECK_ACCOUNT_ID: "unit-account", SOAR_CLOUD_CHECK_CREDENTIAL_VERSION: "1", SOAR_CLOUD_CHECK_API_KEY: "unit-check-key",
+  SOAR_CLOUD_CHECK_INPUT_MICROUSD_PER_MILLION: "1000000", SOAR_CLOUD_CHECK_OUTPUT_MICROUSD_PER_MILLION: "4000000", SOAR_CLOUD_CHECK_TIMEOUT_MS: "5000",
+  SOAR_CLOUD_CHECK_PRIVATE_MARKERS: "Unit Owner|unit-private", SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "50000000", SOAR_CLOUD_CHECK_CAMPAIGN_ID: "unit-campaign",
+  SOAR_CLOUD_CHECK_LEDGER_DIR: tmpdir() };
+function unitCheckProfile(overrides: Record<string, string> = {}): CloudCheckProfile {
+  const profile = resolveCloudCheckProfile({ ...CHECK_ENV, ...overrides });
+  if (!profile) throw new Error("unit cloud check profile invalid");
+  return profile;
+}
+const FAILING: CloudCheckFailingUnit[] = [
+  { unit: "U2", file: "output/report.md", type: "sentence", text: "Revenue rose 40 percent.", kind: "number", status: "unsupported", reason: "No source gives 40.", rewrite: "Revenue rose." },
+  { unit: "U3", file: "output/report.md", type: "sentence", text: "The board approved it.", kind: "authority", status: "unbound" }];
+/** fixture() with the check's profile and a ledger, both switchable, and a writer that records one check call ending as `outcome`. */
+function checkedFixture() {
+  const f = fixture(), ledgers: string[] = [], plainRunner = f.options.testing!.runnerFactory!;
+  let profile: CloudCheckProfile | "invalid" | undefined = unitCheckProfile(), outcome: "passed" | "held" | "none" = "passed", report = "Checked report: 21 units.";
+  let heldBeforeSend: Record<string, unknown> | undefined, notShown = 0;
+  const ledger: GeneralCloudCheckLedger = { status: () => ({ open: true }), reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {},
+    scanHitStop: () => undefined, campaignCreatedAt: () => "2026-12-06T12:00:00.000Z" };
+  f.options.cloudCheckProfile = () => profile;
+  f.options.cloudCheckLedger = current => { ledgers.push(current.identity); return ledger; };
+  f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {
+    f.executions.push(args); const { store, jobId, contextId, checkpoints } = args, op = `checked_${f.executions.length}`;
+    store.append(jobId, { type: "model_started", contextId, operationId: op, promptProtocolSha256: digest("fixture-protocol") });
+    store.append(jobId, { type: "model_finished", contextId, operationId: op, finishReason: "stop", usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 0, cacheWriteTokens: 0 } });
+    const snapshot = checkpoints.save([...args.files, { path: args.contract.requiredArtifacts[0]!.path, bytes: Buffer.from(report) }]);
+    store.append(jobId, { type: "checkpoint", contextId, snapshot, sha256: checkpoints.fingerprint(snapshot) });
+    const checks = [{ id: "desktop_artifact_structure", passed: true }];
+    if (heldBeforeSend) {
+      // A hold before any send: one verdict, no call.
+      store.append(jobId, { type: "cloud_check_verdict", contextId, trigger: "finish", deliverableSha256: cloudCheckSnapshotSha256(snapshot.filter(file => file.path.startsWith("output/"))),
+        snapshotSha256: checkpoints.fingerprint(snapshot), outcome: "held", revise: false, calls: 0, ...heldBeforeSend });
+      store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+      return { status: "incomplete", reason: String(heldBeforeSend.hold), snapshot, checks, modelCalls: 1 };
+    }
+    if (outcome !== "none") {
+      // One check call as the runner records it: started, its dispatch row settled at USD 0.003, finished, then the verdict on these files.
+      const deliverableSha256 = cloudCheckSnapshotSha256(snapshot.filter(file => file.path.startsWith("output/"))), operationId = randomUUID();
+      store.append(jobId, { type: "cloud_check_started", contextId, operationId, call: 1, reask: false, trigger: "finish", deliverableSha256, bodySha256: digest("unit body"),
+        bodyBytes: 900, reservedMicrousd: 5000, priceProfileSha256: digest("unit price"), units: 3 });
+      const row = store.commit({ jobId, contextId, contextSha256: contextFingerprint(store.context(contextId)), packetSha256: digest("unit check packet"), destinationId: CLOUD_CHECK_DESTINATION_ID,
+        destinationSha256: digest("unit check destination"), purpose: CLOUD_CHECK_PURPOSE, policyRevision: store.policy(jobId).revision, reservedFeeMicrousd: 5000,
+        scan: { status: "complete", detector: "unit-rule-scanner" } }, () => {});
+      store.settle(row.id, 3000, digest("unit check reply"));
+      // `notShown` failing units did not fit the 32 KiB shown: the verdict counts them, and lists only the others.
+      const counts = { units: 3 + notShown, consequential: 2 + notShown, failing: outcome === "passed" ? 0 : FAILING.length + notShown };
+      store.append(jobId, { type: "cloud_check_finished", contextId, operationId, result: "settled", dispatchId: row.id, feeMicrousd: 3000, actualMicrousd: 3000, reply: "valid", counts });
+      store.append(jobId, { type: "cloud_check_verdict", contextId, trigger: "finish", deliverableSha256, snapshotSha256: checkpoints.fingerprint(snapshot), judged: true, revise: false, calls: 1, counts,
+        ...(outcome === "passed" ? { outcome: "passed" } : { outcome: "held", hold: "held_unsupported", cause: "revisions_exhausted", failing: FAILING }) });
+    }
+    if (outcome === "held") {
+      store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+      return { status: "incomplete", reason: "held_unsupported", snapshot, checks, modelCalls: 1 };
+    }
+    store.append(jobId, { type: "completed", contextId, snapshot, checks, verifiedSnapshotSha256: checkpoints.fingerprint(snapshot) });
+    store.append(jobId, { type: "run_ended", contextId, cleanupConfirmed: true, elapsedMs: 12 });
+    return { status: "completed", reason: "unit_fixture", snapshot, checks, modelCalls: 1 };
+  } });
+  const stored = (id: string) => JSON.parse((f.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(id) as { value: string }).value);
+  const write = (id: string, value: unknown) => f.db.prepare("UPDATE general_tasks SET value=? WHERE id=?").run(canonical(value), id);
+  const registryRow = (receipt: Buffer, id: string) => {
+    const path = join(f.root, `receipt-${id}.json`); writeFileSync(path, receipt);
+    return JSON.parse(execFileSync("python3", ["-I", resolve(__dirname, "..", "..", "scripts", "registry-row.py"), "--verdict-file", path, "--id", `oaj-${id}`, "--batch", "owner-real-jobs",
+      "--task", `owner-${id}`, "--family", "document_review", "--exposure", "fresh", "--verdict-by", "owner", "--lesson", "unit"], { cwd: resolve(__dirname, "..", ".."), encoding: "utf8" }));
+  };
+  return { f, ledgers, stored, write, registryRow, plainRunner, set profile(value: CloudCheckProfile | "invalid" | undefined) { profile = value; },
+    set outcome(value: "passed" | "held" | "none") { outcome = value; }, set report(value: string) { report = value; },
+    set heldBeforeSend(value: Record<string, unknown> | undefined) { heldBeforeSend = value; }, set notShown(value: number) { notShown = value; } };
+}
+
+describe("the cloud check in the controller (cloud-check card, step 2)", () => {
+  it("binds every new task but a review to the profile, gives the writer the check under the task cap, and refuses a start on another profile", async () => {
+    const c = checkedFixture(), { f } = c;
+    c.profile = undefined;
+    const plain = f.create();
+    expect(plain.cloudCheck).toBeUndefined(); expect(c.stored(plain.id)).not.toHaveProperty("cloudCheck");
+    c.profile = unitCheckProfile();
+    const task = f.create(), record = c.stored(task.id);
+    expect(record.cloudCheck).toEqual({ identity: unitCheckProfile().identity, model: "unit-checker" });
+    expect(record.configurationIdentity).not.toBe(c.stored(plain.id).configurationIdentity);
+    expect(record.attestationIdentity).not.toBe(c.stored(plain.id).attestationIdentity);
+    expect(task.cloudCheck).toEqual({ model: "unit-checker", state: "not_checked", calls: 0, settledMicrousd: 0, reservedMicrousd: 0, note: expect.stringContaining("No deliverable has reached the check"), failing: [], failingCount: 0,
+      exportMode: "ask", verdictOpen: false });
+    // Nothing of the profile is kept on the task but its identity digest and the model name.
+    for (const secret of ["unit-check-key", "unit-account", "Unit Owner", "unit-private", "127.0.0.1:9", "unit-campaign"]) expect(canonical(record)).not.toContain(secret);
+    // A partly set profile, or one without its ledger, refuses a new task rather than run it unchecked.
+    c.profile = "invalid";
+    expect(() => f.create()).toThrow("general_task_cloud_check_profile_invalid");
+    c.profile = unitCheckProfile(); const ledger = f.options.cloudCheckLedger; f.options.cloudCheckLedger = undefined;
+    expect(() => f.create()).toThrow("general_task_cloud_check_profile_invalid");
+    // A checked task starts only on the very profile it was created with: not without one, not on a changed one, not without its ledger.
+    expect(() => f.controller.start(task.id)).toThrow("general_task_configuration_changed");
+    f.options.cloudCheckLedger = ledger;
+    for (const other of [undefined, "invalid" as const, unitCheckProfile({ SOAR_CLOUD_CHECK_PRIVATE_MARKERS: "Another Owner" }), unitCheckProfile({ SOAR_CLOUD_CHECK_MODEL: "other-checker" })]) {
+      c.profile = other; expect(() => f.controller.start(task.id)).toThrow("general_task_configuration_changed");
+    }
+    // A task created before the profile was set runs unchecked under the private policy, even with the profile set now.
+    c.profile = unitCheckProfile(); c.outcome = "none";
+    f.controller.start(plain.id); await f.controller.wait(plain.id);
+    expect(f.executions[0]!.cloudCheck).toBeUndefined();
+    expect(f.executions[0]!.store.policy(plain.id)).toMatchObject({ mode: "private", maxFeeMicrousd: 0 });
+    expect(f.controller.get(plain.id)).toMatchObject({ status: "submitted" }); expect(f.controller.get(plain.id).cloudCheck).toBeUndefined();
+    c.outcome = "passed";
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const args = f.executions[1]!;
+    expect(args.cloudCheck).toBeInstanceOf(GeneralCloudCheck);
+    expect(c.ledgers).toEqual([unitCheckProfile().identity]);
+    const policy = args.store.policy(task.id);
+    expect(policy).toMatchObject({ mode: "cloud_help", maxFeeMicrousd: 8_000_000 }); expect(policy.destinations).toContain(CLOUD_CHECK_DESTINATION_ID);
+    // A document review is never checked, even with the profile set.
+    const { f: reviewing, create } = await reviewFixture();
+    reviewing.options.cloudCheckProfile = () => unitCheckProfile(); reviewing.options.cloudCheckLedger = () => { throw new Error("unit: a review takes no ledger"); };
+    const review = create();
+    expect(review.cloudCheck).toBeUndefined();
+    expect(JSON.parse((reviewing.db.prepare("SELECT value FROM general_tasks WHERE id=?").get(review.id) as { value: string }).value)).not.toHaveProperty("cloudCheck");
+  });
+
+  it("says in its availability whether new tasks are checked and by which model, or why they are refused", async () => {
+    const c = checkedFixture(), { f } = c;
+    c.profile = undefined;
+    expect((await f.controller.availability()).cloudCheck).toBeUndefined();
+    c.profile = unitCheckProfile();
+    expect((await f.controller.availability()).cloudCheck).toEqual({ available: true, model: "unit-checker", reason: expect.stringContaining("checked by a cloud model") });
+    c.profile = "invalid";
+    const refused = { available: false, reason: expect.stringContaining("incomplete or invalid, so new tasks other than a document review are refused") };
+    expect((await f.controller.availability()).cloudCheck).toEqual(refused);
+    c.profile = unitCheckProfile(); const ledger = f.options.cloudCheckLedger; f.options.cloudCheckLedger = undefined;
+    expect((await f.controller.availability()).cloudCheck).toEqual(refused);
+    f.options.cloudCheckLedger = ledger; f.options.cloudCheckProfile = () => { throw new Error("unit: unreadable profile"); };
+    expect((await f.controller.availability()).cloudCheck).toEqual(refused);
+  });
+
+  it("names a scan hit's rules in its note, never the text that hit, and explains a ledger's, a broker's or an extraction's refusal", async () => {
+    const c = checkedFixture(), { f } = c;
+    const noteFor = async (held: Record<string, unknown>) => {
+      c.heldBeforeSend = held; const task = f.create();
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      const view = f.controller.get(task.id);
+      expect(view.status).toBe("incomplete"); expect(view.cloudCheck).toMatchObject({ state: held.hold, calls: 0, failing: [], verdictOpen: true });
+      return view.cloudCheck!.note;
+    };
+    expect(await noteFor({ hold: "check_refused", cause: "scan_hit", rules: ["email", "private_marker"] }))
+      .toBe("The check's scan found a private marker and an e-mail address in the request, so nothing was sent.");
+    expect(await noteFor({ hold: "check_refused", cause: "scan_hit", rules: ["local_path", "credential", "email"] }))
+      .toBe("The check's scan found a credential, a local path and an e-mail address in the request, so nothing was sent.");
+    expect(await noteFor({ hold: "check_refused", cause: "scan_hit", rules: ["endpoint_address"] }))
+      .toBe("The check's scan found an endpoint address in the request, so nothing was sent.");
+    // A rule the host does not name is dropped; with none left, the general note stands.
+    expect(await noteFor({ hold: "check_refused", cause: "scan_hit", rules: ["Quillon Ashgrove"] })).toContain("a credential, a private marker, a local path, an endpoint address or an e-mail address");
+    expect(await noteFor({ hold: "check_refused", cause: "broker_packet_scan_incomplete_or_blocked" })).toBe("The broker's own scan refused the check's request, so nothing was sent.");
+    expect(await noteFor({ hold: "check_unavailable", cause: "broker_destination_not_allowed" })).toBe("The broker refused the check's request before sending it, so nothing was sent.");
+    for (const cause of ["ledger_allocation_spent", "ledger_amount_mismatch"]) expect(await noteFor({ hold: "check_unavailable", cause })).toBe("The check's ledger refused the call, so nothing was sent.");
+    expect(await noteFor({ hold: "check_unavailable", cause: "extraction_mismatch" })).toContain("did not answer for exactly the files");
+    expect(await noteFor({ hold: "check_unavailable", cause: "unit_unknown_cause" })).toBeUndefined();
+  });
+
+  it("counts every failing unit of the verdict, those too large to show included, in the view, the override and the receipt", async () => {
+    const c = checkedFixture(), { f } = c; c.outcome = "held"; c.notShown = 3;
+    const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
+    const check = f.controller.get(task.id).cloudCheck!;
+    expect(check).toMatchObject({ state: "held_unsupported", failingCount: FAILING.length + 3, exportMode: "ask" }); expect(check.failing).toHaveLength(FAILING.length);
+    f.controller.recordCloudCheckOverride(task.id);
+    expect(c.stored(task.id).cloudCheckOverrides).toEqual([expect.objectContaining({ failingUnits: FAILING.length + 3 })]);
+    f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 1, interventions: 0, exportedThroughApp: true });
+    expect(JSON.parse(f.controller.verdictReceipt(task.id).bytes.toString("utf8")).cloudCheck).toMatchObject({ outcome: "held_unsupported", failingUnits: FAILING.length + 3,
+      override: { count: 1, failingUnits: FAILING.length + 3 } });
+  });
+
+  it("writes a held run's receipt with no failing units when its last verdict judged nothing, even when its owner accepts it", async () => {
+    const c = checkedFixture(), { f } = c;
+    for (const held of [{ hold: "check_unavailable", cause: "extraction_unavailable" }, { hold: "held_unsupported", cause: "calls_exhausted" }]) {
+      c.heldBeforeSend = held; const task = f.create();
+      f.controller.start(task.id); await f.controller.wait(task.id);
+      f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 2, interventions: 0, exportedThroughApp: false });
+      const bytes = f.controller.verdictReceipt(task.id).bytes;
+      expect(JSON.parse(bytes.toString("utf8")), held.cause).toMatchObject({ version: 3, arm: "local-standard-check-held", runStatus: "incomplete", terminalCause: held.hold,
+        cloudCheck: { calls: 0, outcome: held.hold, failingUnits: null, override: null, usd: 0 } });
+      expect(c.registryRow(bytes, `held-${held.cause}`), held.cause).toMatchObject({ arm: "local-standard-check-held", outcome: "accepted",
+        cloudCheck: { outcome: held.hold, failingUnits: null } });
+    }
+  });
+
+  it("exports the files that passed and writes a version 3 receipt with the check's calls, outcome and USD, which registry-row.py rows", async () => {
+    const c = checkedFixture(), { f } = c, task = f.create();
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const done = f.controller.get(task.id);
+    expect(done.status).toBe("submitted");
+    expect(done.cloudCheck).toEqual({ model: "unit-checker", state: "passed", calls: 1, settledMicrousd: 3000, reservedMicrousd: 0, failing: [], failingCount: 0, exportMode: "checked", verdictOpen: false });
+    const ref = { id: task.id, path: done.artifacts[0]!.path, sha256: done.artifacts[0]!.sha256 };
+    expect(f.controller.artifact(ref).bytes.toString()).toBe("Checked report: 21 units.");
+    expect(f.controller.bundle({ id: task.id, manifestSha256: done.bundle!.manifestSha256 }).bytes.readUInt32LE(0)).toBe(0x04034b50);
+    // Nothing to override on checked files.
+    expect(() => f.controller.recordCloudCheckOverride(task.id)).toThrow("general_task_cloud_check_override_denied");
+    f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 4, interventions: 0, exportedThroughApp: true });
+    const receipt = f.controller.verdictReceipt(task.id), text = receipt.bytes.toString("utf8"), parsed = JSON.parse(text);
+    expect(Object.keys(parsed).sort()).toEqual([...VERDICT_RECEIPT_CHECKED_KEYS].sort());
+    expect(parsed).toMatchObject({ version: 3, arm: "local-standard-checked", runStatus: "submitted", usd: 0.003, failedDispatches: 0, unknownDispatches: 0,
+      cloudModel: null, cloudApi: null, cloudCheck: { model: "unit-checker", calls: 1, outcome: "passed", failingUnits: 0, override: null, usd: 0.003 } });
+    for (const secret of ["unit-check-key", "unit-account", "Unit Owner", "127.0.0.1", "unit-campaign", "Checked report", "report.md"]) expect(text).not.toContain(secret);
+    const row = c.registryRow(receipt.bytes, "checked-pass");
+    expect(row).toMatchObject({ arm: "local-standard-checked", outcome: "accepted", usd: 0.003, cloudCheck: { model: "unit-checker", calls: 1, outcome: "passed", failingUnits: 0, override: null, usd: 0.003 } });
+    // A pass covers the files that passed: once they change, export and the bundle ask again.
+    const args = f.executions[0]!, changed = args.checkpoints.save([...args.files, { path: "output/report.md", bytes: Buffer.from("Edited after the pass.") }]);
+    args.store.append(task.id, { type: "checkpoint", contextId: args.contextId, snapshot: changed, sha256: args.checkpoints.fingerprint(changed) });
+    const edited = f.controller.get(task.id), editedRef = { id: task.id, path: edited.artifacts[0]!.path, sha256: edited.artifacts[0]!.sha256 };
+    expect(edited.cloudCheck).toMatchObject({ exportMode: "ask", failing: [], note: expect.stringContaining("changed after their last check") });
+    expect(() => f.controller.artifact(editedRef)).toThrow("general_task_cloud_check_export_denied");
+    expect(() => f.controller.bundle({ id: task.id, manifestSha256: edited.bundle!.manifestSha256 })).toThrow("general_task_cloud_check_export_denied");
+    expect(f.controller.artifact(editedRef, "preview").bytes.toString()).toBe("Edited after the pass.");
+    // An unchecked task keeps its version 1 receipt with no check in it.
+    c.profile = undefined; c.outcome = "none";
+    const plain = f.create(); f.controller.start(plain.id); await f.controller.wait(plain.id);
+    f.controller.recordVerdict({ id: plain.id, decision: "accept", ownerMinutes: 1, interventions: 0, exportedThroughApp: false });
+    const first = JSON.parse(f.controller.verdictReceipt(plain.id).bytes.toString("utf8"));
+    expect(first).toMatchObject({ version: 1, arm: "local-standard" }); expect(first).not.toHaveProperty("cloudCheck");
+  });
+
+  it("asks before a held task's files leave: a preview only, then one override for these very files, which the receipt records", async () => {
+    const c = checkedFixture(), { f } = c; c.outcome = "held";
+    const task = f.create(); f.controller.start(task.id); await f.controller.wait(task.id);
+    const held = f.controller.get(task.id), check = held.cloudCheck!;
+    expect(held).toMatchObject({ status: "incomplete", reason: expect.stringContaining("so the run was held"), canResume: false });
+    expect(c.stored(task.id)).toMatchObject({ status: "incomplete", reason: "held_unsupported" });
+    expect(check).toMatchObject({ state: "held_unsupported", calls: 1, settledMicrousd: 3000, failingCount: 2, exportMode: "ask", verdictOpen: true });
+    expect(check).not.toHaveProperty("note"); expect(check).not.toHaveProperty("override");
+    expect(check.failing).toEqual([
+      { unit: "U2", file: "output/report.md", text: "Revenue rose 40 percent.", kind: "number", status: "unsupported", reason: "No source gives 40.", rewrite: "Revenue rose." },
+      { unit: "U3", file: "output/report.md", text: "The board approved it.", kind: "authority", status: "unbound" }]);
+    const ref = { id: task.id, path: held.artifacts[0]!.path, sha256: held.artifacts[0]!.sha256 }, bundleRef = { id: task.id, manifestSha256: held.bundle!.manifestSha256 };
+    // The gate: no export and no bundle of unchecked files; the app's own preview still reads them.
+    expect(() => f.controller.artifact(ref)).toThrow("general_task_cloud_check_export_denied");
+    expect(() => f.controller.artifact(ref, "export")).toThrow("general_task_cloud_check_export_denied");
+    expect(() => f.controller.bundle(bundleRef)).toThrow("general_task_cloud_check_export_denied");
+    expect(f.controller.artifact(ref, "preview").bytes.toString()).toBe("Checked report: 21 units.");
+    // The user's choice through the ask is recorded once for these files, with the failing units then listed and the check's state.
+    const before = c.stored(task.id).updatedAt, after = f.controller.recordCloudCheckOverride(task.id);
+    expect(after.cloudCheck).toMatchObject({ exportMode: "override", override: { failingUnits: 2, recordedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/u) } });
+    expect(c.stored(task.id).cloudCheckOverrides).toEqual([{ recordedAt: expect.any(Number), deliverableSha256: cloudCheckSnapshotSha256([{ path: ref.path, sha256: ref.sha256 }]),
+      failingUnits: 2, state: "held_unsupported" }]);
+    expect(c.stored(task.id).updatedAt).toBe(before);
+    expect(f.controller.artifact(ref).bytes.toString()).toBe("Checked report: 21 units.");
+    expect(f.controller.bundle(bundleRef).bytes.readUInt32LE(0)).toBe(0x04034b50);
+    expect(() => f.controller.recordCloudCheckOverride(task.id)).toThrow("general_task_cloud_check_override_denied");
+    // The held run takes the owner's verdict, and its receipt records the check, its failing units, the override and the check's USD under a
+    // -check-held arm: a held run never reads as checked, not even when its owner accepts it.
+    f.controller.recordVerdict({ id: task.id, decision: "reject", ownerMinutes: 6, interventions: 1, exportedThroughApp: true });
+    expect(f.controller.get(task.id).cloudCheck!.verdictOpen).toBe(true);
+    expect(() => f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 6, interventions: 1, exportedThroughApp: true })).toThrow("general_task_verdict_recorded");
+    const receipt = JSON.parse(f.controller.verdictReceipt(task.id).bytes.toString("utf8"));
+    expect(receipt).toMatchObject({ version: 3, arm: "local-standard-check-held", runStatus: "incomplete", terminalCause: "held_unsupported", usd: 0.003,
+      cloudCheck: { model: "unit-checker", calls: 1, outcome: "held_unsupported", failingUnits: 2, override: { count: 1, failingUnits: 2, state: "held_unsupported" }, usd: 0.003 } });
+    expect(c.registryRow(f.controller.verdictReceipt(task.id).bytes, "checked-held")).toMatchObject({ arm: "local-standard-check-held", outcome: "rejected", runStatus: "incomplete",
+      terminalCause: "held_unsupported", cloudCheck: { outcome: "held_unsupported", failingUnits: 2, override: { count: 1, failingUnits: 2, state: "held_unsupported" } } });
+    // An override covers the files it was recorded for: changed files ask again, and list no failing units from the other files' verdict.
+    const args = f.executions[0]!, changed = args.checkpoints.save([...args.files, { path: "output/report.md", bytes: Buffer.from("Edited after the check.") }]);
+    args.store.append(task.id, { type: "checkpoint", contextId: args.contextId, snapshot: changed, sha256: args.checkpoints.fingerprint(changed) });
+    const edited = f.controller.get(task.id), editedRef = { id: task.id, path: edited.artifacts[0]!.path, sha256: edited.artifacts[0]!.sha256 };
+    expect(edited.cloudCheck).toMatchObject({ exportMode: "ask", failing: [], failingCount: 0, note: expect.stringContaining("changed after their last check") });
+    expect(edited.cloudCheck).not.toHaveProperty("override");
+    expect(() => f.controller.artifact(editedRef)).toThrow("general_task_cloud_check_export_denied");
+    f.controller.recordCloudCheckOverride(task.id);
+    expect(f.controller.artifact(editedRef).bytes.toString()).toBe("Edited after the check.");
+    // The receipt's failing units are the run's verdict's own: edits after the run do not change them.
+    expect(JSON.parse(f.controller.verdictReceipt(task.id).bytes.toString("utf8")).cloudCheck).toMatchObject({ outcome: "held_unsupported", failingUnits: 2,
+      override: { count: 2, failingUnits: 0, state: "held_unsupported" } });
+    // At most sixteen overrides: a task that has them can no longer export changed files as they are.
+    const again = args.checkpoints.save([...args.files, { path: "output/report.md", bytes: Buffer.from("Edited a second time.") }]);
+    args.store.append(task.id, { type: "checkpoint", contextId: args.contextId, snapshot: again, sha256: args.checkpoints.fingerprint(again) });
+    const full = c.stored(task.id), old = (full.cloudCheckOverrides as unknown[])[0];
+    c.write(task.id, { ...full, cloudCheckOverrides: Array.from({ length: 16 }, () => old) });
+    expect(f.controller.get(task.id).cloudCheck).toMatchObject({ exportMode: "ask" });
+    expect(() => f.controller.recordCloudCheckOverride(task.id)).toThrow("general_task_cloud_check_override_denied");
+    c.write(task.id, { ...full, cloudCheckOverrides: Array.from({ length: 15 }, () => old) });
+    f.controller.recordCloudCheckOverride(task.id);
+    expect(c.stored(task.id).cloudCheckOverrides).toHaveLength(16);
+  });
+
+  it("gives no verdict to a checked task stopped for another reason, and keeps its record's check fields strict", async () => {
+    const c = checkedFixture(), { f } = c; c.outcome = "none";
+    // A checked task whose writer stopped before any check: no verdict, and its unchecked files ask before export.
+    f.options.testing!.runnerFactory = c.plainRunner;
+    const task = f.create(); f.failModel = true;
+    f.controller.start(task.id); await f.controller.wait(task.id);
+    const stopped = f.controller.get(task.id);
+    expect(c.stored(task.id)).toMatchObject({ status: "incomplete", reason: "model_unavailable" });
+    expect(stopped.cloudCheck).toMatchObject({ state: "not_checked", exportMode: "ask", verdictOpen: false });
+    expect(() => f.controller.recordVerdict({ id: task.id, decision: "accept", ownerMinutes: 1, interventions: 0, exportedThroughApp: false })).toThrow("general_task_verdict_denied");
+    // An override needs files to export and a check to override.
+    expect(() => f.controller.recordCloudCheckOverride(task.id)).toThrow("general_task_cloud_check_override_denied");
+    c.profile = undefined;
+    const plain = f.create();
+    expect(() => f.controller.recordCloudCheckOverride(plain.id)).toThrow("general_task_cloud_check_override_denied");
+    // The record's check fields: never on a version 1 record, overrides only on a checked task, at most sixteen, each complete.
+    c.profile = unitCheckProfile();
+    const checked = f.create(), record = c.stored(checked.id), override = { recordedAt: 1, deliverableSha256: digest("files"), failingUnits: 0, state: "held_unsupported" };
+    for (const broken of [{ ...record, version: 1 }, { ...record, cloudCheck: { ...record.cloudCheck, identity: "short" } }, { ...record, cloudCheck: { ...record.cloudCheck, model: "" } },
+      { ...c.stored(plain.id), cloudCheckOverrides: [override] }, { ...record, cloudCheckOverrides: Array.from({ length: 17 }, () => override) },
+      { ...record, cloudCheckOverrides: [{ ...override, failingUnits: -1 }] }, { ...record, cloudCheckOverrides: [{ ...override, deliverableSha256: "files" }] },
+      // Refused whole: null, an extra key, an unknown state, a negative or fractional time.
+      { ...record, cloudCheck: null }, { ...record, cloudCheck: { ...record.cloudCheck, endpoint: "unit" } }, { ...record, cloudCheckOverrides: null },
+      { ...record, cloudCheckOverrides: [{ ...override, state: "unit_state" }] }, { ...record, cloudCheckOverrides: [{ ...override, recordedAt: -1 }] },
+      { ...record, cloudCheckOverrides: [{ ...override, recordedAt: 1.5 }] }, { ...record, cloudCheckOverrides: [{ ...override, note: "extra" }] },
+      { ...record, cloudCheck: { ...record.cloudCheck, model: "a//b" } }]) {
+      const id = broken.id === plain.id ? plain.id : checked.id, original = c.stored(id);
+      c.write(id, broken); expect(() => f.controller.get(id)).toThrow("general_task_record_invalid"); c.write(id, original);
+    }
+    c.write(checked.id, { ...record, cloudCheckOverrides: Array.from({ length: 16 }, () => override) });
+    expect(f.controller.get(checked.id).cloudCheck).toMatchObject({ exportMode: "ask" });
+  });
+});

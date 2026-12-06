@@ -15,13 +15,15 @@ describe("preload general-task bridge", () => {
     // The renderer's `SoarRendererApi` is `Partial<SoarGeneralTaskApi>`, so only this check proves the bridge carries each method.
     const methods: (keyof SoarGeneralTaskApi)[] = ["getGeneralTaskAvailability", "chooseGeneralTaskInputs", "createGeneralTask", "listGeneralTasks", "getGeneralTask", "startGeneralTask", "pauseGeneralTask",
       "resumeGeneralTask", "cancelGeneralTask", "previewGeneralTaskConsultation", "decideGeneralTaskConsultation", "readGeneralTaskArtifact", "exportGeneralTaskArtifact", "exportGeneralTaskBundle",
-      "recordGeneralTaskVerdict", "exportGeneralTaskVerdictReceipt", "subscribeGeneralTasks"];
+      "recordGeneralTaskVerdict", "exportGeneralTaskVerdictReceipt", "overrideGeneralTaskCloudCheck", "subscribeGeneralTasks"];
     for (const name of methods) expect(typeof api[name], name).toBe("function");
     const verdict = { id: "00000000-0000-4000-8000-000000000101", decision: "accept", ownerMinutes: 8, interventions: 1, exportedThroughApp: true };
     api.recordGeneralTaskVerdict(verdict);
     expect(electron.invoke).toHaveBeenLastCalledWith(channels.recordVerdict, verdict);
     api.exportGeneralTaskVerdictReceipt(verdict.id);
     expect(electron.invoke).toHaveBeenLastCalledWith(channels.exportVerdictReceipt, verdict.id);
+    api.overrideGeneralTaskCloudCheck(verdict.id);
+    expect(electron.invoke).toHaveBeenLastCalledWith(channels.cloudCheckOverride, verdict.id);
     api.exportGeneralTaskBundle({ id: verdict.id, manifestSha256: "a".repeat(64) });
     expect(electron.invoke).toHaveBeenLastCalledWith(channels.exportBundle, { id: verdict.id, manifestSha256: "a".repeat(64) });
     // Backlog item 13b, part 3: the picker's one option goes through when given, and a plain call stays without a payload.

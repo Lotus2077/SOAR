@@ -77,7 +77,8 @@ export function registerGeneralTaskIpc({ controller, authority }: {
   handle(channels.decideConsultation, value => controller.decideConsultation(parse(GeneralTaskConsultationDecisionSchema, value)));
   handle(channels.readArtifact, async value => {
     const ref = parse(GeneralTaskArtifactRefSchema, value);
-    const artifact = await controller.artifact(ref);
+    // A preview reads the file into the app's own view, so the cloud check's export gate does not apply; every export below passes it.
+    const artifact = await controller.artifact(ref, "preview");
     const maximum = 128 * 1024;
     const textExtension = /\.(?:md|markdown|txt|csv|tsv|json|html?|xml|ya?ml|log)$/iu.test(ref.path);
     let text: string | null = null;
@@ -112,6 +113,8 @@ export function registerGeneralTaskIpc({ controller, authority }: {
   });
   // The owner's verdict: a strict, free-text-free payload; the controller admits it once, on a submitted task.
   handle(channels.recordVerdict, value => controller.recordVerdict(parse(GeneralTaskVerdictInputSchema, value)));
+  // The cloud check's ask: the override is recorded once, before any export of a stopped task's unchecked files.
+  handle(channels.cloudCheckOverride, value => controller.recordCloudCheckOverride(parse(GeneralTaskIdSchema, value)));
   handle(channels.exportVerdictReceipt, async (value, assertCurrent) => {
     const id = parse(GeneralTaskIdSchema, value);
     // Resolve before showing a native dialog and again after its asynchronous wait, as for every export.

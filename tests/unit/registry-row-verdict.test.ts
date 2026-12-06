@@ -140,9 +140,11 @@ describe("registry verdict rows", { timeout: 30_000 }, () => {
       [receipt({ path: "/Users/someone/Documents/contract.docx" }), /unknown key 'path'/u],
       [receipt({ url: "https://example.org/source" }), /unknown key 'url'/u],
       [receipt({ outputName: "report.md" }), /unknown key 'outputName'/u],
-      [receipt({ version: 3 }), /version is not 1 or 2/u],
-      [receipt({ version: true }), /version is not 1 or 2/u],
-      [receipt({ version: "1" }), /version is not 1 or 2/u],
+      [receipt({ version: 4 }), /version is not 1, 2 or 3/u],
+      [receipt({ version: true }), /version is not 1, 2 or 3/u],
+      [receipt({ version: "1" }), /version is not 1, 2 or 3/u],
+      // Version 3 is a cloud-checked task's receipt (tests/unit/registry-row-cloud-check.test.ts): it needs its check.
+      [receipt({ version: 3 }), /missing key 'cloudCheck'/u],
       // Backlog item 13b: version 2 is a document review's receipt alone, with the owner's transport waiver on the heavy profile.
       [receipt({ version: 2 }), /missing key 'transport'/u],
       [receipt({ transport: "owner_waived" }), /unknown key 'transport'/u],

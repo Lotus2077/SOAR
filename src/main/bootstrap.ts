@@ -36,6 +36,8 @@ import { PatchRunController } from "./patch-runs/controller";
 import { loadPatchRuntimeConfig } from "./patch-runs/config";
 import { GeneralTaskController } from "./general-tasks/controller";
 import { resolveConsultantProfile } from "./general-tasks/consultant-config";
+import { cloudCheckProfileState } from "./general-tasks/cloud-check-config";
+import { openCloudCheckLedger, type CloudCheckLedgerHandle } from "./general-tasks/cloud-check-ledger";
 import { registerGeneralTaskIpc } from "./general-tasks-ipc";
 import { generalTaskRuntimeIdentity } from "./general-task-runtime";
 import { GENERAL_TASK_IPC_CHANNELS } from "../shared/general-task-contracts";
@@ -104,6 +106,9 @@ export async function bootstrap(options: { userDataFolder?: UserDataFolder } = {
   let disposed = false;
   let patchRuns: PatchRunController | undefined;
   let generalTasks: GeneralTaskController | undefined;
+  /** The cloud check's ledger file, opened once for the profile's identity and closed with the app. */
+  let cloudCheckLedger: { identity: string; handle: CloudCheckLedgerHandle } | undefined;
+  const closeCloudCheckLedger = () => { try { cloudCheckLedger?.handle.close(); } catch { /* Closing never blocks a quit. */ } cloudCheckLedger = undefined; };
   let unregisterGeneralTaskIpc: (() => void) | undefined;
   let closeOperation: Promise<void> | undefined;
 
@@ -162,14 +167,26 @@ export async function bootstrap(options: { userDataFolder?: UserDataFolder } = {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(PATCH_RUN_IPC_CHANNELS.patchRunUpdate, snapshot);
     });
     let powerSave: number | undefined;
+    const generalTasksRoot = path.join(path.dirname(databasePath), "general-tasks");
     generalTasks = new GeneralTaskController({
       database,
-      dataRoot: path.join(path.dirname(databasePath), "general-tasks"),
+      dataRoot: generalTasksRoot,
       // Outside the beta folder the research flag stays off, whatever a settings file says after start.
       config: () => withResearchBetaFolder(loadConfig({ appPath: app.getAppPath(), userDataPath }), userDataFolder),
       imageId: () => loadConfig({ appPath: app.getAppPath(), userDataPath }).generalTaskImageId,
       runtimeIdentity: () => generalTaskRuntimeIdentity(app.getAppPath(), !app.isPackaged && process.env.ELECTRON_RENDERER_URL !== undefined),
       consultantProfile: () => resolveConsultantProfile(),
+      // The cloud check (docs/experiments/cloud-check-card-2026-12-05.md): off unless its profile is set in the launch shell. Its ledger is
+      // main's budget ledger on its own file, in the directory the profile names, never soar.sqlite.
+      cloudCheckProfile: () => cloudCheckProfileState(),
+      cloudCheckLedger: profile => {
+        if (cloudCheckLedger?.identity !== profile.identity) {
+          closeCloudCheckLedger();
+          // The profile names the ledger's directory, so every data folder launched with it shares one ledger and one allocation.
+          cloudCheckLedger = { identity: profile.identity, handle: openCloudCheckLedger(profile.ledgerDirectory, profile) };
+        }
+        return cloudCheckLedger.handle;
+      },
       // PR-B: keep the machine from suspending while a task runs.
       onActivity: active => {
         if (active && powerSave === undefined) powerSave = powerSaveBlocker.start("prevent-app-suspension");
@@ -267,6 +284,7 @@ export async function bootstrap(options: { userDataFolder?: UserDataFolder } = {
           unregisterGeneralTaskIpc?.();
           unregisterGeneralTaskIpc = undefined;
           await generalTasks?.close();
+          closeCloudCheckLedger();
           await patchRuns?.close();
           if (mainWindow !== undefined && !mainWindow.isDestroyed()) {
             mainWindow.destroy();
@@ -283,6 +301,7 @@ export async function bootstrap(options: { userDataFolder?: UserDataFolder } = {
     unregisterIpc?.();
     unregisterGeneralTaskIpc?.();
     await generalTasks?.close();
+    closeCloudCheckLedger();
     await patchRuns?.close();
     if (mainWindow !== undefined && !mainWindow.isDestroyed()) {
       mainWindow.destroy();

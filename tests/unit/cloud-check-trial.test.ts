@@ -11,7 +11,7 @@ import { CLOUD_CHECK_PURPOSE, cloudCheckDeliverableSha256, prepareCloudCheck } f
 import type { CloudCheckExtraction } from "../../src/main/private-agent/cloud-check-extract";
 import { digest } from "../../src/main/private-agent/contracts";
 import { workspaceInputPath } from "../../scripts/cloud-check-harness";
-import { RERUN_SUFFIX, armUnits, batchStop, checkFigures, ledgerIssue, metricTotal, parsePlan, parseTrialArguments, readPlanTasks, rebuildArms, registerTrial, runTrial,
+import { RERUN_SUFFIX, armUnits, batchStop, checkFigures, earnsRerun, ledgerIssue, metricTotal, parsePlan, parseTrialArguments, readPlanTasks, rebuildArms, registerTrial, runTrial,
   trialRegistration, worstCallMicrousd, type RebuiltArm, type RunRecord, type TrialDependencies, type TrialHost, type TrialSignal } from "../../scripts/cloud-check-trial";
 import { IDLE_RETRY_MS, SIGNAL_REPEAT_MS } from "../../scripts/experiment-launcher";
 
@@ -349,6 +349,14 @@ describe("the figures and the stop rules", () => {
     expect(batchStop([lost(), record({}, { flaggedRerunOf: "D01-1", armA: null }), missed()], "dry_run", true)).toBe("drafts");
     expect(batchStop([lost(), missed()], "dry_run", false)).toBe("drafts");
   });
+  it("never give a flagged rerun a rerun of its own, whether it was held, lost or cancelled", () => {
+    const ends: [string, Partial<RunRecord["check"]>, Partial<RunRecord>][] = [["held", { infrastructureHold: true }, {}], ["lost", {}, { lost: "runtime_lost" }],
+      ["cancelled", {}, { cancelledByOwner: true }]];
+    for (const [end, check, rest] of ends) {
+      expect(earnsRerun(record(check, rest)), end).toBe(true);
+      expect(earnsRerun(record(check, { ...rest, flaggedRerunOf: "D01-1" })), end).toBe(false);
+    }
+  });
   it("read the ledger, the worst case and the endpoint's counter as the card and the launcher do", () => {
     const need = 3 * worstCallMicrousd(PROFILE.model);
     expect(worstCallMicrousd(PROFILE.model)).toBe(524_288);
@@ -652,6 +660,70 @@ describe("the trial", () => {
       expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json")), stopRules).toBe(false);
     }
   });
+  /** Docker quitting: the controller then reports no execution, and the units' extraction, which runs in a container, throws. */
+  function dockerOf(host: FakeHost) {
+    const docker = { up: true }, ready = host.availability.bind(host), extract = host.extractWith;
+    host.availability = async () => (docker.up ? ready() : { execution: false, local: true, checkModel: MODEL });
+    host.extractWith = async (requested, files) => { if (!docker.up) throw new Error("general_runtime_unavailable"); return extract(requested, files); };
+    return docker;
+  }
+  const admittedRuns = (state: string) => logEvents(state).filter(event => event.event === "run_admitted").map(event => event.run);
+  it("counts a run held for its infrastructure as a hold when Docker is still down to rebuild its units, and reruns it once Docker is back", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    // Docker quits during the revision: the local model's call fails (a run lost to the runtime), or the check's own extraction does.
+    const ends: [string, Scenario, Record<string, unknown>][] = [
+      ["lost", { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "runtime_failure_progress_preserved" },
+        { lost: "runtime_lost", check: { infrastructureHold: false } }],
+      ["held", { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" },
+        { output: { "memo.md": REVISED }, outcome: "held", hold: "check_unavailable", cause: "extraction_unavailable", send: false }], status: "incomplete", reason: "check_unavailable" },
+        { lost: null, check: { infrastructureHold: true, hold: "check_unavailable", cause: "extraction_unavailable" } }]];
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      for (const [end, scenario, expected] of ends) {
+        const label = `${stopRules} ${end}`, host = new FakeHost(), docker = dockerOf(host);
+        host.scenarios.push({ ...scenario, during: () => { docker.up = false; } }, passedFirst(), passedFirst());
+        const { outcome, state, plan } = await trial(runs, host, { plan: { stopRules } });
+        // The run is recorded with its arms and no units, and no failure; the window then ends before the rerun, with no run consumed.
+        expect(outcome, label).toMatchObject({ state: "stopped", code: "execution_unavailable", ran: 1, recorded: 1 });
+        expect(readJson(join(state, "runs", "D01-1", "record.json")), label).toMatchObject({ status: "incomplete", failures: [], ...expected,
+          armA: { units: { code: "units_unavailable", count: null } }, armB: { units: { code: "units_unavailable", count: null } } });
+        expect(existsSync(join(state, "runs", "D01-1", "arm-a", "output", "memo.md")), label).toBe(true);
+        expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json")), label).toBe(false);
+        // Docker is back: the next window runs the flagged rerun first, then the rest of the plan.
+        docker.up = true;
+        expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(host).deps, signals()), label).toMatchObject({ state: "done",
+          code: "plan_complete", ran: 2, recorded: 3 });
+        expect(admittedRuns(state), label).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
+      }
+    }
+  });
+  /** The reader's extraction with one more paragraph in each deliverable: a request other than the one the check sent. */
+  const oneMoreParagraph: TrialHost["extract"] = async (requested, files) => {
+    const read = extraction(requested, files) as Extract<CloudCheckExtraction, { documents: unknown }>;
+    return { ...read, documents: read.documents.map(document => (document.role === "deliverable"
+      ? { ...document, blocks: [...document.blocks, { type: "paragraph", text: "One more paragraph." }] } : document)) } as CloudCheckExtraction;
+  };
+  it("still stops both batches on the units of a run that stands, and on units that differ from the check's on a run held for its infrastructure", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      // A run that ended on its own, then Docker quit before its units were rebuilt: the batch stops, in this window and every later one.
+      const host = new FakeHost(), docker = dockerOf(host);
+      host.scenarios.push({ ...passedFirst(), during: () => { docker.up = false; } }, passedFirst());
+      const { outcome, state, plan } = await trial(runs, host, { plan: { stopRules } });
+      expect(outcome, stopRules).toMatchObject({ state: "stopped", code: "run_failed_closed", ran: 1 });
+      expect(readJson(join(state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ status: "submitted", lost: null, check: { infrastructureHold: false },
+        failures: ["units_unavailable"], armA: { units: { code: "units_unavailable" } } });
+      docker.up = true;
+      expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(host).deps, signals()), stopRules).toMatchObject({ state: "stopped",
+        code: "run_failed_closed", ran: 0 });
+      // A run lost to the runtime whose units differ from the ones the check sent: the harness and the check disagree.
+      const differs = new FakeHost(); differs.extractWith = oneMoreParagraph;
+      differs.scenarios.push({ steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "runtime_failure_progress_preserved" }, passedFirst());
+      const mismatch = await trial(runs, differs, { plan: { stopRules } });
+      expect(mismatch.outcome, stopRules).toMatchObject({ state: "stopped", code: "run_failed_closed", ran: 1 });
+      expect(readJson(join(mismatch.state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ lost: "runtime_lost", failures: ["units_mismatch"],
+        armA: { units: { code: "units_mismatch", count: null } } });
+    }
+  });
   it("registers the batch only in a window that could run: a refused first window pins nothing", async () => {
     const image = `sha256:${"e".repeat(64)}`;
     const cases: [string, (host: FakeHost) => Partial<TrialDependencies>][] = [["inhibitor_failed", () => ({ startInhibitor: async () => null })],
@@ -709,6 +781,36 @@ describe("the trial", () => {
     expect(await runTrial({ planPath: second.plan, stateDirectory: second.state, until: UNTIL }, harness(on).deps, signals())).toMatchObject({ state: "stopped",
       code: "run_cancelled", ran: 0, recorded: 2 });
     expect(on.created).toHaveLength(2);
+  });
+  it("leaves a run as it ended when the owner's cancel did not take effect: no cancel recorded, no rerun and no stop", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    // As the controller: it refuses to cancel a task that already ended, and a session that had already submitted still ends submitted.
+    const late: [string, (host: FakeHost) => void][] = [["refused", host => { host.cancel = () => { throw new Error("general_task_terminal"); }; }],
+      ["accepted", host => { host.cancel = id => { host.cancelled.push(id); }; }]];
+    for (const [cancel, controller] of late) {
+      const host = new FakeHost(); controller(host);
+      const first = await trial(runs, host, { setup: (_state, h) => { host.scenarios.push(cancelledBy(h)); } });
+      expect(first.outcome, cancel).toMatchObject({ state: "stopped", code: "signal", ran: 1, recorded: 1, spentMicrousd: 4000 });
+      expect(readJson(join(first.state, "runs", "D01-1", "record.json")), cancel).toMatchObject({ status: "submitted", cancelledByOwner: false, lost: null, failures: [],
+        armB: { delivered: true } });
+      expect(logEvents(first.state).filter(event => event.event === "run_cancel_refused"), cancel)
+        .toEqual(cancel === "refused" ? [expect.objectContaining({ run: "D01-1", code: "general_task_terminal" })] : []);
+      // The next window goes on with the plan: the delivered run is not run again, and nothing is spent on it.
+      host.scenarios.push(passedFirst());
+      expect(await runTrial({ planPath: first.plan, stateDirectory: first.state, until: UNTIL }, harness(host).deps, signals()), cancel).toMatchObject({ state: "done",
+        code: "plan_complete", ran: 1, recorded: 2, spentMicrousd: 8000 });
+      expect(admittedRuns(first.state), cancel).toEqual(["D01-1", "D02-1"]);
+    }
+  });
+  it("never counts a run the owner cancelled as lost, whatever reason the controller stored", async () => {
+    // The cancel took effect as the run failed: the controller's catch stores the cancel with the failure's reason, here one of the host's.
+    const host = new FakeHost();
+    host.cancel = id => { host.cancelled.push(id); host.records.get(id)!.status = "cancelled"; };
+    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }], host, { setup: (_state, h) => { host.scenarios.push(cancelledBy(h,
+      { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "runtime_failure_progress_preserved" })); } });
+    expect(outcome).toMatchObject({ state: "stopped", code: "signal", ran: 1 });
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "cancelled", reason: "runtime_failure_progress_preserved",
+      cancelledByOwner: true, lost: null, failures: [] });
   });
   it("closes a run whose check events no session context claims", async () => {
     const host = new FakeHost();

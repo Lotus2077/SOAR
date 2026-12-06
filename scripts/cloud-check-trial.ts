@@ -311,8 +311,9 @@ export interface RunRecord {
   planSha256: string; commit: string; jobId: string | null; startedAt: string; endedAt: string; wallMs: number; endpointMinutes: number;
   status: string; reason: string;
   /**
-   * The owner's second signal cancelled this run: never an infrastructure hold and never counted. Under `flaggedReruns` its one flagged rerun
-   * runs first in the next window; a cancelled rerun, or a cancel without reruns, stops the batch.
+   * The owner's second signal cancelled this run, and the task's stored status says the cancel took effect: a cancel the controller refused,
+   * or one after the session had submitted, leaves the run as it ended. Never an infrastructure hold and never counted. Under `flaggedReruns`
+   * its one flagged rerun runs first in the next window; a cancelled rerun, or a cancel without reruns, stops the batch.
    */
   cancelledByOwner: boolean;
   /** `runtime_lost` when the run ended on the local runtime, workspace or model, neither submitted nor cancelled: an infrastructure hold. */
@@ -522,7 +523,8 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
       if (stopSignal === null) { stopSignal = signal; firstSignalAt = at; stop.abort(); note({ event: "stop_requested", signal, ...(current ? { run: current.run } : {}) }); return; }
       if (signal === "SIGHUP" || at - firstSignalAt < SIGNAL_REPEAT_MS || !current || cancelled) { note({ event: "signal_repeated", signal }); return; }
       cancelled = true; note({ event: "run_cancel_requested", run: current.run });
-      try { host!.cancel(current.id); } catch { /* the run's record says how it ended */ }
+      // The controller refuses to cancel a task that already ended (`general_task_terminal`): the run's record then says how it ended.
+      try { host!.cancel(current.id); } catch (error) { note({ event: "run_cancel_refused", run: current.run, code: codeOf(error, "cancel_failed") }); }
     });
     const idleCheck = async (): Promise<"idle" | "busy" | "unavailable"> => {
       for (let index = 0; index < IDLE_OBSERVATIONS; index++) {
@@ -599,14 +601,14 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
       let startFailure: string | null = null;
       try { host.start(created.id); await host.wait(created.id); } catch (error) { startFailure = codeOf(error, "start_failed"); }
       current = null;
-      const cancelledByOwner = cancelled, endedAt = deps.now(), requestsAfter = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
+      const cancelRequested = cancelled, endedAt = deps.now(), requestsAfter = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
       ran += 1;
       // A restarted endpoint starts its counter again, so a fall says nothing about the run's own requests.
       const endpointRequests = requestsBefore !== null && requestsAfter !== null && requestsAfter >= requestsBefore ? requestsAfter - requestsBefore : null;
       let record: RunRecord;
       // A record that cannot be built leaves the run's folder without one, which stops every later window too.
       try { record = await recordRun({ host, run: next, task, jobId: created.id, plan, commit: git.commit, profile, startedAt, endedAt, runDirectory,
-        endpointRequests, startFailure, cancelledByOwner }); }
+        endpointRequests, startFailure, cancelRequested }); }
       catch (error) { log({ event: "run_not_recorded", run: next.id, code: codeOf(error, "record_failed") }); return outcome("stopped", "record_failed"); }
       try { writeFileAtomically(join(runDirectory, "record.json"), `${canonical(record)}\n`); }
       catch { return outcome("stopped", "record_write_failed"); }
@@ -625,16 +627,25 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
  * itself holds codes, counts, digests and times only.
  */
 export async function recordRun(input: { host: TrialHost; run: TrialRun; task: CheckTask; jobId: string; plan: TrialPlan; commit: string; profile: CloudCheckProfile;
-  startedAt: number; endedAt: number; runDirectory: string; endpointRequests: number | null; startFailure: string | null; cancelledByOwner: boolean }): Promise<RunRecord> {
+  startedAt: number; endedAt: number; runDirectory: string; endpointRequests: number | null; startFailure: string | null; cancelRequested: boolean }): Promise<RunRecord> {
   const { host, jobId } = input, failures: string[] = input.startFailure ? [input.startFailure] : [];
   const stored = host.task(jobId);
   if (!stored) failures.push("task_record_missing");
+  // The owner's cancel counts only where it took effect. The controller refuses it on a task that already ended, and a session that had
+  // already submitted still ends submitted: either way the run stands as it ended.
+  const cancelledByOwner = input.cancelRequested && stored?.status === "cancelled";
   const events = host.events(jobId), dispatches = host.dispatches(jobId);
   const start = events.find(event => event.type === "session_started");
   const contextId = typeof start?.privateContextId === "string" ? start.privateContextId : undefined;
   const own = contextId ? events.filter(event => event.contextId === contextId) : [];
   // The owner's cancel during a check ends it as a check_unavailable hold: such a run counts as cancelled, never as an infrastructure hold.
-  const figures = checkFigures(own, dispatches), check = input.cancelledByOwner ? { ...figures, infrastructureHold: false } : figures;
+  const figures = checkFigures(own, dispatches), check = cancelledByOwner ? { ...figures, infrastructureHold: false } : figures;
+  // A run that ended on the local runtime, workspace or model, neither submitted nor cancelled, was lost to them, not to its task, whatever
+  // its verdicts: an infrastructure hold, whose arm B is not the task's last word.
+  const lost = stored && stored.status !== "submitted" && !cancelledByOwner && RUNTIME_LOST_REASONS.has(stored.reason) ? "runtime_lost" : null;
+  // Such a run, or one the check held for its infrastructure, counts as a hold whatever its units, and under `flaggedReruns` a plan run's
+  // one flagged rerun replaces it: units its extraction could not rebuild, with Docker still down say, stay on its arms.
+  const infrastructureHold = check.infrastructureHold || lost !== null;
   let armA: RunRecord["armA"] = null, armB: RunRecord["armB"] = null, finalSameAsB: boolean | null = null;
   try {
     const arms = rebuildArms(own, host.checkpoints(jobId));
@@ -652,10 +663,12 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
         writeArm(directory, arm.files);
         if (units.units) writeFileAtomically(join(directory, "units.json"), `${canonical({ schemaVersion: 1, deliverableSha256: arm.sha256, units: units.units })}\n`);
         // Units are written only when they are the check's own or the check never sent these files. Files the check itself held unread
-        // read as unreadable here too, and that hold is a counted outcome. Any other code means the harness and the check disagree: it
-        // stops the batch.
+        // read as unreadable here too, and that hold is a counted outcome; so is a run held for its infrastructure, whose units may be
+        // unavailable. Any other code stops the batch: the harness and the check disagree, or a run that stands has no units.
         const heldUnread = arm.verdict.outcome === "held" && typeof arm.verdict.hold === "string" && SIZE_OR_FORMAT_HOLDS.has(arm.verdict.hold);
-        if (units.code !== "matched" && units.code !== "unsent" && !(units.code === "units_unreadable" && heldUnread)) failures.push(units.code);
+        const kept = units.code === "matched" || units.code === "unsent" || (units.code === "units_unreadable" && heldUnread)
+          || (units.code === "units_unavailable" && infrastructureHold);
+        if (!kept) failures.push(units.code);
       };
       const unitsA = await unitsOf(arms.a), sameAsA = arms.b.sha256 === arms.a.sha256;
       // The same files with the same inputs make the same request: B unchanged shares A's units.
@@ -671,14 +684,11 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
   } catch (error) { failures.push(codeOf(error, "arms_failed")); }
   // Check events the run's session cannot claim: with no session context the harness cannot tell whose they are.
   if (!contextId && events.some(event => typeof event.type === "string" && event.type.startsWith("cloud_check_"))) failures.push("context_unknown");
-  // A run that ended on the local runtime, workspace or model, neither submitted nor cancelled, was lost to them, not to its task, whatever
-  // its verdicts: an infrastructure hold, whose arm B is not the task's last word.
-  const lost = stored && stored.status !== "submitted" && !input.cancelledByOwner && RUNTIME_LOST_REASONS.has(stored.reason) ? "runtime_lost" : null;
   const wallMs = Math.max(0, input.endedAt - input.startedAt);
   return { schemaVersion: 1, run: input.run.id, planRun: input.run.planRun.id, flaggedRerunOf: input.run.flaggedRerunOf ?? null, family: input.run.planRun.family,
     taskId: input.task.record?.id ?? null, briefSha256: input.task.briefSha256, inputs: input.task.inputs.length, planSha256: input.plan.sha256, commit: input.commit, jobId,
     startedAt: new Date(input.startedAt).toISOString(), endedAt: new Date(input.endedAt).toISOString(), wallMs, endpointMinutes: Math.round(wallMs / 6_000) / 10,
-    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", cancelledByOwner: input.cancelledByOwner, lost, check,
+    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", cancelledByOwner, lost, check,
     local: { modelCalls: dispatches.filter(row => row.destinationId === LOCAL_DESTINATION_ID).length, endpointRequests: input.endpointRequests },
     armA, armB, finalSameAsB, failures: [...new Set(failures)] };
 }

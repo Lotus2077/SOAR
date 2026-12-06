@@ -294,33 +294,60 @@ describe("the figures and the stop rules", () => {
   const record = (check: Partial<RunRecord["check"]> = {}, rest: Partial<RunRecord> = {}): RunRecord => ({ flaggedRerunOf: null, failures: [],
     armA: { sha256: "a" } as RunRecord["armA"], ...rest,
     check: { infrastructureHold: false, modelMismatch: false, sizeOrFormatHold: false, cutOffs: 0, invalidReplies: 0, callsNotAtUsage: 0, reasks: 0, scanRules: [], ...check } } as RunRecord);
-  it("stop both batches on a model mismatch, a closed record, a lost or cancelled run, a call not at its usage and a scan hit other than an e-mail address", () => {
+  it("stop both batches on a model mismatch, a closed record, a call not at its usage, a scan hit other than an e-mail address and a cancel with no rerun to come", () => {
     for (const rules of ["dry_run", "panel"] as const) {
-      expect(batchStop([record()], rules)).toBeNull();
-      expect(batchStop([record({ modelMismatch: true })], rules)).toBe("model_mismatch");
-      expect(batchStop([record({}, { failures: ["arm_digest_mismatch"] })], rules)).toBe("run_failed_closed");
-      expect(batchStop([record({}, { failures: ["runtime_lost"] })], rules)).toBe("runtime_lost");
-      expect(batchStop([record({ infrastructureHold: false }, { cancelledByOwner: true })], rules)).toBe("run_cancelled");
-      expect(batchStop([record({ callsNotAtUsage: 1 })], rules)).toBe("call_not_at_usage");
-      expect(batchStop([record({ scanRules: ["local_path"] })], rules)).toBe("scan_hit");
-      expect(batchStop([record({ scanRules: ["email"], infrastructureHold: true })], rules)).toBeNull();
+      expect(batchStop([record()], rules, true)).toBeNull();
+      expect(batchStop([record({ modelMismatch: true })], rules, true)).toBe("model_mismatch");
+      expect(batchStop([record({}, { failures: ["arm_digest_mismatch"] })], rules, true)).toBe("run_failed_closed");
+      expect(batchStop([record({ callsNotAtUsage: 1 })], rules, true)).toBe("call_not_at_usage");
+      expect(batchStop([record({ scanRules: ["local_path"] })], rules, true)).toBe("scan_hit");
+      expect(batchStop([record({ scanRules: ["email"], infrastructureHold: true })], rules, true)).toBeNull();
+      // The owner's cancel waits for its flagged rerun; a cancelled rerun, or a cancel without reruns, stops the batch.
+      const cancelled = record({}, { cancelledByOwner: true, armA: null });
+      expect(batchStop([cancelled], rules, true)).toBeNull();
+      expect(batchStop([cancelled], rules, false)).toBe("run_cancelled");
+      expect(batchStop([cancelled, record({}, { flaggedRerunOf: "D01-1", cancelledByOwner: true })], rules, true)).toBe("run_cancelled");
     }
   });
   it("stop the panel after more than 6 infrastructure holds, and the dry run as soon as a condition of its pass rule fails", () => {
     const holds = (count: number) => Array.from({ length: count }, () => record({ infrastructureHold: true }));
-    expect(batchStop(holds(6), "panel")).toBeNull();
-    expect(batchStop(holds(7), "panel")).toBe("infrastructure_holds");
-    expect(batchStop(holds(1), "dry_run")).toBeNull();
-    expect(batchStop(holds(2), "dry_run")).toBe("infrastructure_holds");
-    expect(batchStop([record({ infrastructureHold: true }, { flaggedRerunOf: "D01-1" })], "dry_run")).toBe("rerun_held");
-    expect(batchStop([record({ sizeOrFormatHold: true })], "dry_run")).toBe("size_or_format_hold");
-    expect(batchStop([record({ cutOffs: 1 })], "dry_run")).toBe("reply_cut_off");
-    expect(batchStop([record({ reasks: 1 }), record()], "dry_run")).toBeNull();
-    expect(batchStop([record({ reasks: 1 }), record({ reasks: 1 })], "dry_run")).toBe("replies");
-    expect(batchStop([record({ invalidReplies: 2 })], "dry_run")).toBe("replies");
-    expect(batchStop([record({}, { armA: null }), record()], "dry_run")).toBeNull();
-    expect(batchStop([record({}, { armA: null }), record({}, { armA: null })], "dry_run")).toBe("drafts");
-    expect(batchStop([record({ sizeOrFormatHold: true, cutOffs: 3 }), record({}, { armA: null }), record({}, { armA: null })], "panel")).toBeNull();
+    expect(batchStop(holds(6), "panel", true)).toBeNull();
+    expect(batchStop(holds(7), "panel", true)).toBe("infrastructure_holds");
+    expect(batchStop(holds(1), "dry_run", true)).toBeNull();
+    expect(batchStop(holds(2), "dry_run", true)).toBe("infrastructure_holds");
+    expect(batchStop([record({ infrastructureHold: true }, { flaggedRerunOf: "D01-1" })], "dry_run", true)).toBe("rerun_held");
+    expect(batchStop([record({ sizeOrFormatHold: true })], "dry_run", true)).toBe("size_or_format_hold");
+    expect(batchStop([record({ cutOffs: 1 })], "dry_run", true)).toBe("reply_cut_off");
+    expect(batchStop([record({ reasks: 1 }), record()], "dry_run", true)).toBeNull();
+    expect(batchStop([record({ reasks: 1 }), record({ reasks: 1 })], "dry_run", true)).toBe("replies");
+    expect(batchStop([record({ invalidReplies: 2 })], "dry_run", true)).toBe("replies");
+    expect(batchStop([record({}, { armA: null }), record()], "dry_run", true)).toBeNull();
+    expect(batchStop([record({}, { armA: null }), record({}, { armA: null })], "dry_run", true)).toBe("drafts");
+    expect(batchStop([record({ sizeOrFormatHold: true, cutOffs: 3 }), record({}, { armA: null }), record({}, { armA: null })], "panel", true)).toBeNull();
+  });
+  it("count a run lost to the runtime as an infrastructure hold, the owner's cancel as none, and each plan run's draft once", () => {
+    const lost = (rest: Partial<RunRecord> = {}) => record({}, { lost: "runtime_lost", armA: null, ...rest });
+    const many = (count: number, make: () => RunRecord) => Array.from({ length: count }, make);
+    // A lost run counts toward the panel's six and the dry run's one, as the check's own holds do.
+    expect(batchStop(many(6, () => lost()), "panel", true)).toBeNull();
+    expect(batchStop([...many(4, () => lost()), ...many(3, () => record({ infrastructureHold: true }))], "panel", true)).toBe("infrastructure_holds");
+    expect(batchStop([lost()], "dry_run", true)).toBeNull();
+    expect(batchStop([lost(), record({ infrastructureHold: true })], "dry_run", true)).toBe("infrastructure_holds");
+    // A lost flagged rerun is a rerun held again: with its lost run, that is the dry run's second hold.
+    expect(batchStop([lost(), lost({ flaggedRerunOf: "D01-1" })], "dry_run", true)).toBe("infrastructure_holds");
+    // The owner's cancel is never a hold, even when a check was cut: seven of them do not stop the panel. The rerun that replaces one is
+    // the plan run's last attempt, so in the dry run that rerun held is a rerun held.
+    expect(batchStop(many(7, () => record({ infrastructureHold: true }, { cancelledByOwner: true })), "panel", true)).toBeNull();
+    const cancelled = record({}, { cancelledByOwner: true, armA: null }), heldRerun = record({ infrastructureHold: true }, { flaggedRerunOf: "D01-1" });
+    expect(batchStop([cancelled, heldRerun], "dry_run", true)).toBe("rerun_held");
+    expect(batchStop([cancelled, lost({ flaggedRerunOf: "D01-1" })], "dry_run", true)).toBe("rerun_held");
+    expect(batchStop([cancelled, heldRerun], "panel", true)).toBeNull();
+    // Condition 2 counts each plan run once, by its standing attempt: a run that earned a flagged rerun is replaced by it.
+    const missed = () => record({}, { armA: null });
+    expect(batchStop([lost(), record({}, { flaggedRerunOf: "D01-1" }), missed()], "dry_run", true)).toBeNull();
+    expect(batchStop([cancelled, missed()], "dry_run", true)).toBeNull();
+    expect(batchStop([lost(), record({}, { flaggedRerunOf: "D01-1", armA: null }), missed()], "dry_run", true)).toBe("drafts");
+    expect(batchStop([lost(), missed()], "dry_run", false)).toBe("drafts");
   });
   it("read the ledger, the worst case and the endpoint's counter as the card and the launcher do", () => {
     const need = 3 * worstCallMicrousd(PROFILE.model);
@@ -535,21 +562,42 @@ describe("the trial", () => {
     expect((await trial([{ id: "D01-1", task: "D01" }], unchecked)).outcome).toMatchObject({ state: "stopped", code: "check_unavailable", ran: 0 });
     expect(unchecked.created).toEqual([]);
   });
-  it("stops both batches on a run lost to the local runtime before any verdict, and never reruns it", async () => {
+  it("counts a run lost to the local runtime as an infrastructure hold, whatever its verdicts, and runs its flagged rerun next", async () => {
+    const lostRuns: Scenario[] = [{ steps: [], status: "incomplete", reason: "runtime_unavailable" },
+      { steps: [], status: "incomplete", reason: "execution_context_unavailable" },
+      // A failed verdict, then the local model's endpoint or Docker died during the revision: arm B is not the task's last word.
+      { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "model_unavailable" },
+      { steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "runtime_failure_progress_preserved" }];
     for (const stopRules of ["dry_run", "panel"] as const) {
-      for (const reason of ["runtime_failure_progress_preserved", "runtime_unavailable", "execution_context_unavailable"]) {
-        const host = new FakeHost(); host.scenarios.push({ steps: [], status: "incomplete", reason }, passedFirst());
+      for (const lostRun of lostRuns) {
+        const host = new FakeHost(), label = `${stopRules} ${lostRun.reason}`; host.scenarios.push(lostRun, passedFirst(), passedFirst());
         const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host, { plan: { stopRules } });
-        expect(outcome, `${stopRules} ${reason}`).toMatchObject({ state: "stopped", code: "runtime_lost", ran: 1 });
-        expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "incomplete", reason, failures: ["runtime_lost"], armA: null, armB: null });
-        expect([host.started.length, existsSync(join(state, "runs", `D01-1${RERUN_SUFFIX}`))]).toEqual([1, false]);
+        expect(outcome, label).toMatchObject({ state: "done", code: "plan_complete", ran: 3, recorded: 3 });
+        expect(readJson(join(state, "runs", "D01-1", "record.json")), label).toMatchObject({ status: "incomplete", reason: lostRun.reason, lost: "runtime_lost",
+          failures: [], check: { infrastructureHold: false } });
+        expect(readJson(join(state, "runs", `D01-1${RERUN_SUFFIX}`, "record.json")), label).toMatchObject({ flaggedRerunOf: "D01-1", status: "submitted", lost: null });
+        expect(logEvents(state).filter(event => event.event === "run_admitted").map(event => event.run), label).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
       }
     }
-    // A run that reached its verdict before the runtime failed ended on its own terms: it is not a lost run.
-    const host = new FakeHost(); host.scenarios.push({ ...passedFirst(), status: "incomplete", reason: "runtime_failure_progress_preserved" });
-    const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }], host);
-    expect(outcome).toMatchObject({ code: "plan_complete" });
-    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ failures: [] });
+  });
+  it("treats a lost flagged rerun as a rerun held again, and counts a lost run with no rerun when reruns are off", async () => {
+    const lost = (): Scenario => ({ steps: [], status: "incomplete", reason: "runtime_unavailable" });
+    const admitted = (state: string) => logEvents(state).filter(event => event.event === "run_admitted").map(event => event.run);
+    const two = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    // The dry run: the lost run and its lost rerun are two holds.
+    const dry = new FakeHost(); dry.scenarios.push(lost(), lost(), passedFirst());
+    const first = await trial(two, dry);
+    expect(first.outcome).toMatchObject({ state: "stopped", code: "infrastructure_holds", ran: 2, recorded: 2 });
+    // The panel counts both, gives the plan run no third attempt, and goes on.
+    const panel = new FakeHost(); panel.scenarios.push(lost(), lost(), passedFirst());
+    const second = await trial(two, panel, { plan: { stopRules: "panel" } });
+    expect(second.outcome).toMatchObject({ state: "done", code: "plan_complete", ran: 3, recorded: 3 });
+    expect(admitted(second.state)).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
+    // Reruns off: each lost run counts, none is rerun, and the dry run stops at its second hold.
+    const off = new FakeHost(); off.scenarios.push(lost(), lost(), passedFirst());
+    const third = await trial([...two, { id: "D03-1", task: "D03" }], off, { plan: { flaggedReruns: false } });
+    expect(third.outcome).toMatchObject({ state: "stopped", code: "infrastructure_holds", ran: 2, recorded: 2 });
+    expect(admitted(third.state)).toEqual(["D01-1", "D02-1"]);
   });
   it("creates nothing when a signal or the STOP file comes while the counter is read after run_admitted", async () => {
     const cases: [string, (h: ReturnType<typeof harness>, state: string) => void][] = [["signal", h => h.signals.emit("SIGINT")],
@@ -568,21 +616,40 @@ describe("the trial", () => {
       expect(logEvents(state).map(event => event.event), code).toContain("run_admitted");
     }
   });
-  it("stops both batches on units it cannot read, keeping the arm's files and writing no units", async () => {
-    for (const stopRules of ["dry_run", "panel"] as const) {
-      const host = new FakeHost();
-      host.scenarios.push({ steps: [{ output: { "memo.md": REVISED }, outcome: "held", hold: "check_unreadable", cause: "format", send: false }], status: "incomplete",
+  /** The reader's extraction of a deliverable with a stylesheet: `.css` is outside its list of extensions, so that file reads as unreadable "format". */
+  const cssUnreadable: TrialHost["extract"] = async (requested, files) => {
+    const read = extraction(requested, files) as Extract<CloudCheckExtraction, { documents: unknown }>;
+    return { ...read, documents: read.documents.filter(document => !document.path.endsWith(".css")),
+      unreadable: requested.filter(item => item.path.endsWith(".css")).map(item => ({ path: item.path, role: item.role, reason: "format" })) } as CloudCheckExtraction;
+  };
+  const withStylesheet = { "memo.md": REVISED, "style.css": "p { margin: 0; }\n" };
+  it("keeps an arm the check itself held unread, with no units and no failure: the panel goes on, and the dry run stops on the hold", async () => {
+    const expected = { panel: { state: "done", code: "plan_complete", ran: 2 }, dry_run: { state: "stopped", code: "size_or_format_hold", ran: 1 } };
+    for (const stopRules of ["panel", "dry_run"] as const) {
+      // A writer that also wrote a stylesheet: the check held the files `check_unreadable` before any call (card section 2).
+      const host = new FakeHost(); host.extractWith = cssUnreadable;
+      host.scenarios.push({ steps: [{ output: withStylesheet, outcome: "held", hold: "check_unreadable", cause: "format", send: false }], status: "incomplete",
         reason: "check_unreadable" }, passedFirst());
-      host.extractWith = async (requested, files) => {
-        const read = extraction(requested, files) as Extract<CloudCheckExtraction, { documents: unknown }>;
-        return { ...read, documents: read.documents.filter(document => document.role === "source"), unreadable: [{ path: "output/memo.md", role: "deliverable", reason: "format" }] } as
-          CloudCheckExtraction;
-      };
+      const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host, { plan: { stopRules } });
+      expect(outcome, stopRules).toMatchObject(expected[stopRules]);
+      expect(readJson(join(state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ failures: [], check: { sizeOrFormatHold: true, infrastructureHold: false },
+        armA: { outcome: "held", hold: "check_unreadable", units: { code: "units_unreadable", count: null } } });
+      expect(["memo.md", "style.css"].map(name => existsSync(join(state, "runs", "D01-1", "arm-a", "output", name))), stopRules).toEqual([true, true]);
+      expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json")), stopRules).toBe(false);
+    }
+  });
+  it("stops both batches on units it cannot read when the check did not hold those files unread itself", async () => {
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      // The check held for its infrastructure before reading anything, while the harness reads the files as unreadable: the two disagree.
+      const host = new FakeHost(); host.extractWith = cssUnreadable;
+      host.scenarios.push({ steps: [{ output: withStylesheet, outcome: "held", hold: "check_unavailable", cause: "deadline_before_check", send: false }],
+        status: "incomplete", reason: "check_unavailable" }, passedFirst());
       const { outcome, state } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host, { plan: { stopRules } });
       expect(outcome, stopRules).toMatchObject({ state: "stopped", code: "run_failed_closed", ran: 1 });
-      expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ failures: ["units_unreadable"], armA: { units: { code: "units_unreadable", count: null } } });
-      expect(existsSync(join(state, "runs", "D01-1", "arm-a", "output", "memo.md"))).toBe(true);
-      expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json"))).toBe(false);
+      expect(readJson(join(state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ failures: ["units_unreadable"],
+        armA: { units: { code: "units_unreadable", count: null } } });
+      expect(existsSync(join(state, "runs", "D01-1", "arm-a", "output", "style.css")), stopRules).toBe(true);
+      expect(existsSync(join(state, "runs", "D01-1", "arm-a", "units.json")), stopRules).toBe(false);
     }
   });
   it("registers the batch only in a window that could run: a refused first window pins nothing", async () => {
@@ -602,20 +669,46 @@ describe("the trial", () => {
       expect(readJson(join(first.state, "registration.json")), code).toMatchObject({ imageId: image });
     }
   });
-  it("records the owner's cancel during a check as cancelled, never as a hold: no rerun, and the batch stops", async () => {
+  /** The owner's two signals during a run: the first stops new starts, the second, SIGNAL_REPEAT_MS later, cancels the run. */
+  const cancelledBy = (h: ReturnType<typeof harness>, scenario: Scenario = passedFirst()): Scenario =>
+    ({ ...scenario, during: () => { h.signals.emit("SIGINT"); h.clock.now += SIGNAL_REPEAT_MS; h.signals.emit("SIGINT"); } });
+  it("records the owner's cancel during a check as cancelled, never as a hold, and runs its one flagged rerun first in the next window", async () => {
     const host = new FakeHost();
     const { outcome, state, plan } = await trial([{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }], host, { setup: (_state, h) => {
-      host.scenarios.push({ steps: [{ output: { "memo.md": REVISED }, outcome: "held", hold: "check_unavailable", cause: "deadline_before_check", send: false }],
-        status: "incomplete", reason: "check_unavailable", during: () => { h.signals.emit("SIGINT"); h.clock.now += SIGNAL_REPEAT_MS; h.signals.emit("SIGINT"); } }); } });
-    expect(outcome).toMatchObject({ state: "stopped", code: "signal", ran: 1 });
+      host.scenarios.push(cancelledBy(h, { steps: [{ output: { "memo.md": REVISED }, outcome: "held", hold: "check_unavailable", cause: "deadline_before_check", send: false }],
+        status: "incomplete", reason: "check_unavailable" })); } });
+    expect(outcome).toMatchObject({ state: "stopped", code: "signal", ran: 1, recorded: 1 });
     expect(host.cancelled).toEqual([host.created[0]]);
-    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "cancelled", cancelledByOwner: true,
+    expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "cancelled", cancelledByOwner: true, lost: null,
       check: { hold: "check_unavailable", cause: "deadline_before_check", infrastructureHold: false } });
-    // The next window starts no flagged rerun and nothing else: how the cancelled run counts is the coordinator's call.
-    const next = new FakeHost(); next.scenarios.push(passedFirst(), passedFirst());
-    expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(next).deps, signals())).toMatchObject({ state: "stopped", code: "run_cancelled",
-      ran: 0 });
-    expect(next.created).toEqual([]);
+    // The owner starts the next window: the flagged rerun runs first, then the rest of the plan.
+    host.scenarios.push(passedFirst(), passedFirst());
+    expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(host).deps, signals())).toMatchObject({ state: "done", code: "plan_complete",
+      ran: 2, recorded: 3 });
+    expect(logEvents(state).filter(event => event.event === "run_admitted").map(event => event.run)).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
+    expect(readJson(join(state, "runs", `D01-1${RERUN_SUFFIX}`, "record.json"))).toMatchObject({ flaggedRerunOf: "D01-1", status: "submitted" });
+  });
+  it("stops the batch on a cancelled flagged rerun, and on a cancel when reruns are off", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    // Reruns off: the next window stops before anything starts.
+    const off = new FakeHost();
+    const first = await trial(runs, off, { plan: { flaggedReruns: false }, setup: (_state, h) => { off.scenarios.push(cancelledBy(h)); } });
+    expect(first.outcome).toMatchObject({ code: "signal", ran: 1, recorded: 1 });
+    off.scenarios.push(passedFirst());
+    expect(await runTrial({ planPath: first.plan, stateDirectory: first.state, until: UNTIL }, harness(off).deps, signals())).toMatchObject({ state: "stopped",
+      code: "run_cancelled", ran: 0, recorded: 1 });
+    expect(off.created).toHaveLength(1);
+    // Reruns on: the rerun runs first in the next window; cancelled too, it stops every window after.
+    const on = new FakeHost();
+    const second = await trial(runs, on, { setup: (_state, h) => { on.scenarios.push(cancelledBy(h)); } });
+    const rerunWindow = harness(on); on.scenarios.push(cancelledBy(rerunWindow));
+    expect(await runTrial({ planPath: second.plan, stateDirectory: second.state, until: UNTIL }, rerunWindow.deps, rerunWindow.signals)).toMatchObject({ code: "signal",
+      ran: 1, recorded: 2 });
+    expect(readJson(join(second.state, "runs", `D01-1${RERUN_SUFFIX}`, "record.json"))).toMatchObject({ flaggedRerunOf: "D01-1", cancelledByOwner: true });
+    on.scenarios.push(passedFirst());
+    expect(await runTrial({ planPath: second.plan, stateDirectory: second.state, until: UNTIL }, harness(on).deps, signals())).toMatchObject({ state: "stopped",
+      code: "run_cancelled", ran: 0, recorded: 2 });
+    expect(on.created).toHaveLength(2);
   });
   it("closes a run whose check events no session context claims", async () => {
     const host = new FakeHost();
@@ -629,5 +722,20 @@ describe("the trial", () => {
     host.scenarios.push({ ...passedFirst(), during: () => { host.endpointRequests = 3; } });
     const { state } = await trial([{ id: "D01-1", task: "D01" }], host);
     expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ local: { endpointRequests: null } });
+  });
+  it("reports the batch's figures on every way out, the last run's included", async () => {
+    const host = new FakeHost(), runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    // A first signal during the run lets it end; the window then stops with that run counted.
+    const first = await trial(runs, host, { setup: (_state, h) => { host.scenarios.push({ ...passedFirst(), during: () => { h.signals.emit("SIGINT"); } }); } });
+    expect(first.outcome).toMatchObject({ state: "stopped", code: "signal", ran: 1, recorded: 1, spentMicrousd: 4000, meanSettledMicrousd: 4000 });
+    expect(logEvents(first.state).at(-1)).toMatchObject({ event: "trial_stopped", recorded: 1, meanSettledMicrousd: 4000 });
+    // The STOP file written during the next window's run.
+    host.scenarios.push({ ...passedFirst(), during: () => { writeFileSync(join(first.state, "STOP"), ""); } });
+    expect(await runTrial({ planPath: first.plan, stateDirectory: first.state, until: UNTIL }, harness(host).deps, signals())).toMatchObject({ state: "stopped",
+      code: "stop_file", ran: 1, recorded: 2, spentMicrousd: 8000, meanSettledMicrousd: 4000 });
+    // A later window refused at its start still reports the batch so far.
+    rmSync(join(first.state, "STOP")); host.checkModel = null;
+    expect(await runTrial({ planPath: first.plan, stateDirectory: first.state, until: UNTIL }, harness(host).deps, signals())).toMatchObject({ state: "refused",
+      code: "check_unavailable", ran: 0, recorded: 2, spentMicrousd: 8000, meanSettledMicrousd: 4000 });
   });
 });

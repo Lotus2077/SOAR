@@ -54,10 +54,13 @@ const LOCAL_DESTINATION_ID = "desktop_local";
 /** Ends a trial that ran to the plan's end, or that stopped as asked: anything else exits non-zero. */
 const ORDERLY_STOPS: ReadonlySet<string> = new Set(["plan_complete", "until_reached", "stop_file", "signal"]);
 /**
- * A run that ends on one of these with no verdict was lost to the local runtime, workspace or model, not to its task: the controller's own
- * runtime check, an unreachable local model, and the host-side ends the run classification lists. It is never rerun.
+ * A run that ends on one of these, neither submitted nor cancelled by the owner, was lost to the local runtime, workspace or model, not to its
+ * task, whatever its verdicts: the controller's own runtime check, an unreachable local model, and the host-side ends the run classification
+ * lists. It is an infrastructure hold for every purpose, with its one flagged rerun under `flaggedReruns`.
  */
 const RUNTIME_LOST_REASONS: ReadonlySet<string> = new Set(["runtime_unavailable", "model_unavailable", ...INFRA_HOST_REASONS]);
+/** The check's own holds of files it would not read (card section 2): counted outcomes of a run (section 8), never a stop of the panel. */
+const SIZE_OR_FORMAT_HOLDS: ReadonlySet<string> = new Set(["check_too_large", "check_unreadable"]);
 
 /** A failure the harness closes on: its message is a code. */
 function fail(code: string): never { throw new Error(code); }
@@ -160,38 +163,44 @@ export function registerTrial(stateDirectory: string, current: TrialRegistration
   return "ok";
 }
 
-/** The trial's runs in order: each plan run, then its flagged rerun once its record shows an infrastructure hold the owner did not cause. */
+/** Whether the batch counts a run as an infrastructure hold: the check's own, or a run lost to the local runtime. Never the owner's cancel. */
+export const infrastructureHeld = (record: RunRecord): boolean =>
+  record.cancelledByOwner !== true && (record.check.infrastructureHold || record.lost === "runtime_lost");
+/** Whether a plan run's record earns its one flagged rerun under `flaggedReruns`: an infrastructure hold that is no model mismatch, or the owner's cancel. */
+export const earnsRerun = (record: RunRecord): boolean =>
+  record.flaggedRerunOf === null && !record.check.modelMismatch && (record.cancelledByOwner === true || infrastructureHeld(record));
+
+/** The trial's runs in order: each plan run, then its flagged rerun once its record earns one. */
 export interface TrialRun { id: string; planRun: TrialPlanRun; flaggedRerunOf?: string }
 export function* trialOrder(plan: TrialPlan, recordOf: (id: string) => RunRecord | undefined): Generator<TrialRun> {
   for (const run of plan.runs) {
     yield { id: run.id, planRun: run };
     const record = recordOf(run.id);
-    if (plan.flaggedReruns && record?.check.infrastructureHold === true && !record.check.modelMismatch && record.cancelledByOwner !== true) {
-      yield { id: `${run.id}${RERUN_SUFFIX}`, planRun: run, flaggedRerunOf: run.id };
-    }
+    if (plan.flaggedReruns && record && earnsRerun(record)) yield { id: `${run.id}${RERUN_SUFFIX}`, planRun: run, flaggedRerunOf: run.id };
   }
 }
 
 /** The batch's stop rules, read before every run from the records so far. Null while none applies. */
-export function batchStop(records: readonly RunRecord[], rules: TrialStopRules): string | null {
+export function batchStop(records: readonly RunRecord[], rules: TrialStopRules, flaggedReruns: boolean): string | null {
   // Both rule sets: a served model that differs, a call not settled at its usage, a scan hit on anything but an e-mail address, and any
-  // record the harness closed on stop at once (card sections 4 and 5; the dry-run rule, conditions 1, 4, 6 and 7). So do a run lost to the
-  // local runtime and a run the owner cancelled: neither is rerun, and the coordinator decides how each counts.
+  // record the harness closed on stop at once (card sections 4 and 5; the dry-run rule, conditions 1, 4, 6 and 7).
   if (records.some(record => record.check.modelMismatch)) return "model_mismatch";
-  if (records.some(record => record.failures.includes("runtime_lost"))) return "runtime_lost";
-  if (records.some(record => record.cancelledByOwner === true)) return "run_cancelled";
+  // The owner's cancel is never a hold and never counted: its one flagged rerun runs next, so a cancelled rerun, or a cancel with no
+  // rerun to come, stops the batch.
+  if (records.some(record => record.cancelledByOwner === true && (!flaggedReruns || record.flaggedRerunOf !== null))) return "run_cancelled";
   if (records.some(record => record.failures.length > 0)) return "run_failed_closed";
   if (records.some(record => record.check.callsNotAtUsage > 0)) return "call_not_at_usage";
   if (records.some(record => record.check.scanRules.some(rule => rule !== "email"))) return "scan_hit";
-  const holds = records.filter(record => record.check.infrastructureHold).length;
+  const holds = records.filter(infrastructureHeld).length;
   if (rules === "panel") return holds > PANEL_MAX_INFRASTRUCTURE_HOLDS ? "infrastructure_holds" : null;
   // The dry run's pass rule (the harness PR's entry): if a condition already fails, nothing more runs.
   if (holds > 1) return "infrastructure_holds";
-  if (records.some(record => record.flaggedRerunOf !== null && record.check.infrastructureHold)) return "rerun_held";
+  if (records.some(record => record.flaggedRerunOf !== null && infrastructureHeld(record))) return "rerun_held";
   if (records.some(record => record.check.sizeOrFormatHold)) return "size_or_format_hold";
   if (records.some(record => record.check.cutOffs > 0)) return "reply_cut_off";
   if (records.reduce((sum, record) => sum + record.check.reasks, 0) > 1 || records.reduce((sum, record) => sum + record.check.invalidReplies, 0) > 1) return "replies";
-  if (records.filter(record => record.armA === null).length > 1) return "drafts";
+  // Condition 2 counts each plan run once, by its standing attempt: a run that earned a flagged rerun is replaced by it.
+  if (records.filter(record => record.armA === null && !(flaggedReruns && earnsRerun(record))).length > 1) return "drafts";
   return null;
 }
 
@@ -301,8 +310,13 @@ export interface RunRecord {
   schemaVersion: 1; run: string; planRun: string; flaggedRerunOf: string | null; family: CheckTaskFamily; taskId: string | null; briefSha256: string; inputs: number;
   planSha256: string; commit: string; jobId: string | null; startedAt: string; endedAt: string; wallMs: number; endpointMinutes: number;
   status: string; reason: string;
-  /** The owner's second signal cancelled this run: never an infrastructure hold, never rerun, and it stops the batch. */
+  /**
+   * The owner's second signal cancelled this run: never an infrastructure hold and never counted. Under `flaggedReruns` its one flagged rerun
+   * runs first in the next window; a cancelled rerun, or a cancel without reruns, stops the batch.
+   */
   cancelledByOwner: boolean;
+  /** `runtime_lost` when the run ended on the local runtime, workspace or model, neither submitted nor cancelled: an infrastructure hold. */
+  lost: "runtime_lost" | null;
   check: {
     state: string; calls: number; reasks: number; revisions: number; rechecks: number; settledMicrousd: number; reservedMicrousd: number;
     hold: string | null; cause: string | null; scanRules: string[]; scanHits: number; infrastructureHold: boolean; modelMismatch: boolean; sizeOrFormatHold: boolean;
@@ -340,7 +354,7 @@ export function checkFigures(own: readonly Record<string, unknown>[], dispatches
     // Every request the scan refused, counted: each such verdict names the rules it hit, never the text.
     scanHits: verdicts.filter(event => rulesOf(event.rules).length > 0).length,
     infrastructureHold: hold !== null && CLOUD_CHECK_INFRASTRUCTURE_HOLDS.has(hold as CloudCheckHold), modelMismatch: replies.some(reply => reply.reply === "model_mismatch"),
-    sizeOrFormatHold: hold === "check_too_large" || hold === "check_unreadable",
+    sizeOrFormatHold: hold !== null && SIZE_OR_FORMAT_HOLDS.has(hold),
     cutOffs: replies.filter(reply => reply.reply === "reply_cut_off").length,
     invalidReplies: replies.filter(reply => reply.reply !== null && reply.reply !== "valid" && reply.reply !== "model_mismatch").length,
     // Card section 4: each call settles at its reported usage at the price snapshot; one with no usage settles at its reservation.
@@ -445,11 +459,27 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
   /** A write from the signal handler never throws out of it. */
   const note = (event: Record<string, unknown>) => { try { log(event); } catch { /* the run's record still says how it ended */ } };
   let host: TrialHost | undefined, inhibitor: { kind: string; stop(): void } | null = null, unsubscribe = () => {};
-  let ran = 0, recorded = 0, spent: number | null = null, settled: number[] = [];
+  let ran = 0, recorded = 0, spent: number | null = null, settled: number[] = [], ownBatch = false;
   /** The batch's own check spend across the state's tasks: each settled call at its fee, each unresolved one at its reservation. */
   const batchSpent = (): number => host!.taskIds().reduce((sum, id) => sum + checkExposureMicrousd(host!.dispatches(id)), 0);
+  /** The records so far in the trial's order, and the next run. A run folder without a record is a run that started and never recorded its end. */
+  const readBatch = (): { records: RunRecord[]; next: TrialRun | undefined; orphan: boolean } => {
+    const records: RunRecord[] = [], known = new Map<string, RunRecord>();
+    for (const run of trialOrder(plan, id => known.get(id))) {
+      const record = readRecord(input.stateDirectory, run.id);
+      if (record) { known.set(run.id, record); records.push(record); continue; }
+      const orphan = existsSync(join(input.stateDirectory, "runs", run.id));
+      return { records, next: orphan ? undefined : run, orphan };
+    }
+    return { records, next: undefined, orphan: false };
+  };
   const outcome = (state: TrialOutcome["state"], code: string): TrialOutcome => {
-    // The spend as the window ends, the last run's included.
+    // Every figure as the window ends, the last run's included: the batch's records, read again once the state folder's batch is this
+    // plan's, and its spend.
+    if (ownBatch) {
+      try { const { records } = readBatch(); recorded = records.length; settled = records.map(record => record.check.settledMicrousd); }
+      catch { /* the last figures read stand */ }
+    }
     if (host) { try { spent = batchSpent(); } catch { /* the last figure read stands */ } }
     const mean = settled.length ? Math.round(settled.reduce((sum, value) => sum + value, 0) / settled.length) : null;
     note({ event: state === "refused" ? "trial_refused" : "trial_stopped", code, ran, recorded, spentMicrousd: spent, meanSettledMicrousd: mean });
@@ -461,6 +491,7 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
     const registration = trialRegistration({ plan, tasks, commit: git.commit, runtimeIdentity: runtime, profileIdentity: profile.identity, imageId });
     const prior = checkRegistration(input.stateDirectory, registration);
     if (prior !== "ok" && prior !== "absent") return outcome("refused", prior);
+    ownBatch = true;
     inhibitor = await deps.startInhibitor();
     if (!inhibitor) return outcome("refused", "inhibitor_failed");
     try { host = await deps.openHost({ dataDirectory: join(input.stateDirectory, "app"), profile, imageId, runtimeIdentity: () => runtime }); }
@@ -507,21 +538,12 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
     for (;;) {
       if (stopSignal) return outcome("stopped", "signal");
       if (existsSync(stopPath)) return outcome("stopped", "stop_file");
-      // The records so far, and the next run in order. A run folder without a record is a run that started and never recorded its end.
-      const records: RunRecord[] = [];
-      let next: TrialRun | undefined, orphan = false;
-      try {
-        const known = new Map<string, RunRecord>();
-        for (const run of trialOrder(plan, id => known.get(id))) {
-          const record = readRecord(input.stateDirectory, run.id);
-          if (record) { known.set(run.id, record); records.push(record); continue; }
-          if (existsSync(join(input.stateDirectory, "runs", run.id))) orphan = true; else next = run;
-          break;
-        }
-      } catch (error) { return outcome("stopped", codeOf(error, "record_unreadable")); }
+      let batch: ReturnType<typeof readBatch>;
+      try { batch = readBatch(); } catch (error) { return outcome("stopped", codeOf(error, "record_unreadable")); }
+      const { records, next, orphan } = batch;
       recorded = records.length; settled = records.map(record => record.check.settledMicrousd);
       if (orphan) return outcome("stopped", "run_folder_without_record");
-      const rule = batchStop(records, plan.stopRules);
+      const rule = batchStop(records, plan.stopRules, plan.flaggedReruns);
       if (rule) return outcome("stopped", rule);
       if (!next) return outcome("done", "plan_complete");
       if (deps.now() + plan.projectedMs > input.until) return outcome("stopped", "until_reached");
@@ -588,7 +610,7 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
       catch (error) { log({ event: "run_not_recorded", run: next.id, code: codeOf(error, "record_failed") }); return outcome("stopped", "record_failed"); }
       try { writeFileAtomically(join(runDirectory, "record.json"), `${canonical(record)}\n`); }
       catch { return outcome("stopped", "record_write_failed"); }
-      log({ event: "run_recorded", run: record.run, status: record.status, reason: record.reason, cancelledByOwner: record.cancelledByOwner,
+      log({ event: "run_recorded", run: record.run, status: record.status, reason: record.reason, cancelledByOwner: record.cancelledByOwner, lost: record.lost,
         checkState: record.check.state, calls: record.check.calls, settledMicrousd: record.check.settledMicrousd,
         armA: record.armA ? record.armA.units.code : null, armB: record.armB ? record.armB.units.code : null, endpointMinutes: record.endpointMinutes, failures: record.failures });
     }
@@ -629,8 +651,11 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
         const directory = join(input.runDirectory, name);
         writeArm(directory, arm.files);
         if (units.units) writeFileAtomically(join(directory, "units.json"), `${canonical({ schemaVersion: 1, deliverableSha256: arm.sha256, units: units.units })}\n`);
-        // Units are written only when they are the check's own or the check never sent these files: any other code stops the batch.
-        if (units.code !== "matched" && units.code !== "unsent") failures.push(units.code);
+        // Units are written only when they are the check's own or the check never sent these files. Files the check itself held unread
+        // read as unreadable here too, and that hold is a counted outcome. Any other code means the harness and the check disagree: it
+        // stops the batch.
+        const heldUnread = arm.verdict.outcome === "held" && typeof arm.verdict.hold === "string" && SIZE_OR_FORMAT_HOLDS.has(arm.verdict.hold);
+        if (units.code !== "matched" && units.code !== "unsent" && !(units.code === "units_unreadable" && heldUnread)) failures.push(units.code);
       };
       const unitsA = await unitsOf(arms.a), sameAsA = arms.b.sha256 === arms.a.sha256;
       // The same files with the same inputs make the same request: B unchanged shares A's units.
@@ -646,15 +671,14 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
   } catch (error) { failures.push(codeOf(error, "arms_failed")); }
   // Check events the run's session cannot claim: with no session context the harness cannot tell whose they are.
   if (!contextId && events.some(event => typeof event.type === "string" && event.type.startsWith("cloud_check_"))) failures.push("context_unknown");
-  // A run that reached no verdict and ended on the local runtime, workspace or model was lost to them, not to its task.
-  if (stored && stored.status !== "submitted" && !input.cancelledByOwner && check.verdicts.length === 0 && RUNTIME_LOST_REASONS.has(stored.reason)) {
-    failures.push("runtime_lost");
-  }
+  // A run that ended on the local runtime, workspace or model, neither submitted nor cancelled, was lost to them, not to its task, whatever
+  // its verdicts: an infrastructure hold, whose arm B is not the task's last word.
+  const lost = stored && stored.status !== "submitted" && !input.cancelledByOwner && RUNTIME_LOST_REASONS.has(stored.reason) ? "runtime_lost" : null;
   const wallMs = Math.max(0, input.endedAt - input.startedAt);
   return { schemaVersion: 1, run: input.run.id, planRun: input.run.planRun.id, flaggedRerunOf: input.run.flaggedRerunOf ?? null, family: input.run.planRun.family,
     taskId: input.task.record?.id ?? null, briefSha256: input.task.briefSha256, inputs: input.task.inputs.length, planSha256: input.plan.sha256, commit: input.commit, jobId,
     startedAt: new Date(input.startedAt).toISOString(), endedAt: new Date(input.endedAt).toISOString(), wallMs, endpointMinutes: Math.round(wallMs / 6_000) / 10,
-    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", cancelledByOwner: input.cancelledByOwner, check,
+    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", cancelledByOwner: input.cancelledByOwner, lost, check,
     local: { modelCalls: dispatches.filter(row => row.destinationId === LOCAL_DESTINATION_ID).length, endpointRequests: input.endpointRequests },
     armA, armB, finalSameAsB, failures: [...new Set(failures)] };
 }

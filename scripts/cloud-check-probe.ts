@@ -29,8 +29,13 @@ import { extractInContainer, harnessSettings, readCheckTask, recordCode, recordC
 
 export const PROBE_MODES = ["live", "refuse-task-cap", "refuse-allocation", "refuse-marker"] as const;
 export type ProbeMode = typeof PROBE_MODES[number];
-/** Card section 9, step 5: one paid call, under USD 0.55. As the task cap it also refuses a second call, a re-ask included. */
+/** Card section 9, step 5: one paid call, under USD 0.55. The cap bounds that call's reservation; alone it would admit a re-ask that still fits. */
 export const PROBE_TASK_CAP_MICROUSD = 550_000;
+/**
+ * The probe's job admits one request: the store refuses a second commit, a re-ask included, before anything is sent, and the check then
+ * releases that call's reservation as not sent.
+ */
+export const PROBE_MAX_REQUESTS = 1;
 /** The refusals' caps: one micro-dollar is below any reservation, which counts at least one input byte and the whole output cap. */
 const REFUSAL_CAP_MICROUSD = 1;
 /** A synthetic marker the marker refusal adds to the profile's markers and plants in the deliverable. */
@@ -95,15 +100,16 @@ export interface ProbeDependencies {
     signal: AbortSignal }): Promise<CloudCheckExtraction | undefined>;
   now(): Date;
 }
-type LedgerFigures = { status: string; settledMicrousd: number | null; unsettled: number | null; reserved: number | null; remainingMicrousd: number | null; stop: string | null;
-  integrity: string | null };
+type LedgerFigures = { status: string; settledMicrousd: number | null; unsettled: number | null; reserved: number | null; released: number | null;
+  remainingMicrousd: number | null; stop: string | null; integrity: string | null };
 const figures = (report: CloudCheckLedgerReport): LedgerFigures => ({ status: report.status, settledMicrousd: report.settledMicrousd ?? null, unsettled: report.unsettled?.count ?? null,
-  reserved: report.calls?.reserved ?? null, remainingMicrousd: report.remainingMicrousd ?? null, stop: report.stop ? recordCode(report.stop.cause) : null, integrity: report.integrity ?? null });
+  reserved: report.calls?.reserved ?? null, released: report.calls?.released ?? null, remainingMicrousd: report.remainingMicrousd ?? null,
+  stop: report.stop ? recordCode(report.stop.cause) : null, integrity: report.integrity ?? null });
 
 /**
  * One check of the fixed deliverable, recorded as codes and counts: `pass` and its failed conditions. A live probe passes when one request
- * was sent, the reply parsed and named the configured model, it finished normally with usage, the store's fee equals that usage at the price
- * snapshot, and the ledger settled exactly that. Whether the provider's own record shows the same usage is read on its site, not here. A
+ * was sent and the check asked for no other (a re-ask is refused unsent: `reask_not_sent`), the reply parsed and named the configured model,
+ * it finished normally with usage, the store's fee equals that usage at the price snapshot, and the ledger settled exactly that. Whether the provider's own record shows the same usage is read on its site, not here. A
  * refusal passes when its hold is the expected one and nothing was requested, dispatched or reserved.
  */
 export async function runProbe(input: ProbeInput, deps: ProbeDependencies): Promise<Record<string, unknown>> {
@@ -122,8 +128,8 @@ export async function runProbe(input: ProbeInput, deps: ProbeDependencies): Prom
   try {
     const before = figures(inspectCloudCheckLedger(profile));
     const store = new PrivateAgentStore(database), jobId = randomUUID(), contextId = randomUUID();
-    store.createJob({ version: 1, id: jobId, mode: "cloud_help", revision: 0, cancelled: false, destinations: [CLOUD_CHECK_DESTINATION_ID], maxRequests: 3,
-      maxFeeMicrousd: PROBE_TASK_CAP_MICROUSD });
+    store.createJob({ version: 1, id: jobId, mode: "cloud_help", revision: 0, cancelled: false, destinations: [CLOUD_CHECK_DESTINATION_ID],
+      maxRequests: PROBE_MAX_REQUESTS, maxFeeMicrousd: PROBE_TASK_CAP_MICROUSD });
     store.createContext({ id: contextId, jobId, sources: [{ id: "probe-task", version: task.briefSha256, classification: "private", synthetic: true }] });
     const broker = new PrivateAgentBroker(store, [profile.destination], new RulePacketScanner());
     const deliverable = refusal === "refuse-marker" ? plantMarker(task.deliverable) : task.deliverable;
@@ -147,7 +153,8 @@ export async function runProbe(input: ProbeInput, deps: ProbeDependencies): Prom
     const last = events.filter(event => event.type === "cloud_check_verdict").at(-1) ?? {};
     const calls = finished.map(event => {
       const usage = event.usage as Record<string, unknown> | undefined, opened = started.find(item => item.operationId === event.operationId) ?? {};
-      return { result: recordCode(event.result), reply: event.reply === undefined ? null : recordCode(event.reply), finishReason: event.finishReason === undefined ? null : recordCode(event.finishReason),
+      return { result: recordCode(event.result), code: event.code === undefined ? null : recordCode(event.code), reply: event.reply === undefined ? null : recordCode(event.reply),
+        finishReason: event.finishReason === undefined ? null : recordCode(event.finishReason),
         bodyBytes: recordCount(opened.bodyBytes), reservedMicrousd: recordCount(opened.reservedMicrousd), feeMicrousd: recordCount(event.feeMicrousd), actualMicrousd: recordCount(event.actualMicrousd),
         usage: usage ? { promptTokens: recordCount(usage.promptTokens), completionTokens: recordCount(usage.completionTokens), cachedInputTokens: recordCount(usage.cachedInputTokens) } : null };
     });
@@ -158,7 +165,9 @@ export async function runProbe(input: ProbeInput, deps: ProbeDependencies): Prom
     const require = (condition: boolean, code: string) => { if (!condition) failures.push(code); };
     if (!refusal) {
       const call = calls[0];
-      require(guard.attempts() === 1 && started.length === 1 && calls.length === 1, "not_one_request");
+      require(guard.attempts() === 1 && dispatched === 1, "not_one_request");
+      // An invalid first reply makes the check re-ask; the job's one request refuses it before anything is sent.
+      require(started.length === 1 && calls.length === 1, "reask_not_sent");
       require(call?.result === "settled", "call_not_settled");
       require(call?.reply !== "model_mismatch", "model_mismatch");
       require(call?.reply === "valid", "reply_invalid");

@@ -126,6 +126,19 @@ describe("the live probe", () => {
     // Codes and counts only: no text of the brief, the sources or the memo.
     expect(JSON.stringify(record)).not.toMatch(/Ostrava|USD 40|Memo/u);
   });
+  it("sends one request only: a first reply that fails the schema is not re-asked, and the record says why", async () => {
+    const f = await setup();
+    // Room for a re-ask under the task cap: the first call settles at 4,000 µUSD, and the re-ask's reservation fits in what remains of 550,000.
+    f.server.answer(() => ({ ...completion(), choices: [{ index: 0, message: { role: "assistant", content: JSON.stringify({ units: [{ id: "U1", kind: "not_a_kind" }] }) },
+      finish_reason: "stop" }] }));
+    const record = await runProbe({ mode: "live", taskDirectory: f.task, outDirectory: f.out() }, f.deps);
+    expect(f.server.bodies).toHaveLength(1);
+    expect(record).toMatchObject({ pass: false, requestsAttempted: 1, dispatched: 1, outcome: "held", hold: "check_unavailable", cause: "broker_budget_denied",
+      calls: [{ result: "settled", code: null, reply: "reply_schema_invalid", feeMicrousd: 4000, actualMicrousd: 4000 },
+        { result: "not_sent", code: "budget_denied", reply: null, feeMicrousd: null, usage: null }],
+      ledger: { after: { settledMicrousd: 4000, unsettled: 0, reserved: 2, released: 1, stop: null, integrity: "ok" } } });
+    expect(record.failures).toEqual(["reask_not_sent", "reply_invalid"]);
+  });
   it("fails when the reply names another model, with the call still settled", async () => {
     const f = await setup(); f.server.answer(() => completion("another-model"));
     const record = await runProbe({ mode: "live", taskDirectory: f.task, outDirectory: f.out() }, f.deps);

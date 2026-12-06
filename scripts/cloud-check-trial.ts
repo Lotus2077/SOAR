@@ -3,11 +3,12 @@
  * 6 and 7). Run it from the repository root of a clean checkout on main, built once with `pnpm build`, in the shell that holds the profile:
  *   node --import tsx scripts/cloud-check-trial.ts --plan PLAN.json --state STATE_DIR --until 2026-12-07T02:00:00Z
  * It builds the general-task controller as the app's bootstrap does, headless, on STATE_DIR's own data folder, and runs the plan's runs one
- * at a time. Before each run it reads, in order: a signal or the STOP file, --until (a run already started is never cut), the batch's stop
- * rules, the batch cap, the ledger, any stop marker, and the endpoint's idle state. Each run's record holds codes and counts only. Both arms
- * are written beside it, each with the check's own units of its files.
+ * at a time. Before each run it reads, in order: a signal or the STOP file, the batch's stop rules, --until (a run already started is never
+ * cut), the batch cap, the ledger, any stop marker, the endpoint's idle state, the tree and the build, and the controller's readiness. A
+ * signal or the STOP file that comes while the endpoint's counter is then read still stops the window before the task exists. Each run's
+ * record holds codes and counts only. Both arms are written beside it, each with the check's own units of its files.
  *
- * The plan (JSON), registered by its sha256 in STATE_DIR on first use; a later window refuses any other plan:
+ * The plan (JSON), registered by its sha256 in STATE_DIR by the first window that can run; a later window refuses any other plan:
  *   { "version": 1, "name": "dry-run-1", "stopRules": "dry_run" | "panel", "flaggedReruns": true, "batchCapUsd": 9.5, "projectedMinutes": 20,
  *     "runs": [{ "id": "D01-1", "task": "dev/D01", "family": "deck", "outputName": "deck.pptx", "run": 1 }, ...] }
  * `task` is the task's folder, relative to the plan's: brief.md, its sources under input/, and task.json when it has one.
@@ -31,6 +32,7 @@ import { CLOUD_CHECK_INFRASTRUCTURE_HOLDS, CLOUD_CHECK_MAX_CALLS, CLOUD_CHECK_MA
 import { CLOUD_CHECK_MAX_FILES, cloudCheckExtractionCovers, type CloudCheckExtraction } from "../src/main/private-agent/cloud-check-extract";
 import { canonical, digest } from "../src/main/private-agent/contracts";
 import { acquireLoopLock, writeFileAtomically } from "../src/main/private-agent/loop-ledger";
+import { INFRA_HOST_REASONS } from "../src/main/private-agent/run-classification";
 import { PrivateAgentStore, isResolvedDispatch, type DispatchStatus } from "../src/main/private-agent/store";
 import { CHECK_TASK_FAMILIES, extractInContainer, harnessSettings, readCheckTask, recordCode, recordCount, type CheckTask, type CheckTaskFamily } from "./cloud-check-harness";
 import { IDLE_OBSERVATIONS, IDLE_RETRY_MS, IDLE_SPACING_MS, SIGNAL_REPEAT_MS, parseMetrics } from "./experiment-launcher";
@@ -51,6 +53,11 @@ const REQUESTS_METRIC = "vllm:request_success_total";
 const LOCAL_DESTINATION_ID = "desktop_local";
 /** Ends a trial that ran to the plan's end, or that stopped as asked: anything else exits non-zero. */
 const ORDERLY_STOPS: ReadonlySet<string> = new Set(["plan_complete", "until_reached", "stop_file", "signal"]);
+/**
+ * A run that ends on one of these with no verdict was lost to the local runtime, workspace or model, not to its task: the controller's own
+ * runtime check, an unreachable local model, and the host-side ends the run classification lists. It is never rerun.
+ */
+const RUNTIME_LOST_REASONS: ReadonlySet<string> = new Set(["runtime_unavailable", "model_unavailable", ...INFRA_HOST_REASONS]);
 
 /** A failure the harness closes on: its message is a code. */
 function fail(code: string): never { throw new Error(code); }
@@ -133,10 +140,10 @@ export function trialRegistration(input: { plan: TrialPlan; tasks: ReadonlyMap<s
     tasks: Object.fromEntries(input.plan.runs.map(run => { const task = input.tasks.get(run.id)!;
       return [run.id, { briefSha256: task.briefSha256, inputs: task.inputs.map(file => ({ path: file.path, sha256: digest(file.bytes) })) }]; })) };
 }
-/** Records the batch on its first window; a later window must match it field by field. */
-export function registerTrial(stateDirectory: string, current: TrialRegistration): "ok" | string {
+/** A window against the batch's registration: `absent` before any window registered it, `ok` when it matches field by field, or what changed. */
+export function checkRegistration(stateDirectory: string, current: TrialRegistration): "absent" | "ok" | string {
   const path = join(stateDirectory, "registration.json");
-  if (!existsSync(path)) { writeFileAtomically(path, `${canonical(current)}\n`); return "ok"; }
+  if (!existsSync(path)) return "absent";
   let prior: Record<string, unknown>;
   try { const parsed: unknown = JSON.parse(readFileSync(path, "utf8")); if (!isRecord(parsed) || parsed.schemaVersion !== 1) return "registration_unreadable"; prior = parsed; }
   catch { return "registration_unreadable"; }
@@ -145,22 +152,34 @@ export function registerTrial(stateDirectory: string, current: TrialRegistration
   for (const [field, code] of fields) if (prior[field] !== current[field]) return code;
   return canonical(prior.tasks) === canonical(current.tasks) ? "ok" : "task_changed";
 }
+/** Records the batch on its first window that can run; a later window must match it field by field. */
+export function registerTrial(stateDirectory: string, current: TrialRegistration): "ok" | string {
+  const checked = checkRegistration(stateDirectory, current);
+  if (checked !== "absent") return checked;
+  writeFileAtomically(join(stateDirectory, "registration.json"), `${canonical(current)}\n`);
+  return "ok";
+}
 
-/** The trial's runs in order: each plan run, then its flagged rerun once its record shows an infrastructure hold. */
+/** The trial's runs in order: each plan run, then its flagged rerun once its record shows an infrastructure hold the owner did not cause. */
 export interface TrialRun { id: string; planRun: TrialPlanRun; flaggedRerunOf?: string }
 export function* trialOrder(plan: TrialPlan, recordOf: (id: string) => RunRecord | undefined): Generator<TrialRun> {
   for (const run of plan.runs) {
     yield { id: run.id, planRun: run };
     const record = recordOf(run.id);
-    if (plan.flaggedReruns && record?.check.infrastructureHold === true && !record.check.modelMismatch) yield { id: `${run.id}${RERUN_SUFFIX}`, planRun: run, flaggedRerunOf: run.id };
+    if (plan.flaggedReruns && record?.check.infrastructureHold === true && !record.check.modelMismatch && record.cancelledByOwner !== true) {
+      yield { id: `${run.id}${RERUN_SUFFIX}`, planRun: run, flaggedRerunOf: run.id };
+    }
   }
 }
 
 /** The batch's stop rules, read before every run from the records so far. Null while none applies. */
 export function batchStop(records: readonly RunRecord[], rules: TrialStopRules): string | null {
   // Both rule sets: a served model that differs, a call not settled at its usage, a scan hit on anything but an e-mail address, and any
-  // record the harness closed on stop at once (card sections 4 and 5; the dry-run rule, conditions 1, 4, 6 and 7).
+  // record the harness closed on stop at once (card sections 4 and 5; the dry-run rule, conditions 1, 4, 6 and 7). So do a run lost to the
+  // local runtime and a run the owner cancelled: neither is rerun, and the coordinator decides how each counts.
   if (records.some(record => record.check.modelMismatch)) return "model_mismatch";
+  if (records.some(record => record.failures.includes("runtime_lost"))) return "runtime_lost";
+  if (records.some(record => record.cancelledByOwner === true)) return "run_cancelled";
   if (records.some(record => record.failures.length > 0)) return "run_failed_closed";
   if (records.some(record => record.check.callsNotAtUsage > 0)) return "call_not_at_usage";
   if (records.some(record => record.check.scanRules.some(rule => rule !== "email"))) return "scan_hit";
@@ -282,6 +301,8 @@ export interface RunRecord {
   schemaVersion: 1; run: string; planRun: string; flaggedRerunOf: string | null; family: CheckTaskFamily; taskId: string | null; briefSha256: string; inputs: number;
   planSha256: string; commit: string; jobId: string | null; startedAt: string; endedAt: string; wallMs: number; endpointMinutes: number;
   status: string; reason: string;
+  /** The owner's second signal cancelled this run: never an infrastructure hold, never rerun, and it stops the batch. */
+  cancelledByOwner: boolean;
   check: {
     state: string; calls: number; reasks: number; revisions: number; rechecks: number; settledMicrousd: number; reservedMicrousd: number;
     hold: string | null; cause: string | null; scanRules: string[]; scanHits: number; infrastructureHold: boolean; modelMismatch: boolean; sizeOrFormatHold: boolean;
@@ -425,21 +446,39 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
   const note = (event: Record<string, unknown>) => { try { log(event); } catch { /* the run's record still says how it ended */ } };
   let host: TrialHost | undefined, inhibitor: { kind: string; stop(): void } | null = null, unsubscribe = () => {};
   let ran = 0, recorded = 0, spent: number | null = null, settled: number[] = [];
+  /** The batch's own check spend across the state's tasks: each settled call at its fee, each unresolved one at its reservation. */
+  const batchSpent = (): number => host!.taskIds().reduce((sum, id) => sum + checkExposureMicrousd(host!.dispatches(id)), 0);
   const outcome = (state: TrialOutcome["state"], code: string): TrialOutcome => {
+    // The spend as the window ends, the last run's included.
+    if (host) { try { spent = batchSpent(); } catch { /* the last figure read stands */ } }
     const mean = settled.length ? Math.round(settled.reduce((sum, value) => sum + value, 0) / settled.length) : null;
     note({ event: state === "refused" ? "trial_refused" : "trial_stopped", code, ran, recorded, spentMicrousd: spent, meanSettledMicrousd: mean });
     return { state, code, ran, recorded, spentMicrousd: spent, meanSettledMicrousd: mean };
   };
   try {
-    const registered = registerTrial(input.stateDirectory, trialRegistration({ plan, tasks, commit: git.commit, runtimeIdentity: runtime, profileIdentity: profile.identity, imageId }));
-    if (registered !== "ok") return outcome("refused", registered);
+    // A later window must match the batch's registration before anything starts. A first window registers the batch only once it could run,
+    // so one refused for its inhibitor, its host or the controller's readiness pins nothing.
+    const registration = trialRegistration({ plan, tasks, commit: git.commit, runtimeIdentity: runtime, profileIdentity: profile.identity, imageId });
+    const prior = checkRegistration(input.stateDirectory, registration);
+    if (prior !== "ok" && prior !== "absent") return outcome("refused", prior);
     inhibitor = await deps.startInhibitor();
     if (!inhibitor) return outcome("refused", "inhibitor_failed");
     try { host = await deps.openHost({ dataDirectory: join(input.stateDirectory, "app"), profile, imageId, runtimeIdentity: () => runtime }); }
     catch (error) { return outcome("refused", codeOf(error, "host_unavailable")); }
-    const available = await host.availability();
-    if (!available.execution || !available.local) return outcome("refused", "execution_unavailable");
-    if (available.checkModel !== profile.model.model) return outcome("refused", "check_unavailable");
+    const opened = host;
+    /** The controller's readiness: local execution, and the check on the profile's model. Null when ready, else the code that ends the window. */
+    const readiness = async (): Promise<string | null> => {
+      let available: Awaited<ReturnType<TrialHost["availability"]>>;
+      try { available = await opened.availability(); } catch { return "execution_unavailable"; }
+      if (!available.execution || !available.local) return "execution_unavailable";
+      return available.checkModel === profile.model.model ? null : "check_unavailable";
+    };
+    const unready = await readiness();
+    if (unready) return outcome("refused", unready);
+    if (prior === "absent") {
+      const registered = registerTrial(input.stateDirectory, registration);
+      if (registered !== "ok") return outcome("refused", registered);
+    }
     log({ event: "trial_started", planSha256: plan.sha256, planName: plan.name, stopRules: plan.stopRules, flaggedReruns: plan.flaggedReruns, commit: git.commit,
       batchCapMicrousd: plan.batchCapMicrousd, worstCallMicrousd: worst, runs: plan.runs.length, inhibitor: inhibitor.kind });
 
@@ -464,7 +503,6 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
       }
       return "idle";
     };
-    const batchSpent = () => host!.taskIds().reduce((sum, id) => sum + checkExposureMicrousd(host!.dispatches(id)), 0);
     let lastIdle: string | null = null;
     for (;;) {
       if (stopSignal) return outcome("stopped", "signal");
@@ -508,7 +546,15 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
       const stillOnMain = deps.headOnMain(tree.commit);
       if (stillOnMain !== true) return outcome("stopped", stillOnMain === null ? "main_unknown" : "head_not_on_main");
       try { if (deps.runtimeIdentity() !== runtime) return outcome("stopped", "runtime_changed"); } catch { return outcome("stopped", "runtime_unavailable"); }
+      // The runtime can go away between runs (Docker quits, say), so the controller is asked again before each run. A window it cannot run
+      // ends here with no run consumed, and the next window resumes at the same run.
+      const lost = await readiness();
+      if (lost) return outcome("stopped", lost);
       log({ event: "run_admitted", run: next.id, ...(next.flaggedRerunOf ? { flaggedRerunOf: next.flaggedRerunOf } : {}), spentMicrousd: spent });
+      // The endpoint's counter is read before the task exists. A signal, the STOP file or --until that came during that read is seen before
+      // anything is created.
+      const requestsBefore = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
+      if (stopSignal || existsSync(stopPath) || deps.now() + plan.projectedMs > input.until) continue;
 
       // The run: import the inputs, create the task, confirm it took the check and these very inputs, then start it and wait for its end.
       const task = tasks.get(next.planRun.id)!;
@@ -527,23 +573,24 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
         mkdirSync(runDirectory, { mode: 0o700 });
         writeFileAtomically(join(runDirectory, "started.json"), `${canonical({ schemaVersion: 1, run: next.id, jobId: created.id, startedAt: new Date(startedAt).toISOString() })}\n`);
       } catch { try { host.cancel(created.id); } catch { /* a queued task never ran */ } return outcome("stopped", "run_folder_failed"); }
-      const requestsBefore = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
       current = { run: next.id, id: created.id }; cancelled = false;
       let startFailure: string | null = null;
       try { host.start(created.id); await host.wait(created.id); } catch (error) { startFailure = codeOf(error, "start_failed"); }
       current = null;
-      const endedAt = deps.now(), requestsAfter = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
+      const cancelledByOwner = cancelled, endedAt = deps.now(), requestsAfter = metricTotal(await deps.readMetrics(), REQUESTS_METRIC);
       ran += 1;
+      // A restarted endpoint starts its counter again, so a fall says nothing about the run's own requests.
+      const endpointRequests = requestsBefore !== null && requestsAfter !== null && requestsAfter >= requestsBefore ? requestsAfter - requestsBefore : null;
       let record: RunRecord;
       // A record that cannot be built leaves the run's folder without one, which stops every later window too.
       try { record = await recordRun({ host, run: next, task, jobId: created.id, plan, commit: git.commit, profile, startedAt, endedAt, runDirectory,
-        endpointRequests: requestsBefore !== null && requestsAfter !== null ? requestsAfter - requestsBefore : null, startFailure }); }
+        endpointRequests, startFailure, cancelledByOwner }); }
       catch (error) { log({ event: "run_not_recorded", run: next.id, code: codeOf(error, "record_failed") }); return outcome("stopped", "record_failed"); }
       try { writeFileAtomically(join(runDirectory, "record.json"), `${canonical(record)}\n`); }
       catch { return outcome("stopped", "record_write_failed"); }
-      log({ event: "run_recorded", run: record.run, status: record.status, reason: record.reason, checkState: record.check.state, calls: record.check.calls,
-        settledMicrousd: record.check.settledMicrousd, armA: record.armA ? record.armA.units.code : null, armB: record.armB ? record.armB.units.code : null,
-        endpointMinutes: record.endpointMinutes, failures: record.failures });
+      log({ event: "run_recorded", run: record.run, status: record.status, reason: record.reason, cancelledByOwner: record.cancelledByOwner,
+        checkState: record.check.state, calls: record.check.calls, settledMicrousd: record.check.settledMicrousd,
+        armA: record.armA ? record.armA.units.code : null, armB: record.armB ? record.armB.units.code : null, endpointMinutes: record.endpointMinutes, failures: record.failures });
     }
   } finally {
     unsubscribe();
@@ -556,7 +603,7 @@ export async function runTrial(input: TrialInput, deps: TrialDependencies, signa
  * itself holds codes, counts, digests and times only.
  */
 export async function recordRun(input: { host: TrialHost; run: TrialRun; task: CheckTask; jobId: string; plan: TrialPlan; commit: string; profile: CloudCheckProfile;
-  startedAt: number; endedAt: number; runDirectory: string; endpointRequests: number | null; startFailure: string | null }): Promise<RunRecord> {
+  startedAt: number; endedAt: number; runDirectory: string; endpointRequests: number | null; startFailure: string | null; cancelledByOwner: boolean }): Promise<RunRecord> {
   const { host, jobId } = input, failures: string[] = input.startFailure ? [input.startFailure] : [];
   const stored = host.task(jobId);
   if (!stored) failures.push("task_record_missing");
@@ -564,7 +611,8 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
   const start = events.find(event => event.type === "session_started");
   const contextId = typeof start?.privateContextId === "string" ? start.privateContextId : undefined;
   const own = contextId ? events.filter(event => event.contextId === contextId) : [];
-  const check = checkFigures(own, dispatches);
+  // The owner's cancel during a check ends it as a check_unavailable hold: such a run counts as cancelled, never as an infrastructure hold.
+  const figures = checkFigures(own, dispatches), check = input.cancelledByOwner ? { ...figures, infrastructureHold: false } : figures;
   let armA: RunRecord["armA"] = null, armB: RunRecord["armB"] = null, finalSameAsB: boolean | null = null;
   try {
     const arms = rebuildArms(own, host.checkpoints(jobId));
@@ -581,7 +629,8 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
         const directory = join(input.runDirectory, name);
         writeArm(directory, arm.files);
         if (units.units) writeFileAtomically(join(directory, "units.json"), `${canonical({ schemaVersion: 1, deliverableSha256: arm.sha256, units: units.units })}\n`);
-        if (units.code === "units_mismatch" || units.code === "units_unavailable") failures.push(units.code);
+        // Units are written only when they are the check's own or the check never sent these files: any other code stops the batch.
+        if (units.code !== "matched" && units.code !== "unsent") failures.push(units.code);
       };
       const unitsA = await unitsOf(arms.a), sameAsA = arms.b.sha256 === arms.a.sha256;
       // The same files with the same inputs make the same request: B unchanged shares A's units.
@@ -595,12 +644,17 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
       if (submitted && (arms.b.verdict.outcome !== "passed" || !finalSameAsB)) failures.push("submitted_not_passed");
     } else if (stored?.status === "submitted") failures.push("submitted_not_checked");
   } catch (error) { failures.push(codeOf(error, "arms_failed")); }
-  if (!contextId && check.calls > 0) failures.push("context_unknown");
+  // Check events the run's session cannot claim: with no session context the harness cannot tell whose they are.
+  if (!contextId && events.some(event => typeof event.type === "string" && event.type.startsWith("cloud_check_"))) failures.push("context_unknown");
+  // A run that reached no verdict and ended on the local runtime, workspace or model was lost to them, not to its task.
+  if (stored && stored.status !== "submitted" && !input.cancelledByOwner && check.verdicts.length === 0 && RUNTIME_LOST_REASONS.has(stored.reason)) {
+    failures.push("runtime_lost");
+  }
   const wallMs = Math.max(0, input.endedAt - input.startedAt);
   return { schemaVersion: 1, run: input.run.id, planRun: input.run.planRun.id, flaggedRerunOf: input.run.flaggedRerunOf ?? null, family: input.run.planRun.family,
     taskId: input.task.record?.id ?? null, briefSha256: input.task.briefSha256, inputs: input.task.inputs.length, planSha256: input.plan.sha256, commit: input.commit, jobId,
     startedAt: new Date(input.startedAt).toISOString(), endedAt: new Date(input.endedAt).toISOString(), wallMs, endpointMinutes: Math.round(wallMs / 6_000) / 10,
-    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", check,
+    status: stored ? recordCode(stored.status) : "missing", reason: stored ? recordCode(stored.reason) : "missing", cancelledByOwner: input.cancelledByOwner, check,
     local: { modelCalls: dispatches.filter(row => row.destinationId === LOCAL_DESTINATION_ID).length, endpointRequests: input.endpointRequests },
     armA, armB, finalSameAsB, failures: [...new Set(failures)] };
 }

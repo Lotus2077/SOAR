@@ -75,11 +75,11 @@ function guardsPresent(database: SoarDatabase): boolean {
   return GUARDS.every(name => names.has(name)) && columns.length === STOP_COLUMNS.length &&
     STOP_COLUMNS.every(([name, key], index) => columns[index]!.name === name && columns[index]!.pk === key && columns[index]!.notnull === 1);
 }
-/** A scan-hit row's rules as written: a JSON list of stop rules, sorted and each once. Anything else is no record. */
+/** A scan-hit row's rules as written: a JSON list of stop rules (only their own strings match), sorted and each once. Anything else is no record. */
 function scanHitRules(text: string): CloudCheckStopRule[] | undefined {
   try {
     const rules: unknown = JSON.parse(text);
-    return Array.isArray(rules) && rules.length > 0 && rules.every((rule, index) => typeof rule === "string" && STOP_RULES.includes(rule) && (index === 0 || rules[index - 1] < rule))
+    return Array.isArray(rules) && rules.length > 0 && rules.every((rule, index) => STOP_RULES.includes(rule) && (index === 0 || rules[index - 1] < rule))
       ? rules as CloudCheckStopRule[] : undefined;
   } catch { return undefined; }
 }

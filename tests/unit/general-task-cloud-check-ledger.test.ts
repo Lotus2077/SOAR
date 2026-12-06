@@ -298,7 +298,9 @@ describe("cloud check ledger", () => {
       "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason))",
       "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason))",
       "(campaign_id TEXT NOT NULL PRIMARY KEY, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL)",
-      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY (campaign_id, reason))"]) {
+      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY (campaign_id, reason))",
+      // Only the names differ: the rules and the time are swapped.
+      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, rules TEXT NOT NULL, PRIMARY KEY (campaign_id, reason))"]) {
       const root = dataRoot(), early = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
       early.exec(`CREATE TABLE cloud_check_campaign_stops ${shape}`); early.close();
       expect(open(root).reserve(call()), shape).toEqual({ ok: false, reason: "ledger_mismatch" });

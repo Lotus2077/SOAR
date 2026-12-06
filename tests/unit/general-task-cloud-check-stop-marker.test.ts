@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -90,12 +91,13 @@ describe("cloud check stop markers in the data folder", () => {
     const full = dataRoot();
     writeFileSync(file(full), JSON.stringify({ version: 1, markers: Array.from({ length: 1024 }, (_, index) => ({ ...valid, campaignId: `campaign-${index}` })) }));
     expect(markersOf(full)).toHaveLength(1024);
-    // A link, a directory or a file over 256 KiB in its place is unreadable too.
+    // A link, a directory, a FIFO (read without blocking) or a file over 256 KiB in its place is unreadable too.
     const linked = dataRoot(), target = join(dataRoot(), "elsewhere.json");
     writeFileSync(target, JSON.stringify({ version: 1, markers: [] })); symlinkSync(target, file(linked));
     const directory = dataRoot(); mkdirSync(file(directory));
+    const fifo = dataRoot(); execFileSync("mkfifo", [file(fifo)], { timeout: 1000 });
     const large = dataRoot(); writeFileSync(file(large), `${JSON.stringify({ version: 1, markers: [] })}${" ".repeat(256 * 1024)}`);
-    for (const root of [linked, directory, large]) expect(readCloudCheckStopMarkers(root)).toEqual({ status: "unreadable" });
+    for (const root of [linked, directory, fifo, large]) expect(readCloudCheckStopMarkers(root)).toEqual({ status: "unreadable" });
     const small = dataRoot(); writeFileSync(file(small), `${JSON.stringify({ version: 1, markers: [] })}${" ".repeat(1024)}`);
     expect(readCloudCheckStopMarkers(small)).toEqual({ status: "read", markers: [] });
   });

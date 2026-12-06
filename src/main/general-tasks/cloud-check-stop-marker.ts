@@ -37,10 +37,13 @@ const MarkersFileSchema = z.object({ version: z.literal(1), markers: z.array(Mar
 export interface CloudCheckStopMarker { campaignId: string; rules: CloudCheckStopRule[]; stoppedAt: string; cleared?: { campaignId: string; at: string } }
 export type CloudCheckStopMarkers = { status: "absent" } | { status: "read"; markers: CloudCheckStopMarker[] } | { status: "unreadable" };
 
-/** Reads the markers without following a link. A file that is not a regular file, too large, or not exactly as written is unreadable. */
+/**
+ * Reads the markers without following a link. A file that is not a regular file, too large, or not exactly as written is unreadable.
+ * O_NONBLOCK keeps a FIFO in the file's place from blocking the open, so a launch reads it as unreadable instead of hanging.
+ */
 export function readCloudCheckStopMarkers(root: string): CloudCheckStopMarkers {
   let descriptor: number;
-  try { descriptor = openSync(join(root, CLOUD_CHECK_STOP_MARKER_FILE), constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { descriptor = openSync(join(root, CLOUD_CHECK_STOP_MARKER_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? { status: "absent" } : { status: "unreadable" }; }
   try {
     const info = fstatSync(descriptor);

@@ -812,6 +812,71 @@ describe("the trial", () => {
     expect(readJson(join(state, "runs", "D01-1", "record.json"))).toMatchObject({ status: "cancelled", reason: "runtime_failure_progress_preserved",
       cancelledByOwner: true, lost: null, failures: [] });
   });
+  /** A run in revision after a failed verdict: arm A and arm B are the draft the check sent. */
+  const revising = (): Scenario => ({ steps: [{ output: { "memo.md": DRAFT }, outcome: "failed" }], status: "incomplete", reason: "runtime_failure_progress_preserved" });
+  /** Docker quits during the run, then the owner cancels it, and the cancel takes effect. */
+  const cancelledAsDockerQuits = (h: ReturnType<typeof harness>, docker: { up: boolean }, scenario: Scenario): Scenario => {
+    const cancel = cancelledBy(h, scenario);
+    return { ...cancel, during: id => { docker.up = false; cancel.during!(id); } };
+  };
+  it("keeps the units a cancelled run could not get off the failures, and reruns it first once Docker is back", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      const host = new FakeHost(), docker = dockerOf(host);
+      const { outcome, state, plan } = await trial(runs, host, { plan: { stopRules }, setup: (_state, h) => { host.scenarios.push(cancelledAsDockerQuits(h, docker, revising())); } });
+      expect(outcome, stopRules).toMatchObject({ state: "stopped", code: "signal", ran: 1, recorded: 1 });
+      expect(readJson(join(state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ status: "cancelled", cancelledByOwner: true, lost: null, failures: [],
+        armA: { units: { code: "units_unavailable", count: null } }, armB: { units: { code: "units_unavailable", count: null } } });
+      for (const arm of ["arm-a", "arm-b"]) {
+        expect(existsSync(join(state, "runs", "D01-1", arm, "output", "memo.md")), `${stopRules} ${arm}`).toBe(true);
+        expect(existsSync(join(state, "runs", "D01-1", arm, "units.json")), `${stopRules} ${arm}`).toBe(false);
+      }
+      docker.up = true; host.scenarios.push(passedFirst(), passedFirst());
+      expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(host).deps, signals()), stopRules).toMatchObject({ state: "done",
+        code: "plan_complete", ran: 2, recorded: 3 });
+      expect(admittedRuns(state), stopRules).toEqual(["D01-1", `D01-1${RERUN_SUFFIX}`, "D02-1"]);
+    }
+  });
+  it("stops on a cancel with no rerun to come, when Docker was down for its units, with run_cancelled and no failure", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      // Reruns off: the cancelled run is its task's only attempt.
+      const off = new FakeHost(), offDocker = dockerOf(off);
+      const first = await trial(runs, off, { plan: { stopRules, flaggedReruns: false }, setup: (_state, h) => {
+        off.scenarios.push(cancelledAsDockerQuits(h, offDocker, revising())); } });
+      expect(readJson(join(first.state, "runs", "D01-1", "record.json")), stopRules).toMatchObject({ cancelledByOwner: true, failures: [],
+        armA: { units: { code: "units_unavailable" } } });
+      offDocker.up = true;
+      expect(await runTrial({ planPath: first.plan, stateDirectory: first.state, until: UNTIL }, harness(off).deps, signals()), stopRules).toMatchObject({ state: "stopped",
+        code: "run_cancelled", ran: 0, recorded: 1 });
+      // A cancelled flagged rerun: the check held D01-1 for its infrastructure, and the owner cancels its rerun as Docker quits.
+      const on = new FakeHost(), onDocker = dockerOf(on);
+      const second = await trial(runs, on, { plan: { stopRules }, setup: (_state, h) => { on.scenarios.push(heldInfrastructure(), cancelledAsDockerQuits(h, onDocker, revising())); } });
+      expect(second.outcome, stopRules).toMatchObject({ code: "signal", ran: 2, recorded: 2 });
+      expect(readJson(join(second.state, "runs", `D01-1${RERUN_SUFFIX}`, "record.json")), stopRules).toMatchObject({ flaggedRerunOf: "D01-1", cancelledByOwner: true,
+        failures: [], armA: { units: { code: "units_unavailable" } } });
+      onDocker.up = true;
+      expect(await runTrial({ planPath: second.plan, stateDirectory: second.state, until: UNTIL }, harness(on).deps, signals()), stopRules).toMatchObject({ state: "stopped",
+        code: "run_cancelled", ran: 0, recorded: 2 });
+    }
+  });
+  it("still stops the batch on a cancelled run's units that differ from the check's, or that it cannot read where the check held none unread", async () => {
+    const runs = [{ id: "D01-1", task: "D01" }, { id: "D02-1", task: "D02" }];
+    const disagreements: [string, TrialHost["extract"], Scenario][] = [["units_mismatch", oneMoreParagraph, revising()],
+      ["units_unreadable", cssUnreadable, { steps: [{ output: withStylesheet, outcome: "held", hold: "check_unavailable", cause: "deadline_before_check", send: false }],
+        status: "incomplete", reason: "check_unavailable" }]];
+    for (const stopRules of ["dry_run", "panel"] as const) {
+      for (const [code, extract, scenario] of disagreements) {
+        const label = `${stopRules} ${code}`, host = new FakeHost(); host.extractWith = extract;
+        const { outcome, state, plan } = await trial(runs, host, { plan: { stopRules }, setup: (_state, h) => { host.scenarios.push(cancelledBy(h, scenario)); } });
+        expect(outcome, label).toMatchObject({ code: "signal", ran: 1 });
+        expect(readJson(join(state, "runs", "D01-1", "record.json")), label).toMatchObject({ cancelledByOwner: true, failures: [code], armA: { units: { code } } });
+        host.scenarios.push(passedFirst(), passedFirst());
+        expect(await runTrial({ planPath: plan, stateDirectory: state, until: UNTIL }, harness(host).deps, signals()), label).toMatchObject({ state: "stopped",
+          code: "run_failed_closed", ran: 0 });
+      }
+    }
+  });
   it("closes a run whose check events no session context claims", async () => {
     const host = new FakeHost();
     host.scenarios.push({ ...passedFirst(), during: id => { host.log.set(id, host.log.get(id)!.filter(event => event.type !== "session_started")); } });

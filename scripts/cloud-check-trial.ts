@@ -312,8 +312,9 @@ export interface RunRecord {
   status: string; reason: string;
   /**
    * The owner's second signal cancelled this run, and the task's stored status says the cancel took effect: a cancel the controller refused,
-   * or one after the session had submitted, leaves the run as it ended. Never an infrastructure hold and never counted. Under `flaggedReruns`
-   * its one flagged rerun runs first in the next window; a cancelled rerun, or a cancel without reruns, stops the batch.
+   * or one after the session had submitted, leaves the run as it ended. Never an infrastructure hold and never counted, and units its arms
+   * could not get (Docker down, say) are no failure. Under `flaggedReruns` its one flagged rerun runs first in the next window; a cancelled
+   * rerun, or a cancel without reruns, stops the batch.
    */
   cancelledByOwner: boolean;
   /** `runtime_lost` when the run ended on the local runtime, workspace or model, neither submitted nor cancelled: an infrastructure hold. */
@@ -663,11 +664,12 @@ export async function recordRun(input: { host: TrialHost; run: TrialRun; task: C
         writeArm(directory, arm.files);
         if (units.units) writeFileAtomically(join(directory, "units.json"), `${canonical({ schemaVersion: 1, deliverableSha256: arm.sha256, units: units.units })}\n`);
         // Units are written only when they are the check's own or the check never sent these files. Files the check itself held unread
-        // read as unreadable here too, and that hold is a counted outcome; so is a run held for its infrastructure, whose units may be
-        // unavailable. Any other code stops the batch: the harness and the check disagree, or a run that stands has no units.
+        // read as unreadable here too, and that hold is a counted outcome. A run held for its infrastructure, or cancelled by the owner,
+        // may have no units: its rerun replaces it, or the batch stops on it. Any other code stops the batch: the harness and the check
+        // disagree, or a run that stands has no units.
         const heldUnread = arm.verdict.outcome === "held" && typeof arm.verdict.hold === "string" && SIZE_OR_FORMAT_HOLDS.has(arm.verdict.hold);
         const kept = units.code === "matched" || units.code === "unsent" || (units.code === "units_unreadable" && heldUnread)
-          || (units.code === "units_unavailable" && infrastructureHold);
+          || (units.code === "units_unavailable" && (infrastructureHold || cancelledByOwner));
         if (!kept) failures.push(units.code);
       };
       const unitsA = await unitsOf(arms.a), sameAsA = arms.b.sha256 === arms.a.sha256;

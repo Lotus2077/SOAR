@@ -41,6 +41,7 @@ import { caughtRunReason, isResumableRunReason, storedRunReason } from "./run-re
 import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_HOLDS, CLOUD_CHECK_TASK_CAP_MICROUSD, GeneralCloudCheck, cloudCheckSnapshotSha256, readCloudCheckView,
   type CloudCheckHold, type CloudCheckLedger, type CloudCheckScanRule, type CloudCheckStopRule } from "../private-agent/cloud-check";
 import { CLOUD_CHECK_MODEL_NAME, type CloudCheckProfile } from "./cloud-check-config";
+import type { CloudCheckScanHitStop, GeneralCloudCheckLedger } from "./cloud-check-ledger";
 import { clearCloudCheckStopMarkers, readCloudCheckStopMarkers, recordCloudCheckStopMarker, type CloudCheckStopMarker } from "./cloud-check-stop-marker";
 import { z } from "zod";
 import { storageIntegrityFailed } from "./storage-integrity";
@@ -186,11 +187,19 @@ function consultationFeeCap(record: { cloudCheck?: unknown }, consultant: Consul
   return record.cloudCheck ? Math.min(consultant.maxFeeMicrousd, CLOUD_CHECK_TASK_CAP_MICROUSD) : consultant.maxFeeMicrousd;
 }
 /**
- * Whether a campaign's ledger shows no stop, which lets its campaign clear the data folder's markers: it is open, or closed only by an overrun
- * or a spent allocation, neither of which is a stop. A stop, another campaign under the ID or a ledger that cannot be read is no clearing.
+ * When a campaign's ledger lets it clear the data folder's markers, the time its ledger first recorded it: only stops before that are cleared.
+ * The ledger must show no stop: it is open, or closed only by an overrun or a spent allocation, neither of which is a stop. A stop, another
+ * campaign's allocation under the ID or a ledger that cannot be read clears nothing.
  */
-function ledgerShowsNoStop(ledger: () => CloudCheckLedger): boolean {
-  try { const status = ledger().status(); return status.open || status.reason === "campaign_overrun" || status.reason === "allocation_spent"; } catch { return false; }
+function clearingSince(ledger: () => GeneralCloudCheckLedger): string | undefined {
+  try {
+    const opened = ledger(), status = opened.status();
+    return status.open || status.reason === "campaign_overrun" || status.reason === "allocation_spent" ? opened.campaignCreatedAt() : undefined;
+  } catch { return undefined; }
+}
+/** The campaign's scan-hit stop as its ledger records it, or nothing, a ledger that cannot be read included. */
+function scanHitOf(ledger: () => GeneralCloudCheckLedger): CloudCheckScanHitStop | undefined {
+  try { return ledger().scanHitStop(); } catch { return undefined; }
 }
 function boundedText(value: unknown, max: number): string | undefined {
   if (typeof value !== "string" || !value.trim()) return;
@@ -385,8 +394,8 @@ export interface GeneralTaskControllerOptions {
    * Absent, the check is off; "invalid" refuses a new task rather than run it unchecked.
    */
   cloudCheckProfile?: () => CloudCheckProfile | "invalid" | undefined;
-  /** The ledger every check call reserves in first (card section 4). Required with a profile. */
-  cloudCheckLedger?: (profile: CloudCheckProfile) => CloudCheckLedger;
+  /** The ledger every check call reserves in first (card section 4), with its scan-hit stop and campaign record. Required with a profile. */
+  cloudCheckLedger?: (profile: CloudCheckProfile) => GeneralCloudCheckLedger;
   onUpdate?: (snapshot: GeneralTaskSnapshot) => void;
   /** PR-B: fires with true when the first task becomes active and false when the last one ends (the shell keeps the machine awake). */
   onActivity?: (active: boolean) => void;
@@ -457,7 +466,8 @@ export class GeneralTaskController {
     // Only desktop-owned task records are projected as interrupted. Runtime claims,
     // dispatches and historical records remain untouched for no-replay recovery.
     for (const record of this.records()) if (record.status === "running") this.save({ ...record, status: "incomplete", reason: "interrupted" });
-    // A launch whose check profile names a new campaign notes the clearing of the data folder's scan-hit stops at once (stopMarkers).
+    // A launch with the check's profile records a scan-hit stop its ledger holds that this folder has not, and notes a new campaign's
+    // clearing of the folder's stops, at once (stopMarkers).
     try {
       const profile = options.cloudCheckProfile?.(), open = options.cloudCheckLedger;
       if (profile && profile !== "invalid" && open) this.stopMarkers(profile, () => open(profile));
@@ -1007,41 +1017,52 @@ export class GeneralTaskController {
     let profile: CloudCheckProfile | "invalid" | undefined;
     try { profile = this.options.cloudCheckProfile?.(); } catch { profile = undefined; }
     const checkProfile = profile && profile !== "invalid" && this.options.cloudCheckLedger ? profile : undefined;
-    let ledger: CloudCheckLedger | undefined;
+    let ledger: GeneralCloudCheckLedger | undefined, status: ReturnType<CloudCheckLedger["status"]> | undefined;
     if (checkProfile) {
-      let status: ReturnType<CloudCheckLedger["status"]>;
       try { ledger = this.options.cloudCheckLedger!(checkProfile); status = ledger.status(); } catch { status = { open: false, reason: "ledger_unavailable" }; }
-      if (!status.open && (status.reason === "stopped_scan_hit" || status.reason === "ledger_unavailable")) throw new Error("general_task_cloud_calls_stopped");
     }
+    // The markers are read first, so a scan-hit stop the ledger holds and this folder has not recorded is recorded here too (stopMarkers).
     const opened = ledger;
     const markers = this.stopMarkers(checkProfile, opened ? () => opened : undefined);
+    if (status && !status.open && (status.reason === "stopped_scan_hit" || status.reason === "ledger_unavailable")) throw new Error("general_task_cloud_calls_stopped");
     // A marker of the profile's own campaign that is already cleared refuses that campaign's checks alone.
     if (markers === "unreadable" || markers === "stopped") throw new Error("general_task_cloud_calls_stopped");
   }
   /**
    * The data folder's scan-hit stop markers (cloud-check-stop-marker.ts, the coordinator's decision of 2026-12-06), with any this launch
    * could not write: "unreadable" when they cannot be read, "stopped" while a marker is not cleared, "campaign" when the profile's own
-   * campaign was stopped here before, cleared or not, and otherwise nothing. When the profile names a new campaign, one with no marker
-   * here, whose ledger shows no stop, it first notes the clearing in each marker: that campaign, and when.
+   * campaign was stopped here before, cleared or not, and otherwise nothing. With the profile's ledger, a scan-hit stop it holds that this
+   * folder has not recorded is recorded first, with the ledger's rules and time, so a later launch without the profile still refuses. When the
+   * profile names a new campaign, one with no marker here whose ledger shows no stop, it then notes the clearing in each marker stopped
+   * before the ledger first recorded that campaign: that campaign, and when.
    */
-  private stopMarkers(profile?: CloudCheckProfile, ledger?: () => CloudCheckLedger): "unreadable" | "stopped" | "campaign" | undefined {
+  private stopMarkers(profile?: CloudCheckProfile, ledger?: () => GeneralCloudCheckLedger): "unreadable" | "stopped" | "campaign" | undefined {
     while (this.unwrittenStopMarkers.length) {
       try { recordCloudCheckStopMarker(this.root, this.unwrittenStopMarkers[0]!); this.unwrittenStopMarkers.shift(); } catch { break; }
     }
     const held = () => { const read = readCloudCheckStopMarkers(this.root); return read.status === "unreadable" ? undefined : [...(read.status === "read" ? read.markers : []), ...this.unwrittenStopMarkers]; };
     let markers = held();
     if (!markers) return "unreadable";
-    const own = profile !== undefined && markers.some(marker => marker.campaignId === profile.campaignId);
-    if (profile && ledger && !own && markers.some(marker => marker.cleared === undefined) && ledgerShowsNoStop(ledger)) {
-      try { clearCloudCheckStopMarkers(this.root, { campaignId: profile.campaignId, at: new Date().toISOString() }); } catch { /* The markers keep blocking. */ }
+    const ownOf = (list: CloudCheckStopMarker[]) => profile !== undefined && list.some(marker => marker.campaignId === profile.campaignId);
+    let own = ownOf(markers);
+    const stop = profile && ledger && !own ? scanHitOf(ledger) : undefined;
+    if (profile && stop) {
+      this.recordStopMarker(profile.campaignId, stop.rules, stop.at);
+      markers = held();
+      if (!markers) return "unreadable";
+      own = ownOf(markers);
+    }
+    const since = profile && ledger && !own && markers.some(marker => marker.cleared === undefined) ? clearingSince(ledger) : undefined;
+    if (profile && since) {
+      try { clearCloudCheckStopMarkers(this.root, { campaignId: profile.campaignId, at: new Date().toISOString(), since }); } catch { /* The markers keep blocking. */ }
       markers = held();
       if (!markers) return "unreadable";
     }
     return markers.some(marker => marker.cleared === undefined) ? "stopped" : own ? "campaign" : undefined;
   }
   /** Mirrors a scan-hit stop into the data folder's markers. One that cannot be written holds for the rest of this launch (stopMarkers). */
-  private recordStopMarker(campaignId: string, rules: readonly CloudCheckStopRule[]): void {
-    const marker = { campaignId, rules: [...rules], stoppedAt: new Date().toISOString() };
+  private recordStopMarker(campaignId: string, rules: readonly CloudCheckStopRule[], stoppedAt = new Date().toISOString()): void {
+    const marker = { campaignId, rules: [...rules], stoppedAt };
     try { recordCloudCheckStopMarker(this.root, marker); }
     catch { if (!this.unwrittenStopMarkers.some(held => held.campaignId === campaignId)) this.unwrittenStopMarkers.push(marker); }
   }

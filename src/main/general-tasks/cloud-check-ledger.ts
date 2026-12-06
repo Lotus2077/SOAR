@@ -5,7 +5,8 @@ import { BudgetLedger, projectWorstCaseCostMicrousd, BUDGET_CACHE_ASSUMPTION, ty
 import { createSoarDatabase, type SoarDatabase } from "../database";
 import { EventStore } from "../event-store";
 import { canonical, digest } from "../private-agent/contracts";
-import { CLOUD_CHECK_MAX_OUTPUT_TOKENS, cloudCheckReserveInputRate, type CloudCheckLedger, type CloudCheckReserveRequest } from "../private-agent/cloud-check";
+import { CLOUD_CHECK_MAX_OUTPUT_TOKENS, CLOUD_CHECK_SCAN_RULES, cloudCheckReserveInputRate, type CloudCheckLedger, type CloudCheckReserveRequest,
+  type CloudCheckStopRule } from "../private-agent/cloud-check";
 import type { CloudCheckProfile } from "./cloud-check-config";
 
 /** The ledger's own file, in the directory the profile names, never soar.sqlite, whose change-review reconciliation would refuse these rows. */
@@ -16,9 +17,13 @@ const STOPS = "cloud_check_campaign_stops";
 /** Why a campaign stopped: a scan hit, a settlement or release the file refused, or a failed integrity check. */
 export type CloudCheckStopCause = "scan_hit" | "ledger_write_failed" | "ledger_mismatch";
 const STOP_CAUSES: readonly string[] = ["scan_hit", "ledger_write_failed", "ledger_mismatch"] satisfies CloudCheckStopCause[];
+const STOP_RULES: readonly string[] = CLOUD_CHECK_SCAN_RULES.filter(rule => rule !== "email");
+/** The stops table's columns in order, with each one's place in the key: a table of another shape (an earlier, unreleased build's) fails the integrity check. */
+const STOP_COLUMNS = [["campaign_id", 1], ["reason", 2], ["rules", 0], ["created_at", 0]] as const;
 /**
  * What keeps the rows as written: main's append-only triggers, its unique indexes (one terminal row per reservation, one reservation per
- * attempt, one campaign per credential), its parent and amount guards on every insert, and the stops' own triggers. By name only.
+ * attempt, one campaign per credential), its parent and amount guards on every insert, and the stops' own triggers. By name, beside the stops
+ * table's shape (STOP_COLUMNS).
  */
 const GUARDS = ["budget_ledger_no_update", "budget_ledger_no_delete", "budget_ledger_terminal_reservation_idx", "budget_ledger_reservation_attempt_idx",
   "budget_ledger_campaign_credential_idx", "budget_ledger_reservation_parent_guard", "budget_ledger_terminal_parent_guard", "budget_ledger_settlement_amount_guard",
@@ -27,7 +32,18 @@ const TERMINAL_OF_ENTRY = "SELECT 1 FROM budget_ledger_entries AS terminal WHERE
 /** The position main's ledger reports for the integrity check, under a session ID no call uses. */
 const INTEGRITY_SESSION = "cloud-check-integrity";
 
-export interface CloudCheckLedgerHandle extends CloudCheckLedger { close(): void }
+/** A scan-hit stop as the ledger records it: the rules that hit, sorted and each once (never the text), and when. */
+export interface CloudCheckScanHitStop { rules: CloudCheckStopRule[]; at: string }
+/**
+ * What the general tasks read of the check's ledger beside the check's own calls: the campaign's scan-hit stop, which a data folder that has not
+ * recorded it mirrors into its markers, and when the file first recorded the campaign, since only a campaign first recorded after a stop is new
+ * to it and may clear it.
+ */
+export interface GeneralCloudCheckLedger extends CloudCheckLedger {
+  scanHitStop(): CloudCheckScanHitStop | undefined;
+  campaignCreatedAt(): string | undefined;
+}
+export interface CloudCheckLedgerHandle extends GeneralCloudCheckLedger { close(): void }
 
 /** The campaign a profile names: the provider and credential by digest and version only, so the file never holds an account or key. */
 function campaignOf(profile: CloudCheckProfile) {
@@ -55,7 +71,17 @@ function campaignSums(database: SoarDatabase, campaignId: string): CampaignSums 
 }
 function guardsPresent(database: SoarDatabase): boolean {
   const names = new Set((database.prepare("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'index')").all() as { name: string }[]).map(row => row.name));
-  return GUARDS.every(name => names.has(name));
+  const columns = database.prepare(`PRAGMA table_info(${STOPS})`).all() as { name: string; pk: number; notnull: number }[];
+  return GUARDS.every(name => names.has(name)) && columns.length === STOP_COLUMNS.length &&
+    STOP_COLUMNS.every(([name, key], index) => columns[index]!.name === name && columns[index]!.pk === key && columns[index]!.notnull === 1);
+}
+/** A scan-hit row's rules as written: a JSON list of stop rules, sorted and each once. Anything else is no record. */
+function scanHitRules(text: string): CloudCheckStopRule[] | undefined {
+  try {
+    const rules: unknown = JSON.parse(text);
+    return Array.isArray(rules) && rules.length > 0 && rules.every((rule, index) => typeof rule === "string" && STOP_RULES.includes(rule) && (index === 0 || rules[index - 1] < rule))
+      ? rules as CloudCheckStopRule[] : undefined;
+  } catch { return undefined; }
 }
 /**
  * Opens the file for reading without writing anything beside it. While the app holds it open, or after a crash, SQLite's `-wal` and `-shm`
@@ -103,23 +129,29 @@ class CampaignLedger implements CloudCheckLedgerHandle {
    * replaces an earlier cause here, as its row is added beside the earlier one in the file.
    */
   private stopped: CloudCheckStopCause | undefined;
+  /** This process's first scan hit, its rules and time, for when its row could not be written (scanHitStop). */
+  private scanHit: CloudCheckScanHitStop | undefined;
+  /** When the file first recorded the campaign; nothing when the ID holds another campaign's allocation. */
+  private readonly createdAt: string | undefined;
   constructor(private readonly database: SoarDatabase, private readonly profile: CloudCheckProfile, private readonly now: () => Date) {
     // The stops are append-only, as the ledger's rows are: only a new campaign clears one. A campaign keeps one row per cause, so a scan hit
-    // is recorded even after another stop.
-    database.exec(`CREATE TABLE IF NOT EXISTS ${STOPS} (campaign_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason));
+    // is recorded even after another stop, and a scan hit's row keeps the rules that hit (a JSON list; an empty one for the other causes).
+    database.exec(`CREATE TABLE IF NOT EXISTS ${STOPS} (campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL,
+      PRIMARY KEY (campaign_id, reason));
       CREATE TRIGGER IF NOT EXISTS ${STOPS}_no_update BEFORE UPDATE ON ${STOPS} BEGIN SELECT RAISE(ABORT, '${STOPS} is append-only'); END;
       CREATE TRIGGER IF NOT EXISTS ${STOPS}_no_delete BEFORE DELETE ON ${STOPS} BEGIN SELECT RAISE(ABORT, '${STOPS} is append-only'); END;`);
     this.events = new EventStore(database);
     this.ledger = new BudgetLedger(this.events);
     const wanted = campaignOf(profile);
     this.campaignId = wanted.id; this.providerId = wanted.providerId;
-    this.ledger.runImmediate(transaction => {
+    this.createdAt = this.ledger.runImmediate(transaction => {
       const existing = transaction.getCampaign(this.campaignId);
-      if (!existing) { transaction.insertCampaign({ ...wanted, createdAt: this.now().toISOString() }); return; }
+      if (!existing) { const createdAt = this.now().toISOString(); transaction.insertCampaign({ ...wanted, createdAt }); return createdAt; }
       // A campaign ID names one allocation on one account: anything else under the same ID refuses every call.
       this.mismatch = existing.providerId !== wanted.providerId || existing.credentialMetadataId !== wanted.credentialMetadataId ||
         existing.openingExposureMicrousd !== 0 || existing.automaticStopMicrousd !== wanted.automaticStopMicrousd ||
         existing.hardCeilingMicrousd !== wanted.hardCeilingMicrousd || existing.costScope !== "actual";
+      return this.mismatch ? undefined : existing.createdAt;
     });
   }
 
@@ -196,12 +228,27 @@ class CampaignLedger implements CloudCheckLedgerHandle {
     });
   }
 
-  stop(reason: CloudCheckStopCause): void {
-    // The first cause stands, in this process as in the file, except that a scan hit's is kept beside it and reported first.
+  stop(reason: CloudCheckStopCause, rules: readonly CloudCheckStopRule[] = []): void {
+    // The first cause stands, in this process as in the file, except that a scan hit's is kept beside it and reported first. So do a scan
+    // hit's first rules and time.
+    const at = this.now().toISOString(), recorded = reason === "scan_hit" ? [...new Set(rules)].sort() : [];
     this.stopped = reason === "scan_hit" ? reason : this.stopped ?? reason;
-    try { this.database.prepare(`INSERT OR IGNORE INTO ${STOPS} (campaign_id, reason, created_at) VALUES (?, ?, ?)`).run(this.campaignId, reason, this.now().toISOString()); }
+    if (reason === "scan_hit") this.scanHit ??= { rules: recorded, at };
+    try { this.database.prepare(`INSERT OR IGNORE INTO ${STOPS} (campaign_id, reason, rules, created_at) VALUES (?, ?, ?, ?)`).run(this.campaignId, reason, JSON.stringify(recorded), at); }
     catch { /* The stop still holds in this process. */ }
   }
+
+  scanHitStop(): CloudCheckScanHitStop | undefined {
+    try {
+      const row = this.database.prepare(`SELECT rules, created_at FROM ${STOPS} WHERE campaign_id = ? AND reason = 'scan_hit'`).get(this.campaignId) as
+        { rules: string; created_at: string } | undefined;
+      const rules = row ? scanHitRules(row.rules) : undefined;
+      if (row && rules) return { rules, at: row.created_at };
+    } catch { /* Then only this process's own record is left. */ }
+    return this.scanHit?.rules.length ? { rules: [...this.scanHit.rules], at: this.scanHit.at } : undefined;
+  }
+
+  campaignCreatedAt(): string | undefined { return this.createdAt; }
 
   close(): void { if (this.database.open) this.database.close(); }
 
@@ -238,7 +285,7 @@ class CampaignLedger implements CloudCheckLedgerHandle {
 export interface CloudCheckLedgerReport {
   status: "absent" | "open" | "closed" | "unreadable";
   reason: string;
-  campaign?: { id: string; providerId: string; credentialMetadataId: string; matchesProfile: boolean };
+  campaign?: { id: string; providerId: string; credentialMetadataId: string; matchesProfile: boolean; createdAt: string };
   ceilingMicrousd?: number;
   settledMicrousd?: number;
   unsettled?: { count: number; microusd: number };
@@ -254,8 +301,8 @@ export function inspectCloudCheckLedger(profile: CloudCheckProfile): CloudCheckL
   let database: SoarDatabase | undefined;
   try {
     database = openForReading(file);
-    const campaign = database.prepare(`SELECT provider_id, credential_metadata_id, opening_exposure_microusd, automatic_stop_microusd, hard_ceiling_microusd, cost_scope
-      FROM budget_ledger_entries WHERE id = ? AND row_type = 'campaign'`).get(wanted.id) as Record<string, string | number> | undefined;
+    const campaign = database.prepare(`SELECT provider_id, credential_metadata_id, opening_exposure_microusd, automatic_stop_microusd, hard_ceiling_microusd, cost_scope,
+      created_at FROM budget_ledger_entries WHERE id = ? AND row_type = 'campaign'`).get(wanted.id) as Record<string, string | number> | undefined;
     if (!campaign) return { status: "absent", reason: "The ledger file has no row for this campaign yet: the app adds it when it first opens the ledger with this profile." };
     const matchesProfile = campaign.provider_id === wanted.providerId && campaign.credential_metadata_id === wanted.credentialMetadataId &&
       campaign.opening_exposure_microusd === 0 && campaign.automatic_stop_microusd === wanted.automaticStopMicrousd &&
@@ -269,7 +316,8 @@ export function inspectCloudCheckLedger(profile: CloudCheckProfile): CloudCheckL
       AND NOT EXISTS (SELECT 1 FROM budget_ledger_entries AS entry WHERE entry.id = terminal.reservation_id AND entry.row_type = 'reservation' AND entry.campaign_id = terminal.campaign_id)`).get(wanted.id) as { n: number };
     const integrity = stopTable && guardsPresent(database) && orphans.n === 0 && sums.settlements + sums.releases + sums.overruns + sums.unsettledCount === sums.reservations ? "ok" as const : "failed" as const;
     const exposure = Number(campaign.opening_exposure_microusd) + sums.settledMicrousd + sums.unsettledMicrousd;
-    const report = { campaign: { id: wanted.id, providerId: String(campaign.provider_id), credentialMetadataId: String(campaign.credential_metadata_id), matchesProfile },
+    const report = { campaign: { id: wanted.id, providerId: String(campaign.provider_id), credentialMetadataId: String(campaign.credential_metadata_id), matchesProfile,
+      createdAt: String(campaign.created_at) },
       ceilingMicrousd: ceiling, settledMicrousd: sums.settledMicrousd, unsettled: { count: sums.unsettledCount, microusd: sums.unsettledMicrousd },
       remainingMicrousd: Math.max(0, ceiling - exposure), calls: { reserved: sums.reservations, settled: sums.settlements, released: sums.releases, overrun: sums.overruns },
       overrun: sums.overruns > 0, ...(stop ? { stop: { cause: STOP_CAUSES.includes(stop.cause) ? stop.cause : "unknown", at: stop.at } } : {}), integrity };

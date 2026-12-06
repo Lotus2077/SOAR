@@ -12,9 +12,10 @@ import { CLOUD_CHECK_CAMPAIGN_ID } from "./cloud-check-config";
  *
  * A marker holds the campaign's ID, the rules that hit and the time, never the text that hit or anything else from the packet. A marker not
  * yet cleared stops every cloud call, a consultation's included, and so does a file that cannot be read. A launch whose profile names a new
- * campaign (one with no marker here) whose ledger shows no stop notes the clearing in each marker: the campaign that cleared it, and when.
- * A cleared marker no longer blocks, even with the profile unset later. Another data folder's markers clear only when a launch with that
- * folder sees the new campaign.
+ * campaign, one with no marker here whose ledger shows no stop, notes the clearing in each marker stopped before its ledger first recorded
+ * it: the campaign that cleared it, and when. A campaign recorded before a stop is not new to it, so an older profile named again clears
+ * nothing it did not precede. A cleared marker no longer blocks, even with the profile unset later. Another data folder's markers clear only
+ * when a launch with that folder sees the new campaign.
  */
 export const CLOUD_CHECK_STOP_MARKER_FILE = "cloud-check-stop-markers.json";
 const STOP_RULES = CLOUD_CHECK_SCAN_RULES.filter((rule): rule is CloudCheckStopRule => rule !== "email");
@@ -54,10 +55,18 @@ export function readCloudCheckStopMarkers(root: string): CloudCheckStopMarkers {
   finally { closeSync(descriptor); }
 }
 
-/** The markers after a clearing: each one not yet cleared, of another campaign, notes the campaign that cleared it and when. */
-export function clearedCloudCheckStopMarkers(markers: readonly CloudCheckStopMarker[], clearing: { campaignId: string; at: string }): CloudCheckStopMarker[] {
-  return markers.map(marker => marker.cleared !== undefined || marker.campaignId === clearing.campaignId ? marker
-    : { ...marker, cleared: { campaignId: clearing.campaignId, at: clearing.at } });
+/**
+ * A clearing: the new campaign, when it is noted, and `since`, when the campaign's ledger first recorded it. Only a stop before `since` is
+ * cleared: a campaign the ledger recorded before a stop is not new to it.
+ */
+export interface CloudCheckStopClearing { campaignId: string; at: string; since: string }
+/** Whether a clearing reaches a marker: one not yet cleared, of another campaign, stopped before the clearing campaign was first recorded. */
+function clears(marker: CloudCheckStopMarker, clearing: Pick<CloudCheckStopClearing, "campaignId" | "since">): boolean {
+  return marker.cleared === undefined && marker.campaignId !== clearing.campaignId && Date.parse(marker.stoppedAt) < Date.parse(clearing.since);
+}
+/** The markers after a clearing: each one it reaches notes the campaign that cleared it and when. */
+export function clearedCloudCheckStopMarkers(markers: readonly CloudCheckStopMarker[], clearing: CloudCheckStopClearing): CloudCheckStopMarker[] {
+  return markers.map(marker => clears(marker, clearing) ? { ...marker, cleared: { campaignId: clearing.campaignId, at: clearing.at } } : marker);
 }
 
 /**
@@ -73,7 +82,7 @@ export function recordCloudCheckStopMarker(root: string, marker: { campaignId: s
 }
 
 /** Notes a clearing in each marker it applies to (see clearedCloudCheckStopMarkers) and returns how many. Throws when it cannot write them. */
-export function clearCloudCheckStopMarkers(root: string, clearing: { campaignId: string; at: string }): number {
+export function clearCloudCheckStopMarkers(root: string, clearing: CloudCheckStopClearing): number {
   const current = readCloudCheckStopMarkers(root);
   if (current.status !== "read") return 0;
   const next = clearedCloudCheckStopMarkers(current.markers, clearing);
@@ -90,8 +99,9 @@ function writeMarkers(root: string, markers: CloudCheckStopMarker[]): void {
 
 /**
  * The doctor's view of the markers (the coordinator's decision of 2026-12-06), read without writing, with or without the check's profile.
- * `profile`, when the profile is set, is its campaign and whether its ledger shows no stop as the doctor reads it; `checkRefused` then says
- * whether the markers would refuse the check once the app's next launch has noted any clearing.
+ * `profile`, when the profile is set, is its campaign and, when its ledger shows no stop as the doctor reads it, `since`: when the ledger
+ * first recorded the campaign, or now for a ledger that will record it at the app's next launch. `checkRefused` then says whether the
+ * markers would refuse the check once that launch has noted any clearing.
  */
 export interface CloudCheckStopMarkerReport {
   status: "absent" | "stopped" | "cleared" | "unreadable";
@@ -99,18 +109,19 @@ export interface CloudCheckStopMarkerReport {
   markers?: CloudCheckStopMarker[];
   checkRefused?: boolean;
 }
-export function inspectCloudCheckStopMarkers(root: string, profile?: { campaignId: string; ledgerShowsNoStop: boolean }): CloudCheckStopMarkerReport {
+export function inspectCloudCheckStopMarkers(root: string, profile?: { campaignId: string; since?: string }): CloudCheckStopMarkerReport {
   const read = readCloudCheckStopMarkers(root), refused = (value: boolean) => profile ? { checkRefused: value } : {};
   if (read.status === "absent") return { status: "absent", reason: "No scan-hit stop is recorded in this data folder.", ...refused(false) };
   if (read.status === "unreadable") return { status: "unreadable", ...refused(true),
     reason: "The data folder's cloud-check stop markers cannot be read, so the app refuses every cloud call, a consultation's included, until the file is repaired." };
   const markers = read.markers, open = markers.filter(marker => marker.cleared === undefined);
   const own = profile !== undefined && markers.some(marker => marker.campaignId === profile.campaignId);
-  const clears = profile !== undefined && !own && profile.ledgerShowsNoStop && open.length > 0;
+  const since = !own ? profile?.since : undefined, kept = open.filter(marker => since === undefined || !clears(marker, { campaignId: profile!.campaignId, since }));
   const stopped = open.length ? `A scan hit stopped every cloud call, a consultation's included, under ${open.map(marker => `campaign ${marker.campaignId}`).join(", ")}. ` +
-    (clears ? "The profile names a new campaign whose ledger shows no stop, so the app notes the clearing when it next starts."
-      : "Only a launch whose profile names a new campaign, with its allocation reserved in the program ledger first and no stop in its ledger, clears it.")
+    (!kept.length ? "The profile names a new campaign whose ledger shows no stop, so the app notes the clearing when it next starts."
+      : kept.length < open.length ? `The profile's campaign was first recorded after some of these stops, so the app clears those when it next starts; ${kept.map(marker => `campaign ${marker.campaignId}`).join(", ")} still hold${kept.length === 1 ? "s" : ""}. Only a launch whose profile names a campaign first recorded after a stop, with its allocation reserved in the program ledger first and no stop in its ledger, clears it.`
+      : "Only a launch whose profile names a new campaign, first recorded after the stop, with its allocation reserved in the program ledger first and no stop in its ledger, clears it.")
     : "Every scan-hit stop recorded in this data folder is cleared.";
   const campaign = own ? ` The profile names campaign ${profile!.campaignId}, which a scan hit stopped here, so the app refuses its checks: name a new campaign.` : "";
-  return { status: open.length ? "stopped" : "cleared", reason: `${stopped}${campaign}`, markers, ...refused(own || open.length > 0 && !clears) };
+  return { status: open.length ? "stopped" : "cleared", reason: `${stopped}${campaign}`, markers, ...refused(own || kept.length > 0) };
 }

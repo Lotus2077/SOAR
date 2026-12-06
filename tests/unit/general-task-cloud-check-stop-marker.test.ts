@@ -38,7 +38,7 @@ describe("cloud check stop markers in the data folder", () => {
     recordCloudCheckStopMarker(root, { campaignId: "campaign-one", rules: ["credential"], stoppedAt: T2 });
     recordCloudCheckStopMarker(root, { campaignId: "campaign-two", rules: ["endpoint_address"], stoppedAt: T2 });
     expect(markersOf(root)).toEqual([{ campaignId: "campaign-one", rules: ["local_path"], stoppedAt: T1 }, { campaignId: "campaign-two", rules: ["endpoint_address"], stoppedAt: T2 }]);
-    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-three", at: T3 })).toBe(2);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-three", at: T3, since: T3 })).toBe(2);
     recordCloudCheckStopMarker(root, { campaignId: "campaign-one", rules: ["credential"], stoppedAt: T3 });
     expect(markersOf(root)).toEqual([
       { campaignId: "campaign-one", rules: ["local_path"], stoppedAt: T1, cleared: { campaignId: "campaign-three", at: T3 } },
@@ -50,19 +50,33 @@ describe("cloud check stop markers in the data folder", () => {
     const one: CloudCheckStopMarker = { campaignId: "campaign-one", rules: ["local_path"], stoppedAt: T1 };
     const two: CloudCheckStopMarker = { campaignId: "campaign-two", rules: ["credential"], stoppedAt: T1, cleared: { campaignId: "campaign-three", at: T2 } };
     const four: CloudCheckStopMarker = { campaignId: "campaign-four", rules: ["private_marker"], stoppedAt: T2 };
-    expect(clearedCloudCheckStopMarkers([one, two, four], { campaignId: "campaign-four", at: T3 })).toEqual([{ ...one, cleared: { campaignId: "campaign-four", at: T3 } }, two, four]);
+    expect(clearedCloudCheckStopMarkers([one, two, four], { campaignId: "campaign-four", at: T3, since: T3 })).toEqual([{ ...one, cleared: { campaignId: "campaign-four", at: T3 } }, two, four]);
     const root = dataRoot();
     // Nothing recorded: nothing to clear, and nothing written.
-    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-four", at: T3 })).toBe(0);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-four", at: T3, since: T3 })).toBe(0);
     expect(existsSync(file(root))).toBe(false);
     recordCloudCheckStopMarker(root, one);
     const written = readFileSync(file(root));
-    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-one", at: T3 })).toBe(0);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-one", at: T3, since: T3 })).toBe(0);
     expect(readFileSync(file(root)).equals(written)).toBe(true);
-    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-five", at: T2 })).toBe(1);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-five", at: T2, since: T2 })).toBe(1);
     // The first clearing stands.
-    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-six", at: T3 })).toBe(0);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-six", at: T3, since: T3 })).toBe(0);
     expect(markersOf(root)).toEqual([{ ...one, cleared: { campaignId: "campaign-five", at: T2 } }]);
+  });
+
+  it("clears only the stops before the clearing campaign was first recorded, so an older campaign named again clears none after it", () => {
+    const one: CloudCheckStopMarker = { campaignId: "campaign-one", rules: ["local_path"], stoppedAt: T1 };
+    const two: CloudCheckStopMarker = { campaignId: "campaign-two", rules: ["credential"], stoppedAt: T3 };
+    // Campaign three was first recorded at T2: after one's stop and before two's. A campaign recorded at a stop's very time is not new to it.
+    expect(clearedCloudCheckStopMarkers([one, two], { campaignId: "campaign-three", at: T3, since: T2 })).toEqual([{ ...one, cleared: { campaignId: "campaign-three", at: T3 } }, two]);
+    expect(clearedCloudCheckStopMarkers([one, two], { campaignId: "campaign-three", at: T3, since: T1 })).toEqual([one, two]);
+    const root = dataRoot(); recordCloudCheckStopMarker(root, one); recordCloudCheckStopMarker(root, two);
+    const written = readFileSync(file(root));
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-zero", at: T3, since: "2026-12-06T09:00:00.000Z" })).toBe(0);
+    expect(readFileSync(file(root)).equals(written)).toBe(true);
+    expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-three", at: T3, since: T2 })).toBe(1);
+    expect(markersOf(root)).toEqual([{ ...one, cleared: { campaignId: "campaign-three", at: T3 } }, two]);
   });
 
   it("reads anything but markers as they are written as unreadable, and then records and clears nothing", () => {
@@ -84,7 +98,7 @@ describe("cloud check stop markers in the data folder", () => {
       const before = readFileSync(file(root));
       expect(readCloudCheckStopMarkers(root), label).toEqual({ status: "unreadable" });
       expect(() => recordCloudCheckStopMarker(root, { campaignId: "campaign-two", rules: ["credential"], stoppedAt: T2 }), label).toThrow("cloud_check_stop_markers_unreadable");
-      expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T3 }), label).toBe(0);
+      expect(clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T3, since: T3 }), label).toBe(0);
       expect(readFileSync(file(root)).equals(before), label).toBe(true);
     }
     // 1,024 markers are within bounds.
@@ -118,7 +132,7 @@ describe("cloud check stop markers for the doctor", () => {
     expect(stopped).toEqual({ status: "stopped", reason: expect.stringContaining("stopped every cloud call, a consultation's included, under campaign campaign-one"),
       markers: [{ campaignId: "campaign-one", rules: ["private_marker"], stoppedAt: T1 }] });
     expect(stopped.reason).toContain("Only a launch whose profile names a new campaign");
-    clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T2 });
+    clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T2, since: T2 });
     expect(inspectCloudCheckStopMarkers(root)).toEqual({ status: "cleared", reason: "Every scan-hit stop recorded in this data folder is cleared.",
       markers: [{ campaignId: "campaign-one", rules: ["private_marker"], stoppedAt: T1, cleared: { campaignId: "campaign-two", at: T2 } }] });
     writeFileSync(file(root), "{");
@@ -127,21 +141,26 @@ describe("cloud check stop markers for the doctor", () => {
   });
 
   it("with the profile, says whether the markers would refuse its checks once the app's next launch has noted any clearing", () => {
-    const root = dataRoot(), doctor = (campaignId: string, ledgerShowsNoStop: boolean) => inspectCloudCheckStopMarkers(root, { campaignId, ledgerShowsNoStop });
-    expect(doctor("campaign-two", true)).toMatchObject({ status: "absent", checkRefused: false });
+    // `since` is when the profile's ledger first recorded its campaign, given only when that ledger shows no stop.
+    const root = dataRoot(), doctor = (campaignId: string, since?: string) => inspectCloudCheckStopMarkers(root, { campaignId, ...(since ? { since } : {}) });
+    expect(doctor("campaign-two", T2)).toMatchObject({ status: "absent", checkRefused: false });
     recordCloudCheckStopMarker(root, { campaignId: "campaign-one", rules: ["credential"], stoppedAt: T1 });
-    // A new campaign whose ledger shows no stop clears them at the next launch; one whose ledger shows a stop does not.
-    expect(doctor("campaign-two", true)).toMatchObject({ status: "stopped", checkRefused: false, reason: expect.stringContaining("notes the clearing when it next starts") });
-    expect(doctor("campaign-two", false)).toMatchObject({ status: "stopped", checkRefused: true, reason: expect.stringContaining("Only a launch whose profile names a new campaign") });
+    // A new campaign whose ledger shows no stop clears them at the next launch; one whose ledger shows a stop does not, nor one recorded before the stop.
+    expect(doctor("campaign-two", T2)).toMatchObject({ status: "stopped", checkRefused: false, reason: expect.stringContaining("notes the clearing when it next starts") });
+    expect(doctor("campaign-two")).toMatchObject({ status: "stopped", checkRefused: true, reason: expect.stringContaining("Only a launch whose profile names a new campaign, first recorded after the stop") });
+    expect(doctor("campaign-two", T1)).toMatchObject({ status: "stopped", checkRefused: true, reason: expect.stringContaining("Only a launch whose profile names a new campaign, first recorded after the stop") });
+    // A campaign recorded between two stops clears the earlier one at the next launch, and the later one holds.
+    recordCloudCheckStopMarker(root, { campaignId: "campaign-three", rules: ["local_path"], stoppedAt: T3 });
+    expect(doctor("campaign-two", T2)).toMatchObject({ status: "stopped", checkRefused: true, reason: expect.stringContaining("the app clears those when it next starts; campaign campaign-three still holds.") });
     // The stopped campaign, named again, never clears them, wherever its ledger is, and its checks stay refused once they are cleared.
-    expect(doctor("campaign-one", true)).toMatchObject({ status: "stopped", checkRefused: true,
+    expect(doctor("campaign-one", "2026-12-06T13:00:00.000Z")).toMatchObject({ status: "stopped", checkRefused: true,
       reason: expect.stringContaining("The profile names campaign campaign-one, which a scan hit stopped here, so the app refuses its checks") });
-    expect(doctor("campaign-one", true).reason).toContain("Only a launch whose profile names a new campaign");
-    expect(doctor("campaign-one", true).reason).not.toContain("notes the clearing");
-    clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T2 });
-    expect(doctor("campaign-two", false)).toMatchObject({ status: "cleared", checkRefused: false });
-    expect(doctor("campaign-one", true)).toMatchObject({ status: "cleared", checkRefused: true });
+    expect(doctor("campaign-one", "2026-12-06T13:00:00.000Z").reason).toContain("Only a launch whose profile names a new campaign");
+    for (const phrase of ["notes the clearing", "clears those"]) expect(doctor("campaign-one", "2026-12-06T13:00:00.000Z").reason).not.toContain(phrase);
+    clearCloudCheckStopMarkers(root, { campaignId: "campaign-two", at: T3, since: "2026-12-06T13:00:00.000Z" });
+    expect(doctor("campaign-two")).toMatchObject({ status: "cleared", checkRefused: false });
+    expect(doctor("campaign-one", "2026-12-06T13:00:00.000Z")).toMatchObject({ status: "cleared", checkRefused: true });
     writeFileSync(file(root), "{");
-    expect(doctor("campaign-two", true)).toMatchObject({ status: "unreadable", checkRefused: true });
+    expect(doctor("campaign-two", T2)).toMatchObject({ status: "unreadable", checkRefused: true });
   });
 });

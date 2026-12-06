@@ -261,6 +261,51 @@ describe("cloud check ledger", () => {
     expect(mismatched.status()).toEqual({ open: false, reason: "stopped_scan_hit" });
   });
 
+  it("keeps a scan hit's first rules and time, here and across reopening, and when the file first recorded the campaign", () => {
+    const root = dataRoot(), ledger = open(root);
+    expect([ledger.scanHitStop(), ledger.campaignCreatedAt()]).toEqual([undefined, NOW.toISOString()]);
+    // Another cause is no scan hit and records no rules.
+    ledger.settle("cloud-check-unknown-reservation", 10, "usage");
+    expect(ledger.scanHitStop()).toBeUndefined();
+    ledger.stop("scan_hit", ["private_marker", "credential", "private_marker"]);
+    ledger.stop("scan_hit", ["local_path"]);
+    expect(ledger.scanHitStop()).toEqual({ rules: ["credential", "private_marker"], at: NOW.toISOString() });
+    ledger.close();
+    const later = openCloudCheckLedger(root, profile(), () => new Date("2026-12-07T10:00:00.000Z")); cleanup.push(() => later.close());
+    expect([later.scanHitStop(), later.campaignCreatedAt()]).toEqual([{ rules: ["credential", "private_marker"], at: NOW.toISOString() }, NOW.toISOString()]);
+    // Another campaign's allocation under the ID gives no record of the profile's campaign.
+    expect(open(root, profile({ ALLOCATION_MICROUSD: "30000001" })).campaignCreatedAt()).toBeUndefined();
+    // A scan hit whose row cannot be written is kept by this process alone.
+    const unwritable = dataRoot(), held = open(unwritable), other = createSoarDatabase(join(unwritable, CLOUD_CHECK_LEDGER_FILE));
+    other.exec("CREATE TRIGGER refuse_stop BEFORE INSERT ON cloud_check_campaign_stops BEGIN SELECT RAISE(ABORT, 'refused'); END"); other.close();
+    held.stop("scan_hit", ["endpoint_address"]); held.stop("scan_hit", ["credential"]);
+    expect(held.scanHitStop()).toEqual({ rules: ["endpoint_address"], at: NOW.toISOString() });
+    expect(open(unwritable).scanHitStop()).toBeUndefined();
+    // A scan-hit row whose rules are not a sorted list of stop rules, each once, is no record, though it still stops the campaign.
+    for (const rules of ["not json", "[]", JSON.stringify("credential"), JSON.stringify(["email"]), JSON.stringify(["private_marker", "credential"]),
+      JSON.stringify(["credential", "credential"]), JSON.stringify([7])]) {
+      const forged = dataRoot(); open(forged).close();
+      const writer = createSoarDatabase(join(forged, CLOUD_CHECK_LEDGER_FILE));
+      writer.prepare("INSERT INTO cloud_check_campaign_stops (campaign_id, reason, rules, created_at) VALUES (?, 'scan_hit', ?, ?)").run(CAMPAIGN, rules, NOW.toISOString()); writer.close();
+      const reading = open(forged);
+      expect(reading.status(), rules).toEqual({ open: false, reason: "stopped_scan_hit" });
+      expect(reading.scanHitStop(), rules).toBeUndefined();
+    }
+  });
+
+  it("fails the integrity check on a stops table of another shape, as an earlier unreleased build made it", () => {
+    for (const shape of ["(campaign_id TEXT PRIMARY KEY, reason TEXT NOT NULL, created_at TEXT NOT NULL)",
+      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason))",
+      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT, created_at TEXT NOT NULL, PRIMARY KEY (campaign_id, reason))",
+      "(campaign_id TEXT NOT NULL PRIMARY KEY, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL)",
+      "(campaign_id TEXT NOT NULL, reason TEXT NOT NULL, rules TEXT NOT NULL, created_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY (campaign_id, reason))"]) {
+      const root = dataRoot(), early = createSoarDatabase(join(root, CLOUD_CHECK_LEDGER_FILE));
+      early.exec(`CREATE TABLE cloud_check_campaign_stops ${shape}`); early.close();
+      expect(open(root).reserve(call()), shape).toEqual({ ok: false, reason: "ledger_mismatch" });
+      expect(inspectCloudCheckLedger(profile({ LEDGER_DIR: root })).integrity, shape).toBe("failed");
+    }
+  });
+
   it("holds a stop it could not write for the rest of this launch, with its first cause", () => {
     const root = dataRoot(), ledger = open(root);
     // Another connection makes every stop row's insert fail, as a full disk would; reads still work.
@@ -408,7 +453,7 @@ describe("cloud check ledger", () => {
     expect(() => other.prepare("DELETE FROM cloud_check_campaign_stops").run()).toThrow(/append-only/u);
     expect(() => other.prepare("UPDATE cloud_check_campaign_stops SET reason = 'scan_hit_cleared'").run()).toThrow(/append-only/u);
     // REPLACE deletes first, which the delete guard refuses too.
-    expect(() => other.prepare("INSERT OR REPLACE INTO cloud_check_campaign_stops (campaign_id, reason, created_at) VALUES (?, 'scan_hit', 'y')").run(CAMPAIGN)).toThrow(/append-only/u);
+    expect(() => other.prepare("INSERT OR REPLACE INTO cloud_check_campaign_stops (campaign_id, reason, rules, created_at) VALUES (?, 'scan_hit', '[]', 'y')").run(CAMPAIGN)).toThrow(/append-only/u);
     other.close();
     expect(open(root).status()).toEqual({ open: false, reason: "stopped_scan_hit" });
   });
@@ -439,7 +484,7 @@ describe("cloud check ledger report for the doctor", () => {
     expect(readFileSync(join(root, CLOUD_CHECK_LEDGER_FILE)).equals(bytes)).toBe(true); expect(listing(root)).toEqual(files);
     const campaign = rows(root).find(row => row.row_type === "campaign")!;
     expect(report).toEqual({ status: "open", reason: expect.stringContaining("Unsettled reservations count at their full amount"),
-      campaign: { id: CAMPAIGN, providerId: campaign.provider_id, credentialMetadataId: campaign.credential_metadata_id, matchesProfile: true },
+      campaign: { id: CAMPAIGN, providerId: campaign.provider_id, credentialMetadataId: campaign.credential_metadata_id, matchesProfile: true, createdAt: NOW.toISOString() },
       ceilingMicrousd: 30_000_000, settledMicrousd: 1234, unsettled: { count: 1, microusd: unsettled.amount }, remainingMicrousd: 30_000_000 - 1234 - unsettled.amount,
       calls: { reserved: 3, settled: 1, released: 1, overrun: 0 }, overrun: false, integrity: "ok" });
     // It names nothing private: no key, account, marker or endpoint path.

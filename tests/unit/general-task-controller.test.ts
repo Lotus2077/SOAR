@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GENERAL_TASK_LIMITS, GENERAL_TASK_WEB_LIMITS, GeneralTaskController, VERDICT_RECEIPT_CHECKED_KEYS, VERDICT_RECEIPT_KEYS, VERDICT_RECEIPT_REVIEW_KEYS, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
 import { resolveCloudCheckProfile, type CloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
-import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_PURPOSE, GeneralCloudCheck, cloudCheckSnapshotSha256, type CloudCheckFailingUnit, type CloudCheckLedger } from "../../src/main/private-agent/cloud-check";
+import type { GeneralCloudCheckLedger } from "../../src/main/general-tasks/cloud-check-ledger";
+import { CLOUD_CHECK_DESTINATION_ID, CLOUD_CHECK_PURPOSE, GeneralCloudCheck, cloudCheckSnapshotSha256, type CloudCheckFailingUnit } from "../../src/main/private-agent/cloud-check";
 import { DOCUMENT_REVIEW_APPLIER_PATH, DOCUMENT_REVIEW_ARTIFACTS, DOCUMENT_REVIEW_CHECK_ID, documentReviewApplierFile, documentReviewCheck,
   documentReviewInstructions } from "../../src/main/private-agent/document-review";
 import { buildDocxFromXml } from "../helpers/claims-fixtures";
@@ -2202,7 +2203,8 @@ function checkedFixture() {
   const f = fixture(), ledgers: string[] = [], plainRunner = f.options.testing!.runnerFactory!;
   let profile: CloudCheckProfile | "invalid" | undefined = unitCheckProfile(), outcome: "passed" | "held" | "none" = "passed", report = "Checked report: 21 units.";
   let heldBeforeSend: Record<string, unknown> | undefined, notShown = 0;
-  const ledger: CloudCheckLedger = { status: () => ({ open: true }), reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {} };
+  const ledger: GeneralCloudCheckLedger = { status: () => ({ open: true }), reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {},
+    scanHitStop: () => undefined, campaignCreatedAt: () => "2026-12-06T12:00:00.000Z" };
   f.options.cloudCheckProfile = () => profile;
   f.options.cloudCheckLedger = current => { ledgers.push(current.identity); return ledger; };
   f.options.testing!.runnerFactory = args => ({ pause() {}, cancel() {}, async run() {

@@ -282,11 +282,12 @@ export async function runGeneralSetup(input: { env: NodeJS.ProcessEnv; cwd: stri
   const checkProfile = cloudCheck.status === "ready" ? resolveCloudCheckProfile(input.env) : undefined;
   const cloudCheckLedger = checkProfile ? inspectCloudCheckLedger(checkProfile) : undefined;
   // The data folder's scan-hit stop markers, shown with or without the check's profile (the coordinator's decision of 2026-12-06). With the
-  // profile, a campaign whose ledger shows no stop clears them at the app's next launch, as the app itself decides.
-  const ledgerShowsNoStop = cloudCheckLedger !== undefined && (cloudCheckLedger.status === "absent" || cloudCheckLedger.status === "open" ||
-    cloudCheckLedger.status === "closed" && cloudCheckLedger.stop === undefined && cloudCheckLedger.campaign?.matchesProfile === true);
+  // profile, a campaign whose ledger shows no stop (open, or closed only by an overrun or a spent allocation) clears, at the app's next launch,
+  // the stops before its ledger first recorded it, as the app itself decides; a ledger without the campaign records it at that launch.
+  const shows = cloudCheckLedger?.status === "open" || cloudCheckLedger?.status === "closed" && cloudCheckLedger.stop === undefined && cloudCheckLedger.campaign?.matchesProfile === true;
+  const since = cloudCheckLedger?.status === "absent" ? new Date().toISOString() : shows ? cloudCheckLedger?.campaign?.createdAt : undefined;
   const cloudCheckStopMarkers = inspectCloudCheckStopMarkers(generalTasksDataRoot(input.env, input.cwd, input.userDataFile),
-    checkProfile ? { campaignId: checkProfile.campaignId, ledgerShowsNoStop } : undefined);
+    checkProfile ? { campaignId: checkProfile.campaignId, ...(since ? { since } : {}) } : undefined);
   // A window below the profile's assumption, or a set card pair that is refused, unchecked or differs, is not ready; an unknown window is not.
   const ready = node.ok && docker.ok && installed && (image.configuredMatchesQualified || wrote.includes("SOAR_GENERAL_TASK_IMAGE_ID")) && model.modelsOk && model.modelListed && model.completionOk
     && model.window?.ok !== false && (!card.configured || card.status === "matches") && cloudCheck.status !== "invalid"

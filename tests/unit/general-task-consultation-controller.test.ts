@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GeneralTaskController, type GeneralTaskControllerOptions } from "../../src/main/general-tasks/controller";
 import { resolveConsultantProfile } from "../../src/main/general-tasks/consultant-config";
 import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import type { CloudCheckScanHitStop } from "../../src/main/general-tasks/cloud-check-ledger";
 import { CLOUD_CHECK_STOP_MARKER_FILE } from "../../src/main/general-tasks/cloud-check-stop-marker";
 import type { CloudCheckLedger, CloudCheckReserveRequest } from "../../src/main/private-agent/cloud-check";
 import { canonical, digest } from "../../src/main/private-agent/contracts";
@@ -392,12 +393,15 @@ const CHECK_ENV = { NODE_ENV: "test", SOAR_CLOUD_CHECK_ENDPOINT: "http://127.0.0
 function withCheck(f: ReturnType<typeof fixture>) {
   const profile = resolveCloudCheckProfile(CHECK_ENV);
   if (!profile) throw new Error("unit cloud check profile invalid");
-  const state: { status: ReturnType<CloudCheckLedger["status"]>; opens: number; throws: boolean } = { status: { open: true }, opens: 0, throws: false };
+  // The ledger first recorded the campaign at `createdAt`, after the markers' stops below (T1, T2), unless a test says otherwise.
+  const state: { status: ReturnType<CloudCheckLedger["status"]>; opens: number; throws: boolean; scanHit?: CloudCheckScanHitStop; createdAt?: string } =
+    { status: { open: true }, opens: 0, throws: false, createdAt: "2026-12-06T12:00:00.000Z" };
   f.options.cloudCheckProfile = () => profile;
   f.options.cloudCheckLedger = () => {
     state.opens++;
     if (state.throws) throw new Error("unit_ledger_cannot_open");
-    return { status: () => state.status, reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {} };
+    return { status: () => state.status, reserve: () => ({ ok: false, reason: "unit_never_reserves" }), settle() {}, release() {}, stop() {},
+      scanHitStop: () => state.scanHit, campaignCreatedAt: () => state.createdAt };
   };
   return state;
 }
@@ -520,6 +524,49 @@ describe("desktop consultation beside the cloud check", () => {
     expect(check.opens).toBeGreaterThan(opens);
     expect(readMarkers(f)).toEqual([marker("old-campaign")]);
     expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+  });
+
+  it("clears only the stops before the ledger first recorded the profile's campaign, so an older campaign named again clears none after it", async () => {
+    // An older profile named again: its ledger recorded the campaign before the stop, so nothing is cleared and consultations stay refused.
+    const f = fixture(), task = await f.start(), check = withCheck(f);
+    writeMarkers(f, [marker("old-campaign")]); check.createdAt = "2026-12-06T09:00:00.000Z";
+    await f.reopen();
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    expect(readMarkers(f)).toEqual([marker("old-campaign")]);
+    // Recorded between two stops, the campaign clears the earlier one alone, and the later one still refuses.
+    const later = { ...marker("later-campaign"), stoppedAt: "2026-12-06T13:00:00.000Z" };
+    writeMarkers(f, [marker("old-campaign"), later]); check.createdAt = T2;
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    expect(readMarkers(f)).toEqual([{ ...marker("old-campaign"), cleared: { campaignId: "unit-campaign", at: expect.stringMatching(ISO) } }, later]);
+    // A ledger with no record of the campaign that it can show clears nothing.
+    writeMarkers(f, [marker("old-campaign")]); check.createdAt = undefined;
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    expect(readMarkers(f)).toEqual([marker("old-campaign")]);
+  });
+
+  it("records a scan-hit stop the profile's ledger holds and this folder has not, at the guard or at launch, so a launch without the profile still refuses", async () => {
+    const stop: CloudCheckScanHitStop = { rules: ["credential", "private_marker"], at: T1 }, mirrored = { campaignId: "unit-campaign", rules: ["credential", "private_marker"], stoppedAt: T1 };
+    // At the guard: the ledger's stop refuses, and the folder records it with the ledger's rules and time.
+    const f = fixture(), task = await f.start(), check = withCheck(f);
+    check.status = { open: false, reason: "stopped_scan_hit" }; check.scanHit = stop;
+    expect(existsSync(markersFile(f))).toBe(false);
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    expect(readMarkers(f)).toEqual([mirrored]);
+    f.options.cloudCheckProfile = () => undefined;
+    expect(() => approve(f, task)).toThrow("general_task_cloud_calls_stopped");
+    // At launch, before any cloud call.
+    const g = fixture(), gTask = await g.start(), gCheck = withCheck(g);
+    gCheck.status = { open: false, reason: "stopped_scan_hit" }; gCheck.scanHit = stop;
+    await g.reopen();
+    expect(readMarkers(g)).toEqual([mirrored]);
+    g.options.cloudCheckProfile = () => undefined;
+    expect(() => approve(g, gTask)).toThrow("general_task_cloud_calls_stopped");
+    // A folder that already records the campaign's stop, cleared or not, records nothing more.
+    const h = fixture(), hTask = await h.start(), hCheck = withCheck(h), cleared = marker("unit-campaign", { campaignId: "new-campaign", at: T2 });
+    writeMarkers(h, [cleared]); hCheck.status = { open: false, reason: "stopped_scan_hit" }; hCheck.scanHit = stop;
+    await h.reopen();
+    expect(() => approve(h, hTask)).toThrow("general_task_cloud_calls_stopped");
+    expect(readMarkers(h)).toEqual([cleared]);
   });
 
   it("mirrors the check's scan-hit stop into the data folder, refuses the check while a marker holds or names its campaign, and holds a stop it cannot write", async () => {

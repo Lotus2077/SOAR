@@ -281,30 +281,35 @@ describe("pnpm setup:general doctor", () => {
     expect(await doctor({ SOAR_DB_PATH: join(moved, "soar.sqlite") })).toMatchObject({ cloudCheckStopMarkers: { status: "absent" } });
     expect(readdirSync(dataRoot)).toEqual(files); expect(existsSync(moved)).toBe(false);
   });
-  it("with the profile, counts on a clearing only when the profile's ledger is open or closed by its spend alone, as the app does", async () => {
+  it("with the profile, counts on a clearing only when the profile's ledger is open or closed by its spend alone and recorded the campaign after the stop, as the app does", async () => {
     const f = setup({ cwd: endpointSettings("served-model", `SOAR_GENERAL_TASK_IMAGE_ID=${QUALIFIED_IMAGE}\n`) });
     const doctor = (env: NodeJS.ProcessEnv) => runGeneralSetup({ env, cwd: f.cwd, userDataFile: f.userDataFile, write: false, nodeVersion: "v22.22.2",
       probes: probes({ fetchJson: endpoint({ maxModelLen: 262_144 }) }) });
     const dataRoot = join(dirname(f.userDataFile), "general-tasks"), stopped = { campaignId: "old-campaign", rules: ["private_marker"], stoppedAt: "2026-12-06T10:00:00.000Z" };
     mkdirSync(dataRoot, { recursive: true }); recordCloudCheckStopMarker(dataRoot, { ...stopped, rules: ["private_marker"] });
-    // An open ledger, or one closed only because its allocation is spent, shows no stop: the app's next launch clears the marker.
-    const open = checkProfile(); openCloudCheckLedger(open.ledgerDir, resolveCloudCheckProfile(open.profile)!).close();
+    // An open ledger, or one closed only because its allocation is spent, that recorded its campaign after the stop: the app's next launch clears it.
+    const after = () => new Date("2026-12-06T12:00:00.000Z"), before = () => new Date("2026-12-06T09:00:00.000Z");
+    const open = checkProfile(); openCloudCheckLedger(open.ledgerDir, resolveCloudCheckProfile(open.profile)!, after).close();
     expect(await doctor(open.profile)).toMatchObject({ ready: true, cloudCheckLedger: { status: "open" }, cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
     const spent = checkProfile(), whole = cloudCheckReservation(1000, resolveCloudCheckProfile(spent.profile)!.model);
     spent.profile.SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD = String(whole);
-    const spending = openCloudCheckLedger(spent.ledgerDir, resolveCloudCheckProfile(spent.profile)!);
+    const spending = openCloudCheckLedger(spent.ledgerDir, resolveCloudCheckProfile(spent.profile)!, after);
     const reservation = spending.reserve({ taskId: randomUUID(), operationId: randomUUID(), maxMicrousd: whole, bodyBytes: 1000, taskCapMicrousd: 8_000_000, otherMicrousd: 0,
       checkMicrousd: 0, priorOperationIds: [] });
     spending.settle((reservation as { reservationId: string }).reservationId, 0, "no_usage"); spending.close();
     expect(await doctor(spent.profile)).toMatchObject({ cloudCheckLedger: { status: "closed", reason: expect.stringContaining("allocation is spent") },
       cloudCheckStopMarkers: { status: "stopped", checkRefused: false } });
     // A stop in the profile's ledger, or another allocation under its campaign ID, clears nothing, so the markers refuse its checks.
-    const failed = checkProfile(), failing = openCloudCheckLedger(failed.ledgerDir, resolveCloudCheckProfile(failed.profile)!);
+    // An open ledger that recorded its campaign before the stop (an older profile named again) clears nothing either.
+    const older = checkProfile(); openCloudCheckLedger(older.ledgerDir, resolveCloudCheckProfile(older.profile)!, before).close();
+    expect(await doctor(older.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "open", campaign: { createdAt: "2026-12-06T09:00:00.000Z" } },
+      cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
+    const failed = checkProfile(), failing = openCloudCheckLedger(failed.ledgerDir, resolveCloudCheckProfile(failed.profile)!, after);
     failing.settle("cloud-check-unknown-reservation", 10, "usage"); failing.close();
     expect(await doctor(failed.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "closed", stop: { cause: "ledger_write_failed" } },
       cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
     const other = checkProfile();
-    openCloudCheckLedger(other.ledgerDir, resolveCloudCheckProfile({ ...other.profile, SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000001" })!).close();
+    openCloudCheckLedger(other.ledgerDir, resolveCloudCheckProfile({ ...other.profile, SOAR_CLOUD_CHECK_ALLOCATION_MICROUSD: "30000001" })!, after).close();
     expect(await doctor(other.profile)).toMatchObject({ ready: false, cloudCheckLedger: { status: "closed", campaign: { matchesProfile: false } },
       cloudCheckStopMarkers: { status: "stopped", checkRefused: true } });
     // The doctor notes no clearing itself.

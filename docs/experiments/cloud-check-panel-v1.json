@@ -1705,6 +1705,15 @@
    "sha256": "86aea7dbfc59acccdc51c1ce0f1c669f975722a6e616431288cb6e2ca1ea98c0",
    "bytes": 6026
   },
+  "supersededMarkerScans": [
+   {
+    "utc": "2026-12-07T15:50:29Z",
+    "path": "checks/scan-markers-20261207T155029Z.json",
+    "sha256": "c8f345124fa26141b00f280129752f3da70773cd5637dd2d972b04dee92bb2df",
+    "bytes": 7358,
+    "tasksNotPassing": 37
+   }
+  ],
   "replacedTasks": [
    {
     "id": "P19",

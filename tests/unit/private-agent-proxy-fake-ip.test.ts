@@ -9,6 +9,8 @@ import { PrivateAgentBroker, isProxyFakeIpAddress, type BrokerDestination } from
 import { buildCloudArm, parseLocalArtifactScreenArguments } from "../../scripts/private-agent-local-screen";
 import { parseCritiqueArguments } from "../../scripts/phase2-repair";
 import { loadConfig } from "../../src/main/config";
+import { resolveCloudCheckProfile } from "../../src/main/general-tasks/cloud-check-config";
+import { tmpdir } from "node:os";
 
 vi.mock("node:dns/promises", () => ({ lookup: vi.fn() }));
 const databases: Database.Database[] = [];
@@ -139,5 +141,40 @@ describe("fake-IP system proxy opt-in", () => {
     expect(loadConfig({ ...roots, environment }).proxyFakeIp).toBe(false);
     expect(loadConfig({ ...roots, environment: { ...environment, SOAR_PROXY_FAKE_IP: "true" } }).proxyFakeIp).toBe(true);
     expect(() => loadConfig({ ...roots, environment: { ...environment, SOAR_PROXY_FAKE_IP: "yes" } })).toThrow();
+  });
+
+  /** The cloud check's destination from a profile of fixture values only, with or without its own opt-in, in a store that admits it. */
+  function cloudCheck(optIn: boolean) {
+    const fields: Record<string, string> = { ENDPOINT: "https://api.example.org/v1/chat/completions", MODEL: "fixture-check-model", ACCOUNT_ID: "acct-fixture-proxy",
+      CREDENTIAL_VERSION: "1", API_KEY: "fixture-cloud-check-key-proxy", INPUT_MICROUSD_PER_MILLION: "2000000", OUTPUT_MICROUSD_PER_MILLION: "10000000",
+      TIMEOUT_MS: "5000", PRIVATE_MARKERS: "Quillon Ashgrove", ALLOCATION_MICROUSD: "30000000", CAMPAIGN_ID: "cloud-check-fixture-proxy", LEDGER_DIR: tmpdir(),
+      ...(optIn ? { PROXY_FAKE_IP: "true" } : {}) };
+    const destination = resolveCloudCheckProfile(Object.fromEntries(Object.entries(fields).map(([name, value]) => [`SOAR_CLOUD_CHECK_${name}`, value])))!.destination;
+    const db = new Database(":memory:"); databases.push(db); const store = new PrivateAgentStore(db);
+    store.createJob({ version: 1, id: "job", mode: "cloud_help", revision: 0, cancelled: false, destinations: [destination.id], maxRequests: 1, maxFeeMicrousd: 1000 });
+    store.createContext({ id: "context", jobId: "job", sources: [{ id: "source", version: digest("synthetic source"), classification: "private", synthetic: true }] });
+    const broker = new PrivateAgentBroker(store, [destination], { scan: async () => ({ complete: true, blocked: false, detector: "cloud-fixture" }) });
+    const input = { jobId: "job", contextId: "context", destinationId: destination.id, purpose: "cloud check fixture", method: "POST" as const, body: "{}", maxFeeMicrousd: 1000 };
+    return { destination, broker, store, input };
+  }
+
+  it("admits the cloud check destination's own opt-in: the broker builds it, pins the placeholder and verifies the certificate for the hostname", async () => {
+    const calls = transportMock(), f = cloudCheck(true);
+    expect(f.destination).toMatchObject({ kind: "cloud_model", proxyFakeIp: true });
+    await expect(f.broker.request(f.input)).resolves.toBeDefined();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url.hostname).toBe("api.example.org");
+    expect(calls[0]!.options).toMatchObject({ servername: "api.example.org", rejectUnauthorized: true });
+    const pinned = await new Promise<string>(resolve => (calls[0]!.options.lookup as (h: string, o: object, cb: (e: null, a: string) => void) => void)("api.example.org", {}, (_e, a) => resolve(a)));
+    expect(pinned).toBe("198.18.0.251");
+    expect(f.store.dispatches("job")).toMatchObject([{ status: "settled" }]);
+  });
+
+  it("refuses the same placeholder for the cloud check without its opt-in, as connection_failed before anything is sent", async () => {
+    const calls = transportMock(), f = cloudCheck(false);
+    expect(f.destination).not.toHaveProperty("proxyFakeIp");
+    await expect(f.broker.request(f.input)).rejects.toThrow();
+    expect(calls).toEqual([]);
+    expect(f.store.dispatches("job")).toMatchObject([{ status: "failed", failure: { code: "connection_failed" } }]);
   });
 });

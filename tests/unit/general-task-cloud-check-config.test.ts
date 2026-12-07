@@ -39,7 +39,7 @@ describe("cloud check profile", () => {
   it("is off with no field set: missing, every required field named, and no profile for the controller", () => {
     expect(CLOUD_CHECK_PROFILE_PREFIX).toBe(prefix);
     for (const variables of [{}, { OPENAI_API_KEY: "legacy", SOAR_GENERAL_CONSULTANT_API_KEY: "consultant-fixture-key", NODE_ENV: "test" },
-      Object.fromEntries([...REQUIRED, "CACHED_INPUT_MICROUSD_PER_MILLION", "LOOPBACK_FIXTURE", "SERVICE_TIER"].map(name => [prefix + name, ""]))]) {
+      Object.fromEntries([...REQUIRED, "CACHED_INPUT_MICROUSD_PER_MILLION", "LOOPBACK_FIXTURE", "SERVICE_TIER", "PROXY_FAKE_IP"].map(name => [prefix + name, ""]))]) {
       const label = JSON.stringify(Object.keys(variables));
       expect(inspectCloudCheckProfile(variables), label).toEqual({ status: "missing", reason: expect.stringContaining("off"), missingFields: REQUIRED.map(name => prefix + name), invalidFields: [] });
       expect(resolveCloudCheckProfile(variables), label).toBeUndefined();
@@ -104,7 +104,7 @@ describe("cloud check profile", () => {
     }
     // One field alone, or only an optional one, leaves the rest named in order.
     expect(inspectCloudCheckProfile({ [prefix + "API_KEY"]: KEY })).toMatchObject({ status: "invalid", missingFields: REQUIRED.filter(name => name !== "API_KEY").map(name => prefix + name) });
-    for (const optional of [{ SERVICE_TIER: "default" }, { LOOPBACK_FIXTURE: "true" }, { CACHED_INPUT_MICROUSD_PER_MILLION: "1" }]) {
+    for (const optional of [{ SERVICE_TIER: "default" }, { LOOPBACK_FIXTURE: "true" }, { CACHED_INPUT_MICROUSD_PER_MILLION: "1" }, { PROXY_FAKE_IP: "true" }]) {
       const variables = Object.fromEntries(Object.entries(optional).map(([name, value]) => [prefix + name, value]));
       expect(inspectCloudCheckProfile(variables)).toMatchObject({ status: "invalid", missingFields: REQUIRED.map(name => prefix + name) });
       expect(cloudCheckProfileState(variables)).toBe("invalid");
@@ -128,6 +128,29 @@ describe("cloud check profile", () => {
     }
     expectInvalid(env({ LOOPBACK_FIXTURE: "true" }, TEST_RUNNER), "LOOPBACK_FIXTURE", "https remote host");
     for (const value of ["false", "TRUE", "1", "yes"]) expectInvalid(env({ ...LOOPBACK, LOOPBACK_FIXTURE: value }, TEST_RUNNER), "LOOPBACK_FIXTURE", value);
+  });
+
+  it("takes the fake-IP proxy opt-in only as true, into the destination and the summary, and never with the loopback fixture or an IP literal", () => {
+    // Absent: no field anywhere, as before the opt-in existed.
+    const plain = resolveCloudCheckProfile(env())!;
+    expect(plain.destination).not.toHaveProperty("proxyFakeIp");
+    expect(inspectCloudCheckProfile(env()).summary).not.toHaveProperty("proxyFakeIp");
+    // True: the destination carries it and the doctor's summary shows it; the model is unchanged and the identity is another.
+    const opted = resolveCloudCheckProfile(env({ PROXY_FAKE_IP: "true" }))!;
+    expect(opted.destination).toEqual({ ...plain.destination, proxyFakeIp: true });
+    expect(inspectCloudCheckProfile(env({ PROXY_FAKE_IP: "true" })).summary).toEqual({ ...inspectCloudCheckProfile(env()).summary, proxyFakeIp: true });
+    expect(opted.model).toEqual(plain.model);
+    expect(opted.identity).not.toBe(plain.identity);
+    // The app-wide switch for public sources does not reach this destination.
+    expect(resolveCloudCheckProfile(env({}, { SOAR_PROXY_FAKE_IP: "true" }))!.destination).not.toHaveProperty("proxyFakeIp");
+    // Any other value is named, and so is true beside the loopback fixture or an IP-literal endpoint, which the broker would refuse.
+    for (const value of ["false", "TRUE", "1", "yes", " true", ""]) expectInvalid(env({ PROXY_FAKE_IP: value }), "PROXY_FAKE_IP", JSON.stringify(value));
+    // The fixture's literal loopback host trips the IP-literal rule as well; the fixture rule stays as a backstop if the fixture's hosts change.
+    expectInvalid(env({ ...LOOPBACK, PROXY_FAKE_IP: "true" }, TEST_RUNNER), "PROXY_FAKE_IP", "loopback fixture");
+    for (const endpoint of ["https://198.18.0.5/v1/chat/completions", "https://[2001:db8::5]/v1/chat/completions"]) {
+      expectInvalid(env({ ENDPOINT: endpoint, PROXY_FAKE_IP: "true" }), "PROXY_FAKE_IP", endpoint);
+      expectReady(env({ ENDPOINT: endpoint }), `${endpoint} without the opt-in`);
+    }
   });
 
   it("names each other invalid field by its own name", () => {
@@ -162,7 +185,7 @@ describe("cloud check profile", () => {
   it("reports only field names for invalid values, never the values themselves", () => {
     const canaries: [string, string][] = [["ENDPOINT", "https://private-canary.example.test/v1?token=synthetic-query-canary"], ["API_KEY", "synthetic-secret-canary\r\nAuthorization: forbidden"],
       ["ACCOUNT_ID", "synthetic-account-canary\n"], ["MODEL", "synthetic-model-canary\u0000"], ["PRIVATE_MARKERS", "Quillon Ashgrove-canary|"],
-      ["CAMPAIGN_ID", "Synthetic-Campaign-Canary"], ["SERVICE_TIER", "synthetic-tier-canary"]];
+      ["CAMPAIGN_ID", "Synthetic-Campaign-Canary"], ["SERVICE_TIER", "synthetic-tier-canary"], ["PROXY_FAKE_IP", "synthetic-proxy-canary"]];
     for (const [field, value] of canaries) {
       const inspection = inspectCloudCheckProfile(env({ [field]: value })), printed = JSON.stringify(inspection);
       expect(inspection, field).toMatchObject({ status: "invalid", invalidFields: [prefix + field] });
@@ -177,7 +200,7 @@ describe("cloud check profile", () => {
       { PRIVATE_MARKERS: "Quillon Ashgrove" }, { ALLOCATION_MICROUSD: "30000001" }, { CAMPAIGN_ID: "cloud-check-fixture-2" }, { INPUT_MICROUSD_PER_MILLION: "2000001" },
       { OUTPUT_MICROUSD_PER_MILLION: "10000001" }, { CACHED_INPUT_MICROUSD_PER_MILLION: "1000000" }, { SERVICE_TIER: "default" }, { MODEL: "fixture-check-model-2" },
       { ENDPOINT: "https://api.example.test/other-gateway/v1/chat/completions" }, { ACCOUNT_ID: "acct-fixture-cloud-check-4472" }, { CREDENTIAL_VERSION: "2" },
-      { TIMEOUT_MS: "120001" }, { LEDGER_DIR: OTHER_DIR }];
+      { TIMEOUT_MS: "120001" }, { LEDGER_DIR: OTHER_DIR }, { PROXY_FAKE_IP: "true" }];
     const seen = new Set([baseline]);
     for (const changes of changed) {
       const identity = resolveCloudCheckProfile(env(changes))?.identity, label = JSON.stringify(changes);
@@ -186,8 +209,9 @@ describe("cloud check profile", () => {
     // The fixture flag is part of the destination: the same HTTPS loopback endpoint differs with and without it.
     const loopbackHttps = { ENDPOINT: `https://127.0.0.1:9/${PATH_TOKEN}/v1/chat/completions` };
     expect(resolveCloudCheckProfile(env({ ...loopbackHttps, LOOPBACK_FIXTURE: "true" }, TEST_RUNNER))!.identity).not.toBe(resolveCloudCheckProfile(env(loopbackHttps))!.identity);
-    // Unrelated variables, the test runner alone, and spaces around the marker separators do not.
-    for (const same of [env({}, { UNRELATED: "ignored", OPENAI_API_KEY: "legacy", SOAR_GENERAL_CONSULTANT_API_KEY: "consultant-fixture-key" }), env({}, TEST_RUNNER),
+    // Unrelated variables (the app-wide fake-IP switch for public sources among them), the test runner alone, and spaces around the marker
+    // separators do not.
+    for (const same of [env({}, { UNRELATED: "ignored", OPENAI_API_KEY: "legacy", SOAR_GENERAL_CONSULTANT_API_KEY: "consultant-fixture-key", SOAR_PROXY_FAKE_IP: "true" }), env({}, TEST_RUNNER),
       env({ PRIVATE_MARKERS: MARKERS.join(" | ") }), env({ LEDGER_DIR: `${tmpdir()}/` })]) expect(resolveCloudCheckProfile(same)!.identity).toBe(baseline);
     // The ledger's directory is named by the profile, bound by its real path, and never shown by the doctor's view.
     expect(resolveCloudCheckProfile(env({ LEDGER_DIR: `${OTHER_DIR}/` }))!.ledgerDirectory).toBe(realpathSync(OTHER_DIR));

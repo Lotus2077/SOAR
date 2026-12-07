@@ -1,4 +1,5 @@
 import { realpathSync, statSync } from "node:fs";
+import { isIP } from "node:net";
 import { isAbsolute, resolve } from "node:path";
 import type { BrokerDestination } from "../private-agent/broker";
 import { canonical, digest } from "../private-agent/contracts";
@@ -32,7 +33,8 @@ export const CLOUD_CHECK_MODEL_NAME = /^(?!.*\/\/)[A-Za-z0-9][A-Za-z0-9._:/-]{0,
 export const CLOUD_CHECK_CAMPAIGN_ID = /^[a-z0-9][a-z0-9-]{2,63}$/u;
 const required = ["ENDPOINT", "MODEL", "ACCOUNT_ID", "CREDENTIAL_VERSION", "API_KEY", "INPUT_MICROUSD_PER_MILLION", "OUTPUT_MICROUSD_PER_MILLION",
   "TIMEOUT_MS", "PRIVATE_MARKERS", "ALLOCATION_MICROUSD", "CAMPAIGN_ID", "LEDGER_DIR"] as const;
-type ProfileField = typeof required[number] | "CACHED_INPUT_MICROUSD_PER_MILLION" | "LOOPBACK_FIXTURE" | "SERVICE_TIER";
+const optional = ["CACHED_INPUT_MICROUSD_PER_MILLION", "LOOPBACK_FIXTURE", "SERVICE_TIER", "PROXY_FAKE_IP"] as const;
+type ProfileField = typeof required[number] | typeof optional[number];
 export interface CloudCheckProfileInspection {
   status: "missing" | "ready" | "invalid";
   reason: string;
@@ -42,7 +44,7 @@ export interface CloudCheckProfileInspection {
   identity?: string;
   summary?: { model: string; origin: string; inputMicrousdPerMillion: number; outputMicrousdPerMillion: number; cachedInputMicrousdPerMillion?: number;
     serviceTier?: "default"; maxOutputTokens: number; maxRequestBytes: number; timeoutMs: number; taskCapMicrousd: number; allocationMicrousd: number;
-    campaignId: string; privateMarkers: number; loopbackFixture: boolean };
+    campaignId: string; privateMarkers: number; loopbackFixture: boolean; proxyFakeIp?: true };
 }
 class InvalidProfileField extends Error {
   constructor(readonly field: ProfileField) { super("invalid_cloud_check_profile_field"); }
@@ -67,7 +69,7 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
   const set = (name: string) => env[prefix + name] !== undefined && env[prefix + name] !== "";
   const missingFields = required.filter(name => !set(name)).map(name => prefix + name);
   // Off by default: with no field set the check is simply absent.
-  if (missingFields.length === required.length && !["CACHED_INPUT_MICROUSD_PER_MILLION", "LOOPBACK_FIXTURE", "SERVICE_TIER"].some(set)) {
+  if (missingFields.length === required.length && !optional.some(set)) {
     return { inspection: { status: "missing", reason: "The cloud check is off: no SOAR_CLOUD_CHECK_* field is set in the shell that launched SOAR.", missingFields, invalidFields: [] } };
   }
   if (missingFields.length) return { inspection: { status: "invalid", reason: "The cloud check's profile is incomplete, so the check is off. Set every required field in the same shell that launches SOAR. Values are never shown by this check.", missingFields, invalidFields: [] } };
@@ -92,6 +94,12 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
     const fixture = fixtureRequested && env.NODE_ENV === "test" && loopback;
     if (env[prefix + "LOOPBACK_FIXTURE"] !== undefined && !fixture) invalid("LOOPBACK_FIXTURE");
     if (endpoint.protocol !== "https:" && !(endpoint.protocol === "http:" && fixture)) invalid("ENDPOINT");
+    // For a shell whose system resolver sits behind a fake-IP proxy, which answers with a placeholder in 198.18.0.0/15: this destination's
+    // own opt-in, never the app-wide one that public sources use, and only where the broker admits it, over HTTPS to a hostname whose
+    // certificate it verifies. Absent, the destination carries no field, so an existing profile keeps its identity.
+    const rawProxyFakeIp = env[prefix + "PROXY_FAKE_IP"];
+    if (rawProxyFakeIp !== undefined && (rawProxyFakeIp !== "true" || fixture || isIP(endpoint.hostname.replace(/^\[|\]$/gu, "")) !== 0)) invalid("PROXY_FAKE_IP");
+    const proxyFakeIp = rawProxyFakeIp === "true";
     const apiKey = text("API_KEY", 8192);
     if (!/^[\x21-\x7e]+$/u.test(apiKey)) invalid("API_KEY");
     const serviceTier = env[prefix + "SERVICE_TIER"] === undefined ? undefined : text("SERVICE_TIER");
@@ -122,6 +130,7 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
       credentialVersion: integer("CREDENTIAL_VERSION"), apiKey, syntheticOnly: true, privateDataAdmitted: false, grantFreeSynthetic: true,
       maxResponseBytes: CLOUD_CHECK_MAX_RESPONSE_BYTES, timeoutMs: integer("TIMEOUT_MS", 1000, 300000),
       ...(fixture ? { loopbackFixture: true } : {}),
+      ...(proxyFakeIp ? { proxyFakeIp: true as const } : {}),
     };
     const { apiKey: secret, ...publicDestination } = destination;
     // Binds key rotation and the markers without exposing a standalone digest of either.
@@ -134,7 +143,8 @@ function parseProfile(env: NodeJS.ProcessEnv): { profile?: CloudCheckProfile; in
         missingFields: [], invalidFields: [], identity, summary: { model: model.model, origin: endpoint.origin, inputMicrousdPerMillion: model.inputMicrousdPerMillion,
           outputMicrousdPerMillion: model.outputMicrousdPerMillion, ...(model.cachedInputMicrousdPerMillion !== undefined ? { cachedInputMicrousdPerMillion: model.cachedInputMicrousdPerMillion } : {}),
           ...(model.serviceTier ? { serviceTier: model.serviceTier } : {}), maxOutputTokens: CLOUD_CHECK_MAX_OUTPUT_TOKENS, maxRequestBytes: CLOUD_CHECK_MAX_REQUEST_BYTES,
-          timeoutMs: destination.timeoutMs, taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, allocationMicrousd, campaignId, privateMarkers: markers.length, loopbackFixture: fixture } } };
+          timeoutMs: destination.timeoutMs, taskCapMicrousd: CLOUD_CHECK_TASK_CAP_MICROUSD, allocationMicrousd, campaignId, privateMarkers: markers.length, loopbackFixture: fixture,
+          ...(proxyFakeIp ? { proxyFakeIp: true as const } : {}) } } };
   } catch (error) {
     return { inspection: { status: "invalid", reason: "Correct the indicated cloud check field; the check is off until then. No values or exception details are shown.", missingFields: [],
       invalidFields: error instanceof InvalidProfileField ? [prefix + error.field] : [] } };

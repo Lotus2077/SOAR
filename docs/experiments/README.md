@@ -302,6 +302,13 @@ This folder holds the committed, sanitized record of live trials (see
   tasks (Phase 2's document-review fields, plus exposure, the planted counts by class, the
   control count and the pinned scorer), authored by a separate session (lane S-e1) that
   holds their gold; tasks and gold stay under the ignored `.soar/experiments/e6-v1/`.
+- `cloud-check-panel-v1.json`: the hashes-only manifest of the cloud check trial's 30
+  held-out tasks, 6 development tasks and the probe task (the cloud-check card, section 5):
+  the SHA-256 and size of each task file, each task's tree digest and the SHA-256 of its
+  sealed fact sheet, with the files of task versions replaced before the seal. It also
+  hashes the author brief, the checkers' sealed details, the authors' and checkers'
+  prompts and the scan records, and lists each task's check results outside the sealed
+  digests. Tasks and sheets stay under the ignored `.soar/experiments/cloud-check-2026-12-06/`.
 
 The following stay outside Git, under the ignored `.soar/experiments/`:
 
